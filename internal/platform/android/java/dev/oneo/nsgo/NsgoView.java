@@ -5943,11 +5943,18 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             case Protocol.ITEM_EDIT_MENU: {
                 float x = in.readFloat(), y = in.readFloat(), w = in.readFloat(), h = in.readFloat();
                 int actions = in.readInt();
+                int customCount = in.readInt();
+                String[] customNames = customCount > 0 ? new String[customCount] : null;
+                String[] customLabels = customCount > 0 ? new String[customCount] : null;
+                for (int ci = 0; ci < customCount; ci++) {
+                    customNames[ci] = in.readString();
+                    customLabels[ci] = in.readString();
+                }
                 if (n != null && n.field != null) {
-                    if (actions == 0) {
+                    if (actions == 0 && customCount == 0) {
                         n.field.closeEditMenu();
                     } else {
-                        n.field.openEditMenu(this, x, y, w, h, actions, density);
+                        n.field.openEditMenu(this, x, y, w, h, actions, customNames, customLabels, density);
                     }
                 }
                 break;
@@ -9808,6 +9815,10 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
 
             @Override public void textCommand(String command) {
                 event(Protocol.EVENT_TEXT_COMMAND, n.id, 0, 0, 0, command);
+            }
+
+            @Override public void editCustomAction(String name) {
+                event(Protocol.EVENT_EDIT_ACTION, n.id, 0, 0, 0, name);
             }
 
             @Override public void contextMenu(float x, float y, int edits) {

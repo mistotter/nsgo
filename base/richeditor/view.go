@@ -191,14 +191,20 @@ type View struct {
 	// return key, as core.Input's.
 	ReturnKeyType     core.ReturnKeyType
 	ReturnKeyTypeFunc func() core.ReturnKeyType
-	Label             string
-	Classes           Classes
-	Styles            Styles
-	StylesFunc        func() Styles
-	Class             string
-	Style             core.Style
-	StyleFunc         func() core.Style
-	TestID            string
+	// EditMenuActions and EditMenuActionsFunc add custom actions to the
+	// platform's touch edit menu on mobile; OnEditMenuAction receives the
+	// chosen action's Name after the edit menu closes.
+	EditMenuActions     []core.SelectionAction
+	EditMenuActionsFunc func() []core.SelectionAction
+	OnEditMenuAction    func(name string)
+	Label               string
+	Classes             Classes
+	Styles              Styles
+	StylesFunc          func() Styles
+	Class               string
+	Style               core.Style
+	StyleFunc           func() core.Style
+	TestID              string
 	// OnLayout and Tooltip are its view's, as a core.View's.
 	OnLayout func(core.Bounds)
 	Tooltip  core.Node

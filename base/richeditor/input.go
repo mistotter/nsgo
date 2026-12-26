@@ -47,7 +47,7 @@ func (v *rv) sinkView() core.Node {
 		PasteBehavior: core.PasteReport, SubmitBehavior: core.SubmitBehaviorSubmit,
 		IOS:          core.IOSInputProps{HistoryActions: v.historyActions},
 		ReadonlyFunc: func() bool { v.rev.Get(); return !v.s.Editable() },
-		OnPaste:      v.pasted, OnEditAction: v.editAction, OnTextCommand: v.textCommand, OnChange: v.sinkChanged,
+		OnPaste:      v.pasted, OnEditAction: v.editAction, OnEditMenuAction: v.editMenuAction, OnTextCommand: v.textCommand, OnChange: v.sinkChanged,
 		OnSubmit: func(string) {
 			v.s.HandleKey("Enter")
 		},
