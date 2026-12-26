@@ -87,6 +87,8 @@ type Manifest struct {
 	DataSync bool
 	// MediaPlayback declares the runtime's mediaPlayback foreground service (MediaPlaybackService) and its permissions.
 	MediaPlayback bool
+	// NFCHCEAIDs declares ISO 7816-4 AIDs served by NfcHceService for Android HCE.
+	NFCHCEAIDs []string
 	// Motion declares the finite shortService for explicit background motion.
 	Motion bool
 	// BackgroundRefresh declares the runtime's BackgroundRefreshService, the JobService core.OnBackgroundRefresh's handler runs in, as do presses of Widgets' buttons, with RECEIVE_BOOT_COMPLETED, which keeps its job across restarts of the device.
@@ -240,6 +242,8 @@ var androidAttrs = map[string]attrSpec{
 	"targetPackage":               {0x01010021, typeString, nil},
 	"targetClass":                 {0x0101002f, typeString, nil},
 	"data":                        {0x0101002e, typeString, nil},
+	"category":                    {0x010103e8, typeString, nil},
+	"requireDeviceUnlock":         {0x010103ec, typeBool, parseBool},
 }
 
 // usesPermissionFlags are the <uses-permission> android:usesPermissionFlags
@@ -595,6 +599,27 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 	if gms {
 		addPerm(GmsReceivePermission)
 	}
+	if m.hasNFCHCE() {
+		for _, aid := range m.NFCHCEAIDs {
+			if err := validNFCAID(aid); err != nil {
+				return nil, err
+			}
+		}
+		addPerm(nfcPermission)
+	}
+	hasNFC := m.hasNFCHCE() || slices.ContainsFunc(perms, func(p Permission) bool { return p.Name == nfcPermission })
+	if hasNFC {
+		features := []string{"android.hardware.nfc"}
+		if m.hasNFCHCE() {
+			features = append(features, "android.hardware.nfc.hce")
+		}
+		for _, feature := range features {
+			use := &node{name: xml.Name{Local: "uses-feature"}}
+			setAttr(use, androidNS, "name", feature)
+			setAttr(use, androidNS, "required", "false")
+			root.kids = slices.Insert(root.kids, slices.Index(root.kids, app), use)
+		}
+	}
 	for _, perm := range perms {
 		if err := validPermission(perm.Name); err != nil {
 			return nil, err
@@ -633,6 +658,9 @@ func appManifest(template []byte, m Manifest) (*node, error) {
 	}
 	if m.MediaPlayback {
 		app.kids = append(app.kids, foregroundService(MediaPlaybackService, "mediaPlayback"))
+	}
+	if m.hasNFCHCE() {
+		app.kids = append(app.kids, nfcHCEServiceNode(m.nfcXMLResourceID()))
 	}
 	if m.Location {
 		app.kids = append(app.kids, foregroundService(LocationService, "location"))

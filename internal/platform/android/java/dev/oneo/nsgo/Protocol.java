@@ -188,6 +188,8 @@ final class Protocol {
                 return true;
             case EXT_CAMERA:
                 return true;
+            case EXT_NFC:
+                return true;
             case EXT_NOTIFICATION:
                 return true;
             case EXT_VOICE:
@@ -373,6 +375,8 @@ final class Protocol {
     static final int EXT_GOOGLE_SIGN_IN = 39;
     /** Answers NATIVE_FOCUS's focus request and carries NativeContext.FocusNext and FocusPrevious: surface, node ID, op (NATIVE_FOCUS_REPLY, NATIVE_FOCUS_NEXT or NATIVE_FOCUS_PREVIOUS), then request and moved flag for a reply (nativefocus.go, NsgoView). */
     static final int EXT_NATIVE_FOCUS = 40;
+    /** Carries binary NFC reader and HCE commands for package nfc (nfc.go, NfcBridge), answered by NFC_REPORT, gated on FEAT_NFC. */
+    static final int EXT_NFC = 41;
     static final int NATIVE_FOCUS_FOCUS = 1;
     static final int NATIVE_FOCUS_BLUR = 2;
     static final int NATIVE_FOCUS_REPLY = 0;
@@ -490,6 +494,8 @@ final class Protocol {
     static final long FEAT_BATCH_ACK = 1L << 53;
     /** Reports a video's buffered progress in EVENT_BUFFERED (VideoNode; featVideoBuffered in handshake.go). */
     static final long FEAT_VIDEO_BUFFERED = 1L << 54;
+    /** Reads EXT_NFC and reports in NFC_REPORT (NfcBridge; featNFC in handshake.go). */
+    static final long FEAT_NFC = 1L << 55;
     static final long SUPPORTED_FEATURES = FEAT_EXTENDED_MESSAGES | FEAT_BULK_TRANSFER | FEAT_MULTI_SURFACE
             | FEAT_GENERATION_FENCING | FEAT_PROCESS_CHANNEL | FEAT_NATIVE_CHECKPOINT | FEAT_TEXT_BATCH | FEAT_CLIPBOARD
             | FEAT_APP_SHORTCUTS | FEAT_VIDEO_FRAMES | FEAT_INSERT_TEXT | FEAT_EDIT_COMMAND | FEAT_ASSET_PACKS
@@ -503,7 +509,7 @@ final class Protocol {
             | FEAT_VIEW_DRAG_REPLY | FEAT_DRAG_FILES | FEAT_PROCESS_SERVICES | FEAT_PROCESS_REQUESTS
             | FEAT_VERTICAL_TEXT | FEAT_NATIVE_FOCUS | FEAT_CANVAS_DITHER
             | FEAT_ACCESSIBILITY_POSITION
-            | FEAT_BATCH_ACK | FEAT_VIDEO_BUFFERED;
+            | FEAT_BATCH_ACK | FEAT_VIDEO_BUFFERED | FEAT_NFC;
 
     /** Decoded Go reply to ENGINE_HANDSHAKE (EXT_ENGINE_HANDSHAKE payload after the sub-kind byte). */
     static final class HandshakeReply {
@@ -816,6 +822,8 @@ final class Protocol {
     static final int NATIVE_FOCUS = 65;
     /** Confirms that the UI thread mounted the batch numbered by its trailing footer sequence: surface ID (int) and batch sequence (long). */
     static final int BATCH_APPLIED = 66;
+    /** Reports NFC adapter state, ISO-DEP tags and replies, and HCE commands for package nfc (NfcBridge, nfc.go). */
+    static final int NFC_REPORT = 67;
 
     /** Encodes a BATCH_APPLIED payload: big-endian surface ID followed by 64-bit batch sequence. */
     static byte[] encodeBatchApplied(int surface, long sequence) {

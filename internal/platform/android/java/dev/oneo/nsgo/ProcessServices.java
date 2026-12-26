@@ -27,7 +27,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * The system services and one-time requests an engine's process uses whether a view is attached or not: notifications, Now Playing, the microphone, cameras, PCM output, audio players and sounds, local discovery, sensors, speech recognition, speaking, permissions, biometrics, video frames, Play Games, cloud storage, and Activity-scoped requests. Their state is the engine's, so a service a view started goes on without it, and it holds only the application's context. A request answers once, to the surface that asked; what only an activity can do, such as asking the user for a permission, biometric authentication, pickers, saving, sharing or opening a URL, fails at once without one.
+ * The system services and one-time requests an engine's process uses whether a view is attached or not: notifications, Now Playing, the microphone, cameras, NFC, PCM output, audio players and sounds, local discovery, sensors, speech recognition, speaking, permissions, biometrics, video frames, Play Games, cloud storage, and Activity-scoped requests. Their state is the engine's, so a service a view started goes on without it, and it holds only the application's context. A request answers once, to the surface that asked; what only an activity can do, such as asking the user for a permission, biometric authentication, pickers, saving, sharing or opening a URL, fails at once without one.
  */
 final class ProcessServices {
     private static final String TAG = "nsgo";
@@ -42,6 +42,7 @@ final class ProcessServices {
     // Made on the reader's thread as the app first uses them, under this.
     private AudioOutput audioOutputs;
     private CameraStream cameras;
+    private NfcBridge nfc;
 
     // On the UI thread.
     private final PermissionPrompts prompts = new PermissionPrompts();
@@ -82,6 +83,7 @@ final class ProcessServices {
             closed = true;
             if (audioOutputs != null) audioOutputs.closeAll();
             if (cameras != null) cameras.closeAll();
+            if (nfc != null) nfc.closeAll();
         }
         main.post(() -> {
             prompts.close();
@@ -183,6 +185,13 @@ final class ProcessServices {
                     }
                 }
                 cameras.message(in);
+                return true;
+            case Protocol.EXT_NFC:
+                synchronized (this) {
+                    if (closed) return true;
+                    if (nfc == null) nfc = new NfcBridge(context, () -> engine.currentActivityFor(0), engine::write);
+                }
+                nfc.message(in);
                 return true;
             default:
                 return false;

@@ -125,6 +125,8 @@ const (
 	featBatchAck uint64 = 1 << 53
 	// featVideoBuffered marks a runtime whose VideoNode reports buffered progress in EVENT_BUFFERED (VideoNode.java, protocol.go).
 	featVideoBuffered uint64 = 1 << 54
+	// featNFC marks a runtime that reads extNFC and reports in msgNFCReport (NfcBridge.java, nfc.go); without it package nfc reports StateUnsupported and ErrUnsupported.
+	featNFC uint64 = 1 << 55
 
 	supportedProtocolFeatures uint64 = featExtendedMessages |
 		featBulkTransfer |
@@ -180,7 +182,8 @@ const (
 		featCanvasDither |
 		featAccessibilityPosition |
 		featBatchAck |
-		featVideoBuffered
+		featVideoBuffered |
+		featNFC
 )
 
 // errIncompatibleProtocol wraps protocol version negotiation failures so callers
@@ -308,7 +311,7 @@ func negotiateHandshake(localVersion, localMinVersion uint32, localFeatures uint
 	features := localFeatures & req.Features
 	if negotiated < 2 {
 		// Legacy v1 protocol does not negotiate v2 extensions.
-		features &^= featMultiSurface | featGenerationFencing | featProcessChannel | featNativeCheckpoint | featTextBatch | featClipboard | featAppShortcuts | featVideoFrames | featInsertText | featEditCommand | featAssetPacks | featPopupMenu | featCommitComposition | featSelectionHighlight | featKeyframeFrameRate | featWordBreak | featImageDecode | featDecoders | featClearTextSelection | featWheelActivation | featMaskImage | featModalBackPreview | featStyleShadow | featKeyframeFill | featSoundRegion | featGPUFrameDone | featClipPath | featGPUBindGroupSubresource | featSystemProxy | featAudioMicros | featTextLoupe | featCompositionDetail | featPopupAnchor | featLineBreak | featLayoutContinue | featItemMotion | featMenuIcons | featSelectionDetail | featSelectionActions | featRemovableStorage | featShownText | featSecureAlertInput | featImageSize | featViewDragReply | featDragFiles | featProcessServices | featProcessRequests | featVerticalText | featNativeFocus | featCanvasDither | featAccessibilityPosition | featBatchAck | featVideoBuffered
+		features &^= featMultiSurface | featGenerationFencing | featProcessChannel | featNativeCheckpoint | featTextBatch | featClipboard | featAppShortcuts | featVideoFrames | featInsertText | featEditCommand | featAssetPacks | featPopupMenu | featCommitComposition | featSelectionHighlight | featKeyframeFrameRate | featWordBreak | featImageDecode | featDecoders | featClearTextSelection | featWheelActivation | featMaskImage | featModalBackPreview | featStyleShadow | featKeyframeFill | featSoundRegion | featGPUFrameDone | featClipPath | featGPUBindGroupSubresource | featSystemProxy | featAudioMicros | featTextLoupe | featCompositionDetail | featPopupAnchor | featLineBreak | featLayoutContinue | featItemMotion | featMenuIcons | featSelectionDetail | featSelectionActions | featRemovableStorage | featShownText | featSecureAlertInput | featImageSize | featViewDragReply | featDragFiles | featProcessServices | featProcessRequests | featVerticalText | featNativeFocus | featCanvasDither | featAccessibilityPosition | featBatchAck | featVideoBuffered | featNFC
 	}
 	reply.Status = handshakeAccepted
 	reply.NegotiatedVersion = negotiated

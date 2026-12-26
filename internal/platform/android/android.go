@@ -196,6 +196,8 @@ const (
 	msgNativeFocus = 65
 	// msgBatchApplied reports that the UI thread mounted the batch numbered by the trailing footer sequence: surface ID (u32) and batch sequence (u64), where the runtime negotiated featBatchAck.
 	msgBatchApplied = 66
+	// msgNFCReport carries binary NFC adapter state, ISO-DEP tags and replies, and HCE commands for package nfc, where the runtime negotiated featNFC (nfc.go, NfcBridge.java).
+	msgNFCReport = 67
 )
 
 // Extended Go-to-Java message kinds, the sub-kind byte of a msgExtended message, kept in sync with Protocol.java's EXT_* constants (TestJavaExtendedKindsMatchGo). Each is extName = n, with n from 1 up: 0 is never a kind, so a msgExtended message whose sub-kind was left out is refused rather than read as one.
@@ -272,6 +274,8 @@ const (
 	extGoogleSignIn = 39
 	// extNativeFocus answers msgNativeFocus's focus request and carries NativeContext.FocusNext and FocusPrevious, where the runtime negotiated featNativeFocus (nativefocus.go, NsgoView.java).
 	extNativeFocus = 40
+	// extNFC carries binary NFC reader and HCE commands for package nfc, where the runtime negotiated featNFC (nfc.go, NfcBridge.java), answered by msgNFCReport.
+	extNFC = 41
 	// extDownload carries a process-wide background download command as JSON, which NsgoEngine hands to BackgroundDownloadService.
 	extDownload = 5
 	// extGPUFrame submits an off-commit 3D GPU frame to GpuView.java, gpu.go's encoding.
@@ -612,6 +616,7 @@ func connect(opts Options) *surface {
 			}
 		}
 	})
+	driver.ConnectNFC(s.sendNFC)
 	driver.ConnectDataSync(func(msg []byte) error {
 		if !s.dataSync.Load() {
 			return driver.ErrDataSyncUnavailable
@@ -665,6 +670,7 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			s.secrets.close()
 			driver.ConnectCloudStorage(nil)
 			driver.ConnectCamera(nil)
+			driver.ConnectNFC(nil)
 			if s.background != nil {
 				driver.ConnectBackgroundRefresh(nil)
 				driver.ConnectPush(nil)
@@ -1121,6 +1127,8 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			}
 		case msgCameraReport:
 			driver.ReportCamera(slices.Clone(payload))
+		case msgNFCReport:
+			driver.ReportNFC(slices.Clone(payload))
 		case msgNowPlayingCommand:
 			if fn, ok := andNowPlayingCmd.Get(); ok {
 				fn(s, &r)

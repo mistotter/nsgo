@@ -125,6 +125,8 @@ func TestJavaHandshakeConstantsMatchGo(t *testing.T) {
 	checkInt("WRITING_MODE_VERTICAL_RL", uint32(driver.WritingModeVerticalRL))
 	checkBit("FEAT_NATIVE_FOCUS", featNativeFocus)
 	checkInt("EXT_NATIVE_FOCUS", 40)
+	checkBit("FEAT_NFC", featNFC)
+	checkInt("EXT_NFC", 41)
 	checkInt("NATIVE_FOCUS_FOCUS", nativeFocusFocus)
 	checkInt("NATIVE_FOCUS_BLUR", nativeFocusBlur)
 	checkInt("NATIVE_FOCUS_REPLY", nativeFocusReply)
