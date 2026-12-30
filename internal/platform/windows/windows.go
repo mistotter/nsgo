@@ -2445,12 +2445,17 @@ func (w *window) apply(b *driver.MountBatch) {
 		case driver.ItemViewProps:
 			if it.ViewProps != nil {
 				oldSel, oldArea := v.viewProps().Selectable, v.viewProps().SelectionArea
+				oldPE := v.viewProps().PointerEvents
 				oldActive := v.viewProps().ActiveDescendant
 				held := w.uiaHeld(v)
 				oldDocument := v.viewProps().Document
 				v.props = it.ViewProps
 				if oldDocument != v.viewProps().Document {
 					w.uiaDocumentChanged(v, oldDocument)
+				}
+				if v.viewProps().PointerEvents != oldPE {
+					hoverDirty = true
+					recursor = true
 				}
 				if v.viewProps().Selectable != oldSel || v.viewProps().SelectionArea != oldArea {
 					recursor = true

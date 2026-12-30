@@ -2189,7 +2189,8 @@ func (e *ed) sinkView() core.Node {
 				PhysicalEdges: core.PhysicalEdges{Inset: core.SideLeft | core.SideRight},
 				Overflow:      core.Hidden,
 				Color:         clear, Background: clear, SelectionColor: clear, CaretColor: caret,
-				FontSize: e.lineFontSize(h.line), Padding: core.Edges{}, BorderWidth: 0}
+				FontSize: e.lineFontSize(h.line), Padding: core.Edges{}, BorderWidth: 0,
+				PointerEvents: core.PointerEventsNone}
 		},
 	}
 }

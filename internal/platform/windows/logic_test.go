@@ -3875,3 +3875,72 @@ func TestRichEditTextBackgrounds(t *testing.T) {
 		t.Errorf("opaque text = %06x, want 563412", got)
 	}
 }
+
+// TestFieldAtSkipsPointerEventsNoneInput verifies that a pointer-transparent
+// hidden input sink (as in base/editor and base/terminal) never intercepts
+// fieldAt, pick, countClicks viewAt, or pressTarget hits even when stacked
+// above a pressable editor surface, while remaining programmatically focusable.
+func TestFieldAtSkipsPointerEventsNoneInput(t *testing.T) {
+	visible := driver.ViewStyle{Opacity: 1}
+	area := driver.Bounds{Size: driver.Size{Width: 400, Height: 200}}
+	sinkFrame := driver.Bounds{Origin: driver.Point{X: 40, Y: 0}, Size: driver.Size{Width: 1, Height: 20}}
+	at := driver.Point{X: 40.5, Y: 10}
+
+	w := &window{root: 1}
+	mk := func(id driver.NodeID, kind driver.ViewKind, parent *view, frame driver.Bounds) *view {
+		v := &view{window: w, id: id, kind: kind, style: new(visible), parent: parent, frame: frame}
+		if kind == driver.KindInput {
+			v.field = newTextInput(w, v)
+		}
+		if parent != nil {
+			parent.children = append(parent.children, v)
+		}
+		for len(w.views) <= int(id) {
+			w.views = append(w.views, nil)
+		}
+		w.views[id] = v
+		return v
+	}
+	root := mk(1, driver.KindView, nil, area)
+	scroll := mk(2, driver.KindScroll, root, area)
+	editorText := mk(3, driver.KindView, scroll, area)
+	editorText.events = driver.EventMask(1<<driver.EventPressDown | 1<<driver.EventPress)
+	sink := mk(4, driver.KindInput, root, sinkFrame)
+
+	clickTarget := func() *view {
+		return viewAt(root, at, func(v *view) bool {
+			return v.field != nil || v.kind == driver.KindInput ||
+				v.events.Has(driver.EventPress) || v.events.Has(driver.EventLongPress) ||
+				v.events.Has(driver.EventPressDown) || v.events.Has(driver.EventPressUp)
+		})
+	}
+
+	// Without PointerEventsNone, a sink stacked after editor-scroll intercepts clicks at the caret.
+	if got := w.fieldAt(at); got != sink.field {
+		t.Fatalf("fieldAt without PointerEventsNone = %v, want sink.field", got)
+	}
+	if got := clickTarget(); got != sink {
+		t.Fatalf("countClicks target without PointerEventsNone = %v, want sink", got)
+	}
+
+	// With PointerEventsNone, every hit-test path skips the sink and lands on editor-text.
+	sink.ownProps().PointerEvents = driver.PointerEventsNone
+	if got := w.fieldAt(at); got != nil {
+		t.Fatalf("fieldAt with PointerEventsNone = %v, want nil", got)
+	}
+	if got := pick(root, at); got != editorText {
+		t.Fatalf("pick with PointerEventsNone = %v, want editorText", got)
+	}
+	if got := clickTarget(); got != editorText {
+		t.Fatalf("countClicks target with PointerEventsNone = %v, want editorText", got)
+	}
+	if got := w.pressTarget(at); got != editorText {
+		t.Fatalf("pressTarget with PointerEventsNone = %v, want editorText", got)
+	}
+
+	// Programmatic focus (e.g. e.sinkRef.Focus()) must still succeed for keyboard/IME input.
+	w.focusView(sink)
+	if w.focus != sink.field {
+		t.Fatalf("focusView on PointerEventsNone sink gave w.focus = %v, want sink.field", w.focus)
+	}
+}
