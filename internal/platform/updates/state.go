@@ -38,6 +38,8 @@ type Config struct {
 	// update policy leaves the copy to (ResolveLinux, ResolveWindows, ResolveMac), TestFlight on
 	// iOS. Store installs read no release manifest; Google Play supports manual native checks.
 	Store string
+	// WindowsSetup overrides the per-user uninstall key and setup arguments for a direct Windows build.
+	WindowsSetup *WindowsSetup
 	// Origin is what Linux, Windows and macOS found out about where the copy came from, and
 	// Action what the app's update policy chose for it (ResolveLinux, ResolveWindows, ResolveMac).
 	Origin driver.UpdateOrigin
@@ -149,4 +151,11 @@ func (c Config) State(appStore bool) driver.UpdaterState {
 func (c Config) Reply(appStore bool) driver.Update {
 	s := c.State(appStore)
 	return driver.Update{App: c.App, Current: c.Version, Managed: s.Managed, Store: s.Store}
+}
+
+// WindowsSetup matches core.UpdaterWindowsSetup.
+type WindowsSetup struct {
+	UninstallKey string
+	SilentArgs   []string
+	RelaunchArgs []string
 }
