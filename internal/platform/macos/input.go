@@ -160,8 +160,13 @@ func registerInput() {
 			})
 		}},
 		{Cmd: sel("acceptsFirstResponder"), Fn: func(self objc.ID, cmd objc.SEL) bool {
-			if v := views[self]; v != nil && v.surface != nil && v.surface.suppressImplicitFocus && self.Send(selWindow) == v.surface.window {
-				return false
+			if v := views[self]; v != nil {
+				if v.viewProps().NoFocus {
+					return false
+				}
+				if v.surface != nil && v.surface.suppressImplicitFocus && self.Send(selWindow) == v.surface.window {
+					return false
+				}
 			}
 			return apple.SendSuper[bool](self, cmd)
 		}},
@@ -237,8 +242,13 @@ func registerInput() {
 				}
 			}},
 			{Cmd: sel("acceptsFirstResponder"), Fn: func(self objc.ID, cmd objc.SEL) bool {
-				if v := views[self]; v != nil && v.surface != nil && v.surface.suppressImplicitFocus && self.Send(selWindow) == v.surface.window {
-					return false
+				if v := views[self]; v != nil {
+					if v.viewProps().NoFocus {
+						return false
+					}
+					if v.surface != nil && v.surface.suppressImplicitFocus && self.Send(selWindow) == v.surface.window {
+						return false
+					}
 				}
 				return apple.SendSuper[bool](self, cmd)
 			}},

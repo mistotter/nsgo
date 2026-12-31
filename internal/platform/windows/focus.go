@@ -25,7 +25,7 @@ func (w *window) focusableIn(v, scope *view) bool {
 		return false
 	}
 	if v.field != nil {
-		return v.field.focusable()
+		return !v.viewProps().NoFocus && v.field.focusable()
 	}
 	return v.viewProps().FocusStop(v.events)
 }
@@ -50,7 +50,7 @@ func reaches(scope, v *view) bool { return isAncestor(scope, v) || above(v, scop
 func (w *window) focusView(v *view) {
 	if v != nil && v.web != nil {
 		// An alert's field keeps the keyboard.
-		if !v.web.focused && w.alertField() == nil && w.reachableIn(v, w.focusScope()) {
+		if !v.web.focused && !v.viewProps().NoFocus && w.alertField() == nil && w.reachableIn(v, w.focusScope()) {
 			w.setFocus(nil)
 			v.web.takeFocus()
 		}
