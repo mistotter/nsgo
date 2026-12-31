@@ -51,10 +51,13 @@ func Configure(c Config) error {
 		schedule = &core.UpdaterSchedule{Checks: s.Checks, Downloads: s.Downloads, Interval: s.Interval}
 	}
 	core.SetUpdaterConfig(core.UpdaterConfig{Version: strings.TrimSpace(c.Version), Build: strings.TrimSpace(c.Build), Feed: c.Feed, Feeds: c.Feeds,
-		Keys: keys, Mirrors: c.Mirrors, Channels: c.Channels, Target: c.Target, Schedule: schedule})
+		Keys: keys, Mirrors: c.Mirrors, Channels: c.Channels, Target: c.Target, Schedule: schedule, DeferConfirmation: c.DeferConfirmation})
 	core.SetUpdaterPolicy(c.Policy)
 	return nil
 }
+
+// ConfirmStartup confirms that a newly launched update started normally and removes any kept previous bundle and rollback marker on macOS. Apps that leave Config.DeferConfirmation false do not need to call it, as NSGo confirms automatically after the first frame mounts; apps that set DeferConfirmation call it once their own startup checks finish. It is safe to call more than once and does nothing on platforms without launch rollback.
+func ConfirmStartup() { core.ConfirmUpdateStartup() }
 
 func feedURLs(feeds map[string]string) []string {
 	urls := make([]string, 0, len(feeds))

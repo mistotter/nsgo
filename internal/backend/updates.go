@@ -64,6 +64,9 @@ func configured(c updates.Config, rc core.UpdaterConfig, devBuild bool) updates.
 	if s := rc.Schedule; s != nil {
 		c.Automatic, c.AutomaticDownloads, c.Interval = s.Checks, s.Downloads, s.Interval
 	}
+	if rc.DeferConfirmation {
+		c.DeferConfirmation = true
+	}
 	if c.Channel == "" && (c.Manifest != "" || len(c.Feeds) > 0) && !devBuild {
 		// A build the tool did not stamp: the runtime configuration says it updates itself.
 		c.Channel, c.Development = "direct", false
