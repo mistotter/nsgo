@@ -674,6 +674,8 @@ final class Protocol {
     static final int CAP_GOOGLE_SIGN_IN = 16;
     /** The environment's eighth capability byte's bit for a runtime that reads WEB_FIND and answers with EVENT_FILES carrying WEB_FIND_REPLY (capWebFind in protocol.go); Go sends WEB_FIND only to a runtime that sets it. */
     static final int CAP_WEB_FIND = 32;
+    /** The environment's eighth capability byte's bit for a runtime that reads bit 1 of WEB_SNAPSHOT's flags byte and the trailing width in points, drawing the WebView into a scaled bitmap (capWebSnapshotWidth in protocol.go). */
+    static final int CAP_WEB_SNAPSHOT_WIDTH = 64;
     /** What follows the seventh capability byte, ending the environment: no dynamic colors, Material 3's roles in light and dark (Android 14 and later), or the five tonal palettes they come from (Android 12 and 13), as DynamicColors writes them (dynamicColors* in protocol.go). */
     static final int DYNAMIC_COLORS_NONE = 0;
     static final int DYNAMIC_COLORS_ROLES = 1;
@@ -1380,7 +1382,7 @@ final class Protocol {
     static final int WEB_INJECT_JAVASCRIPT = 6;
     // WebSendInput (7) never reaches Android, which has no trusted input.
     static final int WEB_LOAD = 8;
-    /** Renders the page: the value, then the request's count and its flags (bit 0 the whole document), answered with CAPTURE_REPLY. Go sends it only to a runtime that sets CAP_WEB_SNAPSHOT. */
+    /** Renders the page: the value, then the request's count and its flags (bit 0 the whole document, bit 1 followed by the width in points), answered with CAPTURE_REPLY. Go sends it only to a runtime that sets CAP_WEB_SNAPSHOT, and sets bit 1 with the width only when CAP_WEB_SNAPSHOT_WIDTH is set. */
     static final int WEB_SNAPSHOT = 9;
     /** Says where the download an EVENT_WEB_DOWNLOAD_START told of saves: its ID as the value, then the file's path, or "" to drop it. */
     static final int WEB_DECIDE_DOWNLOAD = 10;

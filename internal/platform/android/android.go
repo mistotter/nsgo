@@ -363,6 +363,8 @@ type surface struct {
 	webSnapshots atomic.Bool
 	// webFindCap is set once the runtime's environment says it reads WebFindText commands (capWebFind); until then Go answers finds unavailable.
 	webFindCap atomic.Bool
+	// webSnapshotWidth is set once the runtime's environment says it reads WebSnapshot.Width in points (capWebSnapshotWidth); until then Go omits the width so older runtimes still answer with the full size.
+	webSnapshotWidth atomic.Bool
 	// audioEvents is set once the runtime's environment says it reads extAudioObserve (capAudioEvents).
 	audioEvents atomic.Bool
 	// videoPiP is set once the runtime's environment says it answers native video PiP commands (capVideoPiP); until then Go reports PiP unsupported.
@@ -790,6 +792,7 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 				s.canvasTextLanguageCap.Store(eighth&capCanvasTextLanguage != 0)
 				s.googleSignInCap.Store(env.SignInWithGoogle)
 				s.webFindCap.Store(eighth&capWebFind != 0)
+				s.webSnapshotWidth.Store(eighth&capWebSnapshotWidth != 0)
 				env.Battery = readBattery()
 				fillDeviceHints(env)
 			}
@@ -959,6 +962,7 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			s.canvasTextLanguageCap.Store(eighth&capCanvasTextLanguage != 0)
 			s.googleSignInCap.Store(env.SignInWithGoogle)
 			s.webFindCap.Store(eighth&capWebFind != 0)
+			s.webSnapshotWidth.Store(eighth&capWebSnapshotWidth != 0)
 			s.webSubresources.Store(fifth&capWebSubresources != 0)
 			env.WebViewCapabilities.RestrictSubresources = fifth&capWebSubresources != 0
 			s.webSnapshots.Store(fifth&capWebSnapshot != 0)
@@ -1389,6 +1393,7 @@ func (s *surface) stageAsyncSave(id, count uint32, r driver.SaveRequest) {
 			w.audioMicros = feats&featAudioMicros != 0
 			w.popupAnchor = feats&featPopupAnchor != 0
 			w.editMenuActions = feats&featEditMenuActions != 0
+			w.webSnapshotWidth = s.webSnapshotWidth.Load()
 			encodeBatchWithCanvasTextLanguage(w, batch, false, s.scrollTargetCap.Load(), s.panScrollHandoffCap.Load(), s.activeDescendantCap.Load(), s.documentCap.Load(), s.scrollFadingAndPinCap.Load(), s.nativeCheckpointCap.Load(), s.imageStillCap.Load(), s.deviceCredentialCap.Load(), s.headerSearchCap.Load(), feats&featSelectionHighlight != 0, feats&featKeyframeFrameRate != 0, feats&featWheelActivation != 0, feats&featMaskImage != 0, feats&featModalBackPreview != 0, feats&featKeyframeFill != 0, feats&featSoundRegion != 0, feats&featStyleShadow != 0, feats&featClipPath != 0, s.accessibilityCurrentCap.Load(), s.canvasTextLanguageCap.Load(), s.eventIDs.Load(), "", nil, nil, nil, nil)
 		})
 	}
@@ -2597,6 +2602,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			w.imageSize = feats&featImageSize != 0
 			w.canvasDither = feats&featCanvasDither != 0
 			w.batchAckSeq = ackSeq
+			w.webSnapshotWidth = s.webSnapshotWidth.Load()
 			encodeBatchWithImageCache(w, batch, first, s.scrollTargetCap.Load(), s.panScrollHandoffCap.Load(), s.activeDescendantCap.Load(), s.documentCap.Load(), s.scrollFadingAndPinCap.Load(), s.nativeCheckpointCap.Load(), s.imageStillCap.Load(), s.deviceCredentialCap.Load(), s.headerSearchCap.Load(), feats&featSelectionHighlight != 0, feats&featKeyframeFrameRate != 0, feats&featWheelActivation != 0, feats&featMaskImage != 0, feats&featModalBackPreview != 0, feats&featKeyframeFill != 0, feats&featSoundRegion != 0, feats&featStyleShadow != 0, feats&featClipPath != 0, s.accessibilityCurrentCap.Load(), s.canvasTextLanguageCap.Load(), feats&featImageCache != 0, s.eventIDs.Load(), v.language, requests, nativeItems, shaderItems, canvasesMap)
 		})
 		if err != nil {

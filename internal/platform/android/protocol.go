@@ -753,6 +753,8 @@ type writer struct {
 	canvasDither bool
 	// batchAckSeq, when nonzero, is written at the end of the batch footer so a runtime that negotiated featBatchAck replies with msgBatchApplied once the UI thread mounts the batch.
 	batchAckSeq uint64
+	// webSnapshotWidth is set for a runtime that advertises capWebSnapshotWidth (writeWebCommand).
+	webSnapshotWidth bool
 }
 
 func (w *writer) byte(b byte)            { w.buf = append(w.buf, b) }
@@ -1139,6 +1141,9 @@ const capWebFind = 32
 
 // webFindReplyMarker marks an EventFiles payload emitted by NsgoView.webFindReply as a WebFindText answer (Protocol.WEB_FIND_REPLY).
 const webFindReplyMarker = "nsgo:webfind"
+
+// capWebSnapshotWidth is the eighth capability byte's bit for a runtime that reads bit 1 of a WebSnapshot web command's flags byte and the trailing width in points, drawing the WebView into a scaled bitmap (Protocol.CAP_WEB_SNAPSHOT_WIDTH). Older prebuilt runtimes leave it clear so Go omits the width and they still answer with the full size.
+const capWebSnapshotWidth = 64
 
 // readEighthCapabilities reads the eighth capability byte appended after the short date pattern; older runtimes stop earlier and read as 0.
 func readEighthCapabilities(r *reader) byte {
