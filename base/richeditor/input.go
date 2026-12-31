@@ -79,6 +79,7 @@ func (v *rv) sinkView() core.Node {
 		},
 		OnFocus: func() {
 			v.focused.Set(true)
+			v.setHideCaretHandle(false)
 			v.syncSink()
 			if v.p.OnFocus != nil {
 				v.p.OnFocus()
@@ -86,7 +87,8 @@ func (v *rv) sinkView() core.Node {
 		},
 		OnBlur: func() {
 			v.focused.Set(false)
-			v.closeEditMenu()
+			v.setHideCaretHandle(false)
+			v.clearTouchInteraction()
 			v.notifyCompositionEnded()
 			v.clearSink()
 			if v.p.OnBlur != nil {
