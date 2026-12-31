@@ -1156,6 +1156,7 @@ func (w *window) endMessages() {
 		fn()
 	}
 	if len(windows) == 0 {
+		invalidateDisplayCache()
 		releaseMainGfx()
 	}
 }
@@ -1342,7 +1343,7 @@ func (w *window) startEngine(app engine.App, opts Options, size driver.Size) {
 		Environment:             w.env,
 		NetworkWatcher:          networkWatcher{},
 		RemovableStorageWatcher: removableStorageWatcher{},
-		EnvProbe:                winEnvProbe{},
+		EnvProbe:                winEnvProbe{w: w},
 		Appearance:              opts.Appearance,
 		Host:                    host,
 		Tray:                    !w.embedded,
@@ -3893,6 +3894,9 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		if isTimeZoneSettingChange(lParam) {
 			refreshTimeZone()
 		}
+		if shouldInvalidateDisplayCacheOnSettingChange(wParam, settingChangeSection(lParam)) {
+			invalidateDisplayCache()
+		}
 		invalidateRenderingParams()
 		w.updateEnvironment()
 	case wmDwmColorChanged:
@@ -3911,13 +3915,11 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	case wmDisplayChange:
 		w.displayChanged()
 		resetDisplayModes()
+		invalidateDisplayCache()
 		invalidateRenderingParams()
-		for _, other := range windows {
-			if other.engine != nil {
-				other.updateEnvironment()
-			}
-		}
+		refreshAllWindowsEnvironment()
 	case wmDPIChanged:
+		invalidateDisplayCache()
 		// Under per-monitor awareness Windows leaves the window its pixels: it takes the rect Windows suggests for the new DPI, unless the move is one of the window's own (setWindowPosAt), which chose its pixels already, or the window is full screen and covers its monitor. Either way the engine then lays out the client area in the new points, whether or not a WM_SIZE came before this.
 		if dpi := uint32(wParam & 0xffff); dpi != 0 {
 			w.scale = float64(dpi) / 96
@@ -3983,12 +3985,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		}
 		// Sent to each top-level window of the thread: the embedded views
 		// on it follow too.
-		*appActive() = wParam != 0
-		for _, other := range windows {
-			if other.engine != nil {
-				other.updateEnvironment()
-			}
-		}
+		refreshActivationEnvironment(w, wParam != 0)
 	case wmWindowPosChanged:
 		if w.kind == driver.SurfacePanel && lParam != 0 {
 			pos := *(**windowPos)(unsafe.Pointer(&lParam))
@@ -4014,7 +4011,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		if w.engine != nil {
 			w.post(func() {
 				w.syncOwnedVisibility()
-				w.updateEnvironment()
+				w.updateWindowStateEnvironment()
 			}) // once the window shows or hides
 		}
 	case wmSize:
@@ -4044,7 +4041,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			return 0
 		}
 		// A maximize or restore changes the environment.
-		w.updateEnvironment()
+		w.updateWindowStateEnvironment()
 		return 0
 	case wmEraseBkgnd:
 		return 1
@@ -4489,7 +4486,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		}
 		if w.engine != nil {
 			if w.currentDisplayID() != w.env.DisplayID {
-				w.updateEnvironment()
+				w.updateWindowStateEnvironment()
 			} else if f := w.windowFrame(); f != w.env.WindowFrame {
 				// Maximizing, full screen and minimizing move the window before they report anything else. The frame goes with the state it belongs to, or an app that saves the frame of a normal window saves the maximized one.
 				w.env.WindowFrame, w.env.Maximized, w.env.FullScreen, w.env.Minimized = f, w.maximized(), w.chrome.fullScreen, w.minimized()
@@ -4712,6 +4709,8 @@ func (w *window) onDestroy(hwnd uintptr) {
 		closeClipboardImageOwner()
 	}
 	if len(windows) == 0 {
+		unwatchFrontmost()
+		invalidateDisplayCache()
 		resetDeviceLostRecovery()
 		releaseMainGfx()
 	}
