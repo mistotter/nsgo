@@ -3,8 +3,12 @@
 package android
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"image/color"
+	"image/png"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -597,4 +601,105 @@ func TestIMESecureAlertField(t *testing.T) {
 			t.Errorf("secure %v: the app read %q, want what was typed", secure, got)
 		}
 	}
+}
+
+// TestIMEFocusedCaretColorUpdates changes and clears CaretColor on an already-focused
+// input after its caret has drawn, verifying that the displayed caret updates in place
+// and restores the system theme caret when cleared (#7497).
+func TestIMEFocusedCaretColorUpdates(t *testing.T) {
+	var scope *core.Scope
+	var caret *core.Signal[core.Color]
+	focused := make(chan struct{}, 1)
+	window, err := testhost.Current().Open(func(cx *core.Scope) core.Node {
+		scope = cx
+		caret = core.NewSignal(cx, core.RGB(0xff0000))
+		return core.View{
+			Style: core.Style{Width: core.Pt(240), Height: core.Pt(80), Background: core.RGB(0xffffff)},
+			Children: []core.Node{
+				core.Input{
+					AutoFocus: true,
+					StyleFunc: func() core.Style {
+						return core.Style{
+							Position:   core.Absolute,
+							Left:       core.Pt(16),
+							Top:        core.Pt(16),
+							Width:      core.Pt(200),
+							Height:     core.Pt(48),
+							FontSize:   24,
+							Color:      core.RGB(0x000000),
+							CaretColor: caret.Get(),
+						}
+					},
+					OnFocus: func() {
+						select {
+						case focused <- struct{}{}:
+						default:
+						}
+					},
+				},
+			},
+		}
+	}, testhost.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := window.(*testSurface)
+	select {
+	case <-focused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the native input did not take the focus")
+	}
+	s.Sync()
+	ratio := float64(math.Float32frombits(s.s.ratio.Load()))
+	px := func(p float64) int { return int(math.Round(p * ratio)) }
+
+	isRed := func(c color.RGBA) bool { return c.R > 0xc0 && c.G < 0x50 && c.B < 0x50 }
+	isMagenta := func(c color.RGBA) bool { return c.R > 0xc0 && c.G < 0x50 && c.B > 0xc0 }
+	isNonWhite := func(c color.RGBA) bool { return c.R < 0xe8 || c.G < 0xe8 || c.B < 0xe8 }
+
+	waitCaret := func(label string, want, forbid func(color.RGBA) bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			data, err := s.Screenshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			img, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := img.Bounds()
+			foundWant, foundForbid := false, false
+			for y := max(px(16), b.Min.Y); y < min(px(64), b.Max.Y); y++ {
+				for x := max(px(12), b.Min.X); x < min(px(60), b.Max.X); x++ {
+					c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
+					if want(c) {
+						foundWant = true
+					}
+					if forbid != nil && forbid(c) {
+						foundForbid = true
+					}
+				}
+			}
+			if foundWant && !foundForbid {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: want=%v forbid=%v", label, foundWant, foundForbid)
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+
+	waitCaret("initial red caret", isRed, nil)
+	scope.Post(func() { caret.Set(core.RGB(0xff00ff)) })
+	s.Sync()
+	waitCaret("updated magenta caret", isMagenta, isRed)
+	scope.Post(func() { caret.Set(0) })
+	s.Sync()
+	waitCaret("cleared system theme caret", isNonWhite, func(c color.RGBA) bool { return isRed(c) || isMagenta(c) })
+	scope.Post(func() { caret.Set(core.RGB(0xff0000)) })
+	s.Sync()
+	waitCaret("re-applied red caret", isRed, isMagenta)
 }

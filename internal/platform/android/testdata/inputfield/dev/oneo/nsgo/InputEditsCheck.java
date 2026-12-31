@@ -3,6 +3,9 @@ package dev.oneo.nsgo;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -19,8 +22,9 @@ import java.util.List;
 public final class InputEditsCheck {
     /** One field's props, each at its default. */
     private static final class Props {
-        boolean multiline, readonly, masked, pasteReport;
+        boolean multiline, readonly, masked, pasteReport, hideCaret;
         int keyboard, maxLength, placeholder, caret, highlight;
+        float density = 1f;
         String autofill = "-";
     }
 
@@ -72,7 +76,7 @@ public final class InputEditsCheck {
             out.writeByte(InputField.BLUR_AND_SUBMIT);
             out.writeByte(0); // returnKey
             out.writeByte(0); // capitalize
-            out.writeByte(0); // flags
+            out.writeByte(p.hideCaret ? 2 : 0); // flags
             out.writeInt(p.autofill.length());
             out.writeBytes(p.autofill);
             out.writeInt(p.placeholder);
@@ -80,7 +84,7 @@ public final class InputEditsCheck {
             out.writeByte(p.pasteReport ? 1 : 0);
             for (int i = 0; i < 4; i++) out.writeFloat(0);
             out.writeInt(p.highlight);
-            field.configure(new DataInputStream(new ByteArrayInputStream(buf.toByteArray())), p.keyboard, p.masked, p.readonly, false, 1f);
+            field.configure(new DataInputStream(new ByteArrayInputStream(buf.toByteArray())), p.keyboard, p.masked, p.readonly, false, p.density);
         }
 
         void expect(String name, String want) {
@@ -121,6 +125,7 @@ public final class InputEditsCheck {
         readonly();
         pastes();
         reset();
+        focusedCaretColor();
         numberLanguage();
         heldValues();
     }
@@ -289,5 +294,92 @@ public final class InputEditsCheck {
         check("highlight reset", f.field.highlightColor, highlight);
         check("handle reset", f.field.getTextSelectHandle() == handle, true);
         check("autofill reset", f.field.autofillHints == null, true);
+    }
+
+    /** Changing or clearing the caret color of a focused field updates the cached cursor drawable in place (#7497). */
+    private static void focusedCaretColor() throws Exception {
+        // 1. Custom color -> new custom color -> cleared (theme) -> custom color again, all while focused after first draw.
+        Drawable theme = new Drawable() {
+            @Override public int getIntrinsicWidth() { return 5; }
+            @Override public int getIntrinsicHeight() { return 19; }
+            @Override public boolean getPadding(Rect padding) { padding.set(1, 2, 1, 2); return true; }
+        };
+        android.widget.EditText.nextThemeCursor = theme;
+        try {
+            Props p = new Props();
+            p.caret = 0x112233ff;
+            Fixture f = new Fixture(p);
+            Drawable installed = f.field.getTextCursorDrawable();
+            Canvas c = new Canvas();
+
+            f.field.drawCursor(c);
+            check("initial custom caret color", c.lastColor, 0xff112233);
+            check("initial custom caret width", installed.getIntrinsicWidth(), 2);
+
+            int invBefore = f.field.invalidations;
+            int visBefore = f.field.cursorVisibleChanges;
+            p.caret = 0x445566ff;
+            f.configure(p);
+            check("same cursor instance after color change", f.field.getTextCursorDrawable() == installed, true);
+            check("invalidated after color change", f.field.invalidations > invBefore, true);
+            check("blink refreshed while focused", f.field.cursorVisible && f.field.cursorVisibleChanges > visBefore, true);
+            f.field.drawCursor(c);
+            check("updated custom caret color", c.lastColor, 0xff445566);
+
+            // Clearing the caret color restores the system theme cursor (bounds and metrics included).
+            p.caret = 0;
+            f.configure(p);
+            check("same cursor instance after clear", f.field.getTextCursorDrawable() == installed, true);
+            check("theme width restored", installed.getIntrinsicWidth(), 5);
+            check("theme height restored", installed.getIntrinsicHeight(), 19);
+            Rect pad = new Rect();
+            check("theme padding restored", installed.getPadding(pad) && pad.top == 2 && pad.bottom == 2, true);
+            f.field.drawCursor(c);
+            check("theme cursor drawn after clear", c.lastDrawable == theme, true);
+            check("theme cursor got bounds", theme.getBounds().bottom > theme.getBounds().top, true);
+
+            // Re-applying a custom color after clearing updates the same cached cursor again, including density width.
+            p.caret = 0x778899ff;
+            p.density = 2f;
+            f.configure(p);
+            check("custom width follows density", installed.getIntrinsicWidth(), 4);
+            f.field.drawCursor(c);
+            check("re-applied custom caret color", c.lastColor, 0xff778899);
+
+            // Changing caret color while hideCaret is true keeps the cursor hidden.
+            p.hideCaret = true;
+            f.configure(p);
+            check("cursor hidden", f.field.cursorVisible, false);
+            p.caret = 0xaabbccff;
+            f.configure(p);
+            check("cursor stays hidden on color change", f.field.cursorVisible, false);
+            f.field.drawCursor(c);
+            check("hidden cursor color still updated", c.lastColor, 0xffaabbcc);
+        } finally {
+            android.widget.EditText.nextThemeCursor = null;
+        }
+
+        // 2. Starting with theme cursor (0), drawing first, then setting a custom color while focused.
+        Props p = new Props();
+        Fixture f = new Fixture(p);
+        Canvas c = new Canvas();
+        f.field.drawCursor(c);
+        check("theme cursor drawn first", c.lastDrawable == f.field.initialThemeCursor, true);
+        p.caret = 0xcc3300ff;
+        f.configure(p);
+        f.field.drawCursor(c);
+        check("custom color after theme draw", c.lastColor, 0xffcc3300);
+
+        // 3. A theme with @null textCursorDrawable falls back to getCurrentTextColor() when caretColor == 0.
+        android.widget.EditText.nextThemeCursorNull = true;
+        try {
+            Fixture nf = new Fixture(new Props());
+            Canvas fc = new Canvas();
+            nf.field.textColor = 0xff334455;
+            nf.field.drawCursor(fc);
+            check("null theme cursor draws current text color", fc.lastColor, 0xff334455);
+        } finally {
+            android.widget.EditText.nextThemeCursorNull = false;
+        }
     }
 }

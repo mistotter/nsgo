@@ -2,6 +2,8 @@ package android.widget;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -95,7 +97,11 @@ public class EditText extends View {
         return replacement.subSequence(start, end);
     }
 
-    public EditText(Context context) { super(context); }
+    public EditText(Context context) {
+        super(context);
+        initialThemeCursor = nextThemeCursorNull ? null : (nextThemeCursor != null ? nextThemeCursor : new Drawable());
+        cursor = initialThemeCursor;
+    }
 
     public void setFallbackLineSpacing(boolean enabled) {}
     public void setSingleLine(boolean singleLine) {
@@ -163,10 +169,36 @@ public class EditText extends View {
     private java.util.Locale textLocale = java.util.Locale.US;
     public void setTextLocale(java.util.Locale locale) { textLocale = locale; }
     public java.util.Locale getTextLocale() { return textLocale; }
-    public void setCursorVisible(boolean visible) {}
-    private Drawable cursor = new Drawable();
+    public int textColor = 0xff222222;
+    public int getCurrentTextColor() { return textColor; }
+    public boolean cursorVisible = true;
+    public int cursorVisibleChanges;
+    public void setCursorVisible(boolean visible) {
+        if (cursorVisible != visible) {
+            cursorVisible = visible;
+            cursorVisibleChanges++;
+        }
+    }
+    public static boolean nextThemeCursorNull;
+    public static Drawable nextThemeCursor;
+    public final Drawable initialThemeCursor;
+    private Drawable cursor;
+    /** Mirrors Android Editor.mDrawableForCursor: loaded once on first draw and kept while focused. */
+    private Drawable editorCursor;
     public void setTextCursorDrawable(Drawable drawable) { cursor = drawable; }
     public Drawable getTextCursorDrawable() { return cursor; }
+    public void drawCursor(Canvas canvas) {
+        if (editorCursor == null) {
+            editorCursor = cursor;
+            if (editorCursor != null) {
+                Rect pad = new Rect();
+                editorCursor.getPadding(pad);
+                int w = Math.max(1, editorCursor.getIntrinsicWidth());
+                editorCursor.setBounds(0, -pad.top, w, 20 + pad.bottom);
+            }
+        }
+        if (editorCursor != null) editorCursor.draw(canvas);
+    }
     public int highlightColor = 9;
     public int getHighlightColor() { return highlightColor; }
     public void setHighlightColor(int color) { highlightColor = color; }

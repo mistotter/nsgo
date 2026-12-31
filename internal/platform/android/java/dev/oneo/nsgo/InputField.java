@@ -124,7 +124,7 @@ final class InputField extends EditText {
     /** The theme's colors and cursor, for a color the app takes back. */
     private final ColorStateList themeHint;
     private final int themeHighlight;
-    private Drawable themeCursor;
+    private final CursorDrawable cursor;
     private Drawable[] themeHandles;
     private int caretTint;
     private boolean inComposition;
@@ -213,6 +213,13 @@ final class InputField extends EditText {
         setImeOptions(EditorInfo.IME_ACTION_DONE);
         themeHint = getHintTextColors();
         themeHighlight = getHighlightColor();
+        if (Build.VERSION.SDK_INT >= 29) {
+            cursor = new CursorDrawable(getTextCursorDrawable(),
+                    Math.round(2 * getResources().getDisplayMetrics().density));
+            setTextCursorDrawable(cursor);
+        } else {
+            cursor = null;
+        }
         InputFilter[] installed = getFilters(), filters = new InputFilter[installed.length + 1];
         System.arraycopy(installed, 0, filters, 1, installed.length);
         // Pastes, keyboards and dictation may all bring line breaks.
@@ -822,17 +829,20 @@ final class InputField extends EditText {
         setEnabled(!disabled);
         if (placeholderColor != 0) setHintTextColor(Text.argb(placeholderColor));
         else setHintTextColor(themeHint);
-        setCursorVisible(!hideCaret);
-        if (caretColor != caretTint && Build.VERSION.SDK_INT >= 29) {
-            if (caretTint == 0) themeCursor = getTextCursorDrawable();
-            caretTint = caretColor;
-            setTextCursorDrawable(caretColor == 0 ? themeCursor : new ColorDrawable(Text.argb(caretColor)) {
-                @Override
-                public int getIntrinsicWidth() {
-                    return Math.round(2 * density);
-                }
-            });
+        boolean cursorChanged = false;
+        if (cursor != null) {
+            int width = Math.round(2 * density);
+            if (caretColor != caretTint || caretColor != 0 && cursor.width != width) {
+                caretTint = caretColor;
+                cursor.setCaret(caretColor, width);
+                cursorChanged = true;
+            }
         }
+        if (cursorChanged && !hideCaret && hasFocus()) {
+            setCursorVisible(false);
+        }
+        setCursorVisible(!hideCaret);
+        if (cursorChanged) invalidate();
         if (highlight != 0) {
             int c = Text.argb(highlight);
             setHighlightColor(c);
@@ -858,6 +868,66 @@ final class InputField extends EditText {
         if (restart && hasFocus()) {
             InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.restartInput(this);
+        }
+    }
+
+    /**
+     * A field's single cursor drawable on API 29+: TextView's Editor caches
+     * the drawable on first draw and ignores a replacement while the field
+     * stays focused, so this mutates in place between an explicit caret color
+     * and the system theme's cursor.
+     */
+    private final class CursorDrawable extends ColorDrawable {
+        private final Drawable theme;
+        private final ColorDrawable fallback = new ColorDrawable(0);
+        private int width;
+        private boolean tinted;
+
+        CursorDrawable(Drawable theme, int width) {
+            super(0);
+            this.theme = theme;
+            this.width = width;
+        }
+
+        void setCaret(int caretColor, int width) {
+            this.width = width;
+            tinted = caretColor != 0;
+            setColor(tinted ? Text.argb(caretColor) : 0);
+        }
+
+        @Override
+        public int getIntrinsicWidth() {
+            return !tinted && theme != null ? theme.getIntrinsicWidth() : width;
+        }
+
+        @Override
+        public int getIntrinsicHeight() {
+            return !tinted && theme != null ? theme.getIntrinsicHeight() : super.getIntrinsicHeight();
+        }
+
+        @Override
+        public boolean getPadding(Rect padding) {
+            return !tinted && theme != null ? theme.getPadding(padding) : super.getPadding(padding);
+        }
+
+        @Override
+        protected void onBoundsChange(Rect bounds) {
+            super.onBoundsChange(bounds);
+            if (theme != null) theme.setBounds(bounds);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            if (tinted) {
+                super.draw(canvas);
+            } else if (theme != null) {
+                theme.setBounds(getBounds());
+                theme.draw(canvas);
+            } else {
+                fallback.setBounds(getBounds());
+                fallback.setColor(getCurrentTextColor());
+                fallback.draw(canvas);
+            }
         }
     }
 
