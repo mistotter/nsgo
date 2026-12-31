@@ -58,6 +58,8 @@ type Options struct {
 	CheckForUpdates func()
 	// UpdateStaged has the app's bundle replaced with staged once the app has exited (restart.SetUpdate), which installing an update calls once it staged one.
 	UpdateStaged func(bundle, staged string)
+	// UpdateConfirmed marks a newly launched updated bundle as started once the app's first frame has mounted (restart.ConfirmUpdate), unless the app deferred confirmation.
+	UpdateConfirmed func()
 	// Components are the native components Native elements name.
 	Components driver.NativeComponents
 	// Material is the material behind the app's views, where they draw
@@ -1039,6 +1041,7 @@ func Run(app engine.App, opts Options) {
 		s.close()
 	}
 	own = nil
+	resetUpdateStartup()
 	stopDockShortcuts()
 	engine.SyncStorage()
 	apple.AwaitWebStorage()
@@ -4393,6 +4396,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 		s.panelRepick = false
 		s.pickHere()
 	}
+	s.confirmUpdateStartup()
 }
 
 // finish starts modal entrances once a batch's frames are set.

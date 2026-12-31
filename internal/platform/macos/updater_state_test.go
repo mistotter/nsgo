@@ -165,3 +165,84 @@ func TestDefaultMenuChecksForUpdates(t *testing.T) {
 		}
 	})
 }
+
+func TestConfirmUpdateStartupFiresOnceOnFirstFrame(t *testing.T) {
+	onMain(func() {
+		wasConfirmed, wasOwn := updateConfirmed, own
+		defer func() { updateConfirmed, own = wasConfirmed, wasOwn }()
+
+		calls := 0
+		ownSurface := &surface{}
+		winSurface := &surface{windowOwner: ownSurface}
+		foreignSurface := &surface{}
+		embeddedSurface := &surface{embedded: true}
+		closedSurface := &surface{windowOwner: ownSurface, closed: true}
+		own = ownSurface
+		surfaces[ownSurface] = true
+		surfaces[winSurface] = true
+		surfaces[foreignSurface] = true
+		surfaces[embeddedSurface] = true
+		surfaces[closedSurface] = true
+		defer func() {
+			delete(surfaces, ownSurface)
+			delete(surfaces, winSurface)
+			delete(surfaces, foreignSurface)
+			delete(surfaces, embeddedSurface)
+			delete(surfaces, closedSurface)
+		}()
+
+		updateConfirmed = func() { calls++ }
+		// When an owned window surface is open, own's initial batch waits for the window's first frame.
+		ownSurface.confirmUpdateStartup()
+		if calls != 0 {
+			t.Fatalf("confirmed on own while window surface was open: calls=%d", calls)
+		}
+		// Unrelated, embedded and test surfaces never confirm the app's update.
+		foreignSurface.confirmUpdateStartup()
+		embeddedSurface.confirmUpdateStartup()
+		(&surface{windowOwner: ownSurface, test: &testWindow{}}).confirmUpdateStartup()
+		if calls != 0 {
+			t.Fatalf("confirmed from foreign, embedded or test surface: calls=%d", calls)
+		}
+		// Window's first frame confirms once.
+		winSurface.confirmUpdateStartup()
+		winSurface.confirmUpdateStartup()
+		if calls != 1 {
+			t.Fatalf("confirmed %d times, want 1", calls)
+		}
+
+		// A windowless app confirms on own's initial batch even when unrelated, embedded or closed surfaces exist.
+		delete(surfaces, winSurface)
+		calls = 0
+		updateConfirmed = func() { calls++ }
+		ownSurface.confirmUpdateStartup()
+		if calls != 1 {
+			t.Fatalf("windowless app confirmed %d times, want 1", calls)
+		}
+
+		// resetUpdateStartup clears an unconsumed confirmer across sessions.
+		calls = 0
+		updateConfirmed = func() { calls++ }
+		resetUpdateStartup()
+		ownSurface.confirmUpdateStartup()
+		if calls != 0 {
+			t.Fatalf("confirmed %d times after resetUpdateStartup, want 0", calls)
+		}
+	})
+}
+
+func TestUpdaterStatusPropagatesFailedUpdate(t *testing.T) {
+	wasConfig, wasOwn := updateConfig, ownUpdates
+	t.Cleanup(func() { updateConfig, ownUpdates = wasConfig, wasOwn })
+	updateConfig = updates.Config{
+		Channel:       "direct",
+		Manifest:      "https://example.invalid/nsgo-update.yaml",
+		FailedVersion: "1.1.0",
+		FailedBuild:   "2",
+	}
+	ownUpdates = true
+	got := updaterStatus()
+	if got.FailedVersion != "1.1.0" || got.FailedBuild != "2" {
+		t.Fatalf("updaterStatus failed update = (%q, %q), want (1.1.0, 2)", got.FailedVersion, got.FailedBuild)
+	}
+}

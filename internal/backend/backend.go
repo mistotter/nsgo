@@ -95,6 +95,8 @@ func Run(root engine.App, app func(*core.Scope), o Options) {
 	} else {
 		run(dev.Wrap(launch.localized(root)), nil, o)
 	}
+	// The app's event loop returned cleanly: an early user quit before startup confirmation must not count as a crash.
+	restart.MarkCleanExit()
 	// nsgo dev ends with the app it started, so a restart there only quits.
 	if core.Restarting() && !dev.Build {
 		startAgain()

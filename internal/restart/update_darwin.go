@@ -58,6 +58,9 @@ func init() {
 		os.Exit(applyUpdate(req))
 	}
 	startUpdate = startHelper
+	confirmUpdate = confirmRunningUpdate
+	markCleanExit = markRunningCleanExit
+	awaitUpdate = awaitRunningUpdate
 }
 
 // readRequest reads the helper's request from fd, which must be a pipe, as the app that started it hands one: a launch that sets the helper's environment alone has none to read.
@@ -135,7 +138,7 @@ func startHelper(args []string, relaunch bool) (bool, error) {
 	return true, cmd.Start()
 }
 
-// applyUpdate is the helper's work: once the app has exited, it checks the staged bundle again (verifyStaged), swaps it into the app's place, removes the old one and, with relaunch, opens the app again, the old one if the swap failed. It returns the process's exit status.
+// applyUpdate is the helper's work: once the app has exited, it checks the staged bundle again (verifyStaged), swaps it into the app's place, keeps the previous bundle beside it with a pending marker and, with relaunch, opens the new app and supervises its startup, rolling back to the previous bundle and recording the failed version if the new version crashes before confirming. It returns the process's exit status.
 func applyUpdate(req request) int {
 	relaunch, pid, bundle, staged := req.relaunch, req.pid, req.bundle, req.staged
 	if pid <= 0 || bundle == "" || staged == "" {
@@ -152,26 +155,43 @@ func applyUpdate(req request) int {
 	}
 	// The stage waited, maybe for hours, until the app quit: it is verified again, as it is now, before it replaces the app.
 	err := verifyStaged(bundle, staged)
+	var prevVersion, prevBuild, newVersion, newBuild string
 	if err == nil {
+		prevVersion, prevBuild = bundleVersionBuild(bundle)
+		newVersion, newBuild = bundleVersionBuild(staged)
 		err = swapBundles(staged, bundle)
 	}
-	if err == nil {
-		// The old bundle now lies where the new one was staged.
-		os.RemoveAll(filepath.Dir(staged))
-	} else {
-		fmt.Fprintf(os.Stderr, "nsgo: update helper: %v\n", err)
-	}
-	if relaunch {
-		program := openBundle(bundle, os.Args[1:])
-		if rerr := exec.Command(program[0], program[1:]...).Run(); rerr != nil {
-			fmt.Fprintf(os.Stderr, "nsgo: update helper: reopening %s: %v\n", bundle, rerr)
-			err = errors.Join(err, rerr)
-		}
-	}
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "nsgo: update helper: %v\n", err)
+		if relaunch {
+			if rerr := reopenBundle(bundle, os.Args[1:]); rerr != nil {
+				fmt.Fprintf(os.Stderr, "nsgo: update helper: reopening %s: %v\n", bundle, rerr)
+			}
+		}
 		return 1
 	}
-	return 0
+	// The old bundle now lies where the new one was staged: keep it beside the app until the new version confirms startup.
+	helperPID := 0
+	if relaunch {
+		helperPID = os.Getpid()
+	}
+	rbDir, m, err := preservePreviousBundle(bundle, staged, prevVersion, prevBuild, newVersion, newBuild, helperPID)
+	if err != nil {
+		// Fall back to removing the stage so an unexpected rename error does not leave stale directories behind.
+		fmt.Fprintf(os.Stderr, "nsgo: update helper: keeping previous bundle: %v\n", err)
+		os.RemoveAll(filepath.Dir(staged))
+		if relaunch {
+			if rerr := reopenBundle(bundle, os.Args[1:]); rerr != nil {
+				fmt.Fprintf(os.Stderr, "nsgo: update helper: reopening %s: %v\n", bundle, rerr)
+				return 1
+			}
+		}
+		return 0
+	}
+	if !relaunch {
+		return 0
+	}
+	return superviseUpdatedApp(bundle, rbDir, m, os.Args[1:])
 }
 
 // checkStaged reports whether staged is where updates.StageMacUpdate stages bundle's replacement: a bundle of the same name in a hidden .<bundle>.nsgo-update-* folder beside it (updates.stagingPrefix). The helper swaps the two and removes that folder, so it touches nothing else.

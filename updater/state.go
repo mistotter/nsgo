@@ -64,6 +64,8 @@ const channelKey = "channel"
 const rolloutKey = "rollout-id"
 const migratedKey = "migrated"
 const skippedKey = "skipped-version"
+const failedVersionKey = "failed-version"
+const failedBuildKey = "failed-build"
 
 // Status returns tracked state and preferences, without checking for updates.
 func Status(cx *core.Scope) State {
@@ -220,14 +222,47 @@ func SetAutomaticDownloads(cx *core.Scope, on bool) {
 	}
 }
 
-// scheduleStorage gets the private partition without moving a caller's bindings under a new owner: GetItem below this call still tracks that caller. The choices an earlier build's updater kept are moved into it first (migrate).
+// scheduleStorage gets the private partition without moving a caller's bindings under a new owner: GetItem below this call still tracks that caller. The choices an earlier build's updater kept are moved into it first (migrate), and any rolled-back build reported by the backend is persisted alongside them.
 func scheduleStorage(cx *core.Scope) core.Storage {
 	part := cx.Child()
 	var storage core.Storage
 	part.Run(func() { part.ProvideStorage(schedulePartition, 0); storage = part.Storage() })
 	part.Dispose()
-	migrate(storage, core.UpdaterStatus(cx).Legacy)
+	s := core.UpdaterStatus(cx)
+	migrate(storage, s.Legacy)
+	syncFailedUpdate(storage, s.FailedVersion, s.FailedBuild)
 	return storage
+}
+
+// syncFailedUpdate persists the version and build of a rolled-back update into storage so background checks suppress that build across launches.
+func syncFailedUpdate(storage core.Storage, version, build string) {
+	version, build = strings.TrimSpace(version), strings.TrimSpace(build)
+	if version == "" && build == "" {
+		return
+	}
+	prevVersion, _ := storage.GetItem(failedVersionKey)
+	prevBuild, _ := storage.GetItem(failedBuildKey)
+	if prevVersion == version && prevBuild == build {
+		return
+	}
+	if version == "" {
+		storage.RemoveItem(failedVersionKey)
+	} else if err := storage.SetItem(failedVersionKey, version); err != nil {
+		logging.Errorf("updater: %v", err)
+	}
+	if build == "" {
+		storage.RemoveItem(failedBuildKey)
+	} else if err := storage.SetItem(failedBuildKey, build); err != nil {
+		logging.Errorf("updater: %v", err)
+	}
+}
+
+// failedUpdate returns the recorded version and build of a rolled-back update, if any.
+func failedUpdate(cx *core.Scope) (version, build string) {
+	storage := scheduleStorage(cx)
+	version, _ = storage.GetItem(failedVersionKey)
+	build, _ = storage.GetItem(failedBuildKey)
+	return strings.TrimSpace(version), strings.TrimSpace(build)
 }
 
 // migrate moves the choices the updater of the app's earlier builds kept, legacy, Sparkle's on macOS and WinSparkle's on Windows, into storage, the partition, once: at the first launch of a build that updates itself, each the user had made and has not made again here, then a mark that it ran, so a choice changed here later, such as the default stream chosen again, stays.

@@ -12,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/engine"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 	"github.com/nsgo-dev/nsgo/internal/platform/macos"
+	"github.com/nsgo-dev/nsgo/internal/platform/updates"
 	"github.com/nsgo-dev/nsgo/internal/restart"
 )
 
@@ -19,6 +20,15 @@ import (
 func run(root engine.App, app func(*core.Scope), o Options) {
 	driver.RuntimeReporter = apple.RuntimeInfo
 	config := macos.ResolveUpdates(updateConfig(), core.UpdaterActionFor)
+	if config.ReadsManifest() && config.Origin.Kind == driver.UpdateOriginBundle {
+		if fv, fb, ok := restart.FailedUpdate(config.Origin.Path); ok {
+			if (fb != "" && !updates.Newer(fb, config.CurrentBuild())) || (fb == "" && fv != "" && !updates.Newer(fv, config.Version)) {
+				restart.ClearFailedUpdate(config.Origin.Path)
+			} else {
+				config.FailedVersion, config.FailedBuild = fv, fb
+			}
+		}
+	}
 	root, app = withUpdateChecks(root, app, config, config.Channel == "store")
 	var scope atomic.Pointer[core.Scope]
 	inner := appOf(root, app)
@@ -40,6 +50,11 @@ func run(root engine.App, app func(*core.Scope), o Options) {
 			}
 		}
 		opts.UpdateStaged = restart.SetUpdate
+		if !config.DeferConfirmation {
+			opts.UpdateConfirmed = restart.ConfirmUpdate
+		}
+		core.SetUpdateStartupConfirmer(restart.ConfirmUpdate)
+		defer core.SetUpdateStartupConfirmer(nil)
 	}
 	macos.Run(core.AppRoot(func(cx *core.Scope) {
 		scope.Store(cx)
