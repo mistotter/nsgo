@@ -932,7 +932,7 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 				// without them. Let it see those before Go reports a load error.
 				listFlags = append(listFlags, "-e")
 			}
-			listed, err = listLicensePackages(ctx, "go", p.Dir, append(os.Environ(), env...), tags, listFlags, baseOverlay, []string{"."})
+			listed, err = listLicensePackages(ctx, goCommand(env), p.Dir, append(os.Environ(), env...), tags, listFlags, baseOverlay, []string{"."})
 			if err != nil {
 				done()
 				return nil, nil, err
@@ -1036,7 +1036,7 @@ func goBuildCommand(ctx context.Context, p *project, out string, env []string, e
 		args = append(args, "-overlay", overlay)
 	}
 	stage(ctx, "compiling Go")
-	cmd = exec.CommandContext(ctx, "go", append(args, ".")...)
+	cmd = exec.CommandContext(ctx, goCommand(env), append(args, ".")...)
 	cmd.Dir = p.Dir
 	cmd.Env = append(os.Environ(), env...)
 	return cmd, done, nil
@@ -1707,7 +1707,7 @@ func androidDNSTag(ctx context.Context, p *project, env, tags []string) ([]strin
 		args = append(args, "-test")
 	}
 	args = append(args, tagsArgs(tags)...)
-	cmd := exec.CommandContext(ctx, "go", append(args, ".")...)
+	cmd := exec.CommandContext(ctx, goCommand(env), append(args, ".")...)
 	cmd.Dir = p.Dir
 	cmd.Env = append(os.Environ(), env...)
 	var stderr bytes.Buffer
