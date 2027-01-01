@@ -132,7 +132,7 @@ func TestPaintedWindowPictureAlpha(t *testing.T) {
 			self := false
 			for _, id := range []string{"image", "turned", "filled", "whole", "video"} {
 				if v := named(id); v != nil {
-					_, s, _ := v.PointerReach(c.at)
+					_, s, _, _ := v.PointerReach(c.at)
 					self = self || s
 				}
 			}
@@ -147,7 +147,7 @@ func TestPaintedWindowPictureAlpha(t *testing.T) {
 		}
 		// Elsewhere the whole view takes the pointer.
 		w.input.mode = driver.WindowPointerAuto
-		if _, self, _ := named("image").PointerReach(driver.Point{X: 25, Y: 50}); !self {
+		if _, self, _, _ := named("image").PointerReach(driver.Point{X: 25, Y: 50}); !self {
 			t.Error("an ordinary window tests a picture's alpha")
 		}
 	})
