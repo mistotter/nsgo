@@ -29,6 +29,7 @@ Each target's frame source is its frame clock, shared with the native animations
 | HarmonyOS | The host's `displaySync`, over ArkWeb's bridge | Its `targetTimestamp`, moved onto Go's clock by the bridge's quickest delivery seen (`driver.DisplayClock`), as the web view cannot read the host's clock; only a host built with the SDK (`harmony.CompileHost`) sends it, and the committed host, until `host/build.sh` rebuilds it, calls `nsgoFrame` without one and gets the graph clock's |
 | watchOS | The host's `TimelineView(.animation)` | The timeline's date |
 | Mini programs | A 16 ms timer of the logic layer, which has no display frames | The graph clock's |
+| Mini games | The host's `requestAnimationFrame` | The graph clock's |
 
 Headless tests run frames as the manual clock advances: `nsgotest.App.Advance` moves the clock a frame at a time and runs a waiting frame at each, applying the same preference to callbacks as a platform. `nsgotest.App.FrameAt(at)` runs the waiting frame stamped `at` without moving the clock, for the displays that stamp a frame with when it shows.
 
@@ -61,7 +62,11 @@ The graph travels as `ItemAnimation`, after the batch's views. Each backend keep
 | Android | `Choreographer` | A Java port of the animator on the UI thread |
 | watchOS | SwiftUI host frames | The next host update, including values applied after a commit |
 
-`KeyframeAnimation.FrameRate` caps how often a style's keyframes update their view. Apple sets it as the `preferredFrameRateRange` of the layer's `CAKeyframeAnimation`s (macOS 12, iOS and tvOS 15), a preference Core Animation drops while anything uncapped moves on screen beside it, Android paces its `ValueAnimator` as below, and Windows, Linux and watchOS update the view only when `driver.KeyframePacer` says a new period began or the animation ended, so the first and the settled frame always show. While only capped keyframes and capped animated values run, Windows' frame clock is a timer at the fastest of their rates, cut short for the end of a finite one, and anything else brings `DwmFlush` back at once.
+`KeyframeAnimation.FrameRate` caps how often a style's keyframes update their view. Apple sets it as the `preferredFrameRateRange` of the layer's `CAKeyframeAnimation`s (macOS 12, iOS and tvOS 15), a preference Core Animation drops while anything uncapped moves on screen beside it. Windows, Linux, watchOS and mini games update the view when `driver.KeyframePacer` says a new period began or the animation ended, so the first and the settled frame always show. While only capped keyframes and capped animated values run, Windows' frame clock is a timer at the fastest of their rates, cut short for the end of a finite one, and anything else brings `DwmFlush` back at once.
+
+In a [mini game](miniprogram.md#painting-and-input), the host still delivers frame ticks. When only capped keyframes move, the screen painter skips the walks and draws between samples. Each view holds its painted pose through other redraws and pointer hit tests until its next sample.
+
+Browsers and mini program pages run keyframes at the render layer's own rate. WeChat, QQ and Douyin receive the stops once for `animate`. Alipay uses a CSS transition per segment. Neither API takes a frame rate. Replacing each segment's easing with `steps()` would change the motion, and sending each sample through `setData` would add per-frame traffic.
 
 Android reads the CSS animation steps and optional `KeyframeAnimation.FrameRate` (gated by `featKeyframeFrameRate`) from Go's `KeyframeAnimation.Cycle`, applies them with `Keyframes.java`, and paces `ValueAnimator` updates by double-precision periods of `AnimationUtils.currentAnimationTimeMillis()` (always painting the final frame at `fraction >= 1`). A JVM test checks the wire steps, rate pacing and sampled looks against Go. The fixture uses the Java animator's cubic solver for Android's interpolator.
 

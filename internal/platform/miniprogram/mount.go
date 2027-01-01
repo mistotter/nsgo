@@ -211,6 +211,8 @@ type view struct {
 	shown                           bool // a modal was presented
 	// animationStart is when its keyframe animation last started, which screen painting and pointer hit-testing evaluate it from.
 	animationStart time.Duration
+	// painted is the keyframe on a mini game's screen, nil before its first paint.
+	painted *screenKeyframe
 	// appearStart, appearDur and appearScale track a one-shot render-layer appear animation (op ka) from an insert's transition.
 	appearStart, appearDur time.Duration
 	appearScale            bool
@@ -459,8 +461,7 @@ func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, detached *dri
 		wasDetached := v.parent == nil
 		m.detach(v)
 		if wasDetached && v.viewStyle().Animation.Active() {
-			v.animationStart, _ = m.startTime()
-			v.appearDur, v.appearScale = 0, false
+			m.restartKeyframes(v)
 		}
 		at := len(parent.children)
 		if before := m.view(it.Before); before != nil {
@@ -1576,11 +1577,16 @@ func (m *mounter) appear(v *view, tr *driver.LayoutTransition) {
 		`,"ease":"ease-out"},{"offset":1}]}`))
 }
 
-// keyframes runs v's keyframe animation in the render layer, which keeps
-// it going with no work here.
-func (m *mounter) keyframes(v *view) {
+func (m *mounter) restartKeyframes(v *view) {
 	v.animationStart, _ = m.startTime()
+	v.painted = nil
 	v.appearDur, v.appearScale = 0, false
+}
+
+// keyframes starts v's animation on the painted screen or sends its steps
+// to the render layer, which keeps it going with no work here.
+func (m *mounter) keyframes(v *view) {
+	m.restartKeyframes(v)
 	if !m.emitOps {
 		m.dirty = true
 		return
