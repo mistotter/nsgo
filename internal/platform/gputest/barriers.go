@@ -102,7 +102,9 @@ fn publish(at: u32) {
 
 fn total(lid: u32) -> u32 {
 	reduce(lid);
-	return scratch[0];
+	let sum = scratch[0];
+	workgroupBarrier();
+	return sum;
 }
 
 fn signed_total(lid: u32) -> i32 {
