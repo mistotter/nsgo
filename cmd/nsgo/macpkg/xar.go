@@ -166,6 +166,9 @@ type xarFile struct {
 
 const maxTable = 16 << 20
 
+// ErrCompression is AppInfo's error for a payload compressed another way than productbuild does by default, which takes Apple's pkgutil to read.
+var ErrCompression = errors.New("the package's payload is no gzip archive, the form productbuild and NSGo write")
+
 // openPayloads calls visit with the cpio archive of every component in the package name.
 func openPayloads(name string, visit func(io.Reader) error) error {
 	f, err := os.Open(name)
@@ -209,7 +212,7 @@ func openPayloads(name string, visit func(io.Reader) error) error {
 			}
 			g, err := gzip.NewReader(io.NewSectionReader(f, heap+x.Data.Offset, x.Data.Length))
 			if err != nil {
-				return errors.New("the package's payload is no gzip archive, the form productbuild and NSGo write")
+				return ErrCompression
 			}
 			if err := visit(g); err != nil {
 				return err

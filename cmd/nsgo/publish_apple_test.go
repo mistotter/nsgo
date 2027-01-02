@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -172,6 +174,42 @@ func checkAppStoreToken(t *testing.T, header string, key *ecdsa.PrivateKey) {
 	}
 }
 
+// A Mac's builds still make the store package with Apple's productbuild, whose default compression Go reads, and a package compressed another way goes through pkgutil.
+func TestReadProductbuildPackage(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("needs Apple's productbuild")
+	}
+	dir := t.TempDir()
+	app := filepath.Join(dir, "Example.app")
+	program := filepath.Join(app, "Contents", "MacOS", "Example")
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	info := encodePlist(map[string]any{
+		"CFBundleIdentifier": "dev.nsgo.example", "CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "42",
+		"CFBundleName": "Example", "CFBundleExecutable": "Example", "CFBundlePackageType": "APPL",
+	})
+	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), info, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := appleUpload{bundle: "dev.nsgo.example", version: "1.2.3", build: "42", platform: "MAC_OS"}
+	for _, compression := range []string{"default", "none"} {
+		file := filepath.Join(dir, compression+".pkg")
+		if err := run(t.Context(), "productbuild", "--component-compression", compression, "--component", app, "/Applications", file); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := macpkg.AppInfo(file); (compression == "none") != errors.Is(err, macpkg.ErrCompression) {
+			t.Errorf("with the compression %s Go reads %v", compression, err)
+		}
+		if got, err := readApplePkg(t.Context(), file); got != want || err != nil {
+			t.Errorf("with the compression %s: %+v, %v, want %+v", compression, got, err, want)
+		}
+	}
+}
+
 func TestReadAppleUploadPackage(t *testing.T) {
 	for _, platform := range []string{"IOS", "MAC_OS"} {
 		t.Run(platform, func(t *testing.T) {
@@ -214,6 +252,31 @@ func TestReadAppleUploadPackage(t *testing.T) {
 			want := appleUpload{bundle: "dev.nsgo.example", version: "1.2.3", build: "42", platform: platform}
 			if got != want || err != nil {
 				t.Fatalf("package metadata = %+v, %v, want %+v", got, err, want)
+			}
+			if platform != "MAC_OS" {
+				return
+			}
+			// A payload that is no gzip archive goes to pkgutil where there is one.
+			file := filepath.Join(dir, "Example.pkg")
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, bytes.Replace(data, []byte{0x1f, 0x8b, 8}, []byte("pbz"), 1), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			setMacHost(t, false)
+			if _, err := readApplePkg(t.Context(), file); !errors.Is(err, macpkg.ErrCompression) {
+				t.Errorf("without pkgutil: %v", err)
+			}
+			ctx := withProcessRunner(t, func(_ context.Context, cmd processCommand) ([]byte, error) {
+				if cmd.name != "pkgutil" || len(cmd.args) != 3 || cmd.args[0] != "--expand-full" || cmd.args[1] != file {
+					t.Errorf("ran %s %q", cmd.name, cmd.args)
+				}
+				return nil, os.CopyFS(filepath.Join(cmd.args[2], "dev.nsgo.example.pkg", "Payload", "Example.app"), os.DirFS(app))
+			})
+			if got, err := readApplePkg(ctx, file); got != want || err != nil {
+				t.Errorf("through pkgutil: %+v, %v, want %+v", got, err, want)
 			}
 		})
 	}

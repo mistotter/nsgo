@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -170,12 +171,54 @@ func readAppleIPA(_ context.Context, file string) (appleUpload, error) {
 	return readAppleUploadPlist(r, "IOS")
 }
 
-func readApplePkg(_ context.Context, file string) (appleUpload, error) {
+func readApplePkg(ctx context.Context, file string) (appleUpload, error) {
 	info, err := macpkg.AppInfo(file)
+	if errors.Is(err, macpkg.ErrCompression) && (macHost || hasCustomRunner(ctx)) {
+		return readExpandedPkg(ctx, file)
+	}
 	if err != nil {
 		return appleUpload{}, err
 	}
 	return readAppleUploadPlist(bytes.NewReader(info), "MAC_OS")
+}
+
+// readExpandedPkg is readApplePkg through Apple's pkgutil, which reads each compression productbuild offers.
+func readExpandedPkg(ctx context.Context, file string) (appleUpload, error) {
+	dir, err := os.MkdirTemp("", "nsgo-app-store-*")
+	if err != nil {
+		return appleUpload{}, err
+	}
+	defer os.RemoveAll(dir)
+	dst := filepath.Join(dir, "package")
+	if err := run(ctx, "pkgutil", "--expand-full", file, dst); err != nil {
+		return appleUpload{}, err
+	}
+	var info string
+	err = filepath.WalkDir(dst, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() || !strings.HasSuffix(d.Name(), ".app") {
+			return nil
+		}
+		if info != "" {
+			return errors.New("PKG contains multiple app bundles")
+		}
+		info = filepath.Join(path, "Contents", "Info.plist")
+		return filepath.SkipDir
+	})
+	if err != nil {
+		return appleUpload{}, err
+	}
+	if info == "" {
+		return appleUpload{}, errors.New("PKG contains no macOS app bundle")
+	}
+	r, err := os.OpenInRoot(dst, strings.TrimPrefix(info, dst+string(filepath.Separator)))
+	if err != nil {
+		return appleUpload{}, err
+	}
+	defer r.Close()
+	return readAppleUploadPlist(r, "MAC_OS")
 }
 
 func readAppleUploadPlist(r io.Reader, platform string) (appleUpload, error) {
