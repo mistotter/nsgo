@@ -2460,9 +2460,9 @@ Scope.overlayPermission Tree.request
 Scope.overlays Scope.denied
 Scope.overlays serviceOverlay
 Screen TransitionShader
-SystemList.Render systemOrNothing
+SystemList.Render iosOrNothing
 SystemListAction MenuItem
-SystemListAvailable systemControlsOn
+SystemListAvailable iosControlsOn
 SystemListRow MenuItem
 Tree OffscreenImage
 Tree SensorStream

@@ -500,7 +500,7 @@ const (
 	ItemEditCommand
 	// ItemAppIcon shows the PNG Data ([]byte) as the running app's icon, or the packaged icon again when it is empty, without changing the app's files. Core sends it only where Environment.CanSetAppIcon is set, with an image it decoded.
 	ItemAppIcon
-	// ItemViewMenu gives view ID the system's menu of Menu, which a tap or hardware-keyboard activation on the view opens natively, or takes it away when Menu is empty. iOS covers the view with a button whose primary action is a UIMenu of the entries in their order, forwarding press state, reporting a chosen item with EventMenu and dismissal with EventMenuClosed (carrying ID with Count == 0). On tvOS 17.4 and later the select button of the remote opens it on the focused view; a view has no context menu there, and watchOS shows neither. Core sends it only where OS is OSIOS, those two included.
+	// ItemViewMenu gives view ID the system's menu of Menu, which a tap or hardware-keyboard activation on the view opens natively, or takes it away when Menu is empty. iOS covers the view with a button whose primary action is a UIMenu of the entries in their order, forwarding press state, reporting a chosen item with EventMenu and dismissal with EventMenuClosed (carrying ID with Count == 0). On tvOS 17.4 and later the select button of the remote opens it on the focused view; a view has no context menu there, and watchOS shows neither. On macOS it attaches the menu to a core.SystemButton's NSButton or NSPopUpButton. Core sends it only where OS is OSIOS (for any view) or OSMacOS (for a native SystemButton).
 	ItemViewMenu
 	// ItemCommitComposition ends the input method's composition in text field ID as the user's commit would: what it composed stays in the text, then a value set during the composition applies, as at any composition's end. Nothing happens without a composition.
 	ItemCommitComposition
@@ -768,6 +768,7 @@ type MountItem struct {
 	RTL              bool          // ItemDirection
 	Forced           bool          // ItemDirection
 	BackTaken        bool          // ItemHistory
+	BackPreview      bool          // ItemHistory
 	HeldKeys         bool          // ItemKeymap
 	HeldMouseButtons bool          // ItemKeymap
 	On               bool          // ItemInputValue, ItemInsertText, ItemDock, ItemSetLaunchAtLogin, ItemCheckForUpdates, ItemOpenDirectory, ItemReleaseDirectory

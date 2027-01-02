@@ -17,7 +17,7 @@ Other sizes are constants: `ui.ButtonHeight` is a default button's 28 points wit
 
 What `ui.SetAdapt` turns on is listed in [themes](themes.md#adapting). `Touch` enlarges buttons, fields, OTP cells, form rows, and `NumberInput` steppers (when `ui.Touch` holds under `TouchAuto`); `Compact` presents dialogs, menus, and dropdowns as sheets and removes `CommandDialog`'s fixed width below 600 points (`CompactAuto`).
 
-`System` enables native controls on macOS and iOS under `SystemAuto` (system `Switch`, plus iOS buttons, menus, segmented controls, progress bars, and form measures). `ui.MenuItem` rows follow `base.OnSheet`: 26 points in a popup and 44 on a sheet, which also hides `Shortcut`.
+`System` enables native controls on macOS and iOS under `SystemAuto` (system `Switch`, plus iOS buttons, menus, segmented controls, progress bars, spinners, sliders, touch `NumberInput` steppers, date and time pickers, and form measures). `ui.MenuItem` rows follow `base.OnSheet`: 26 points in a popup and 44 on a sheet, which also hides `Shortcut`.
 
 ## Presentation
 
@@ -38,6 +38,7 @@ Hover-only UI requires a fine pointing device (`Env.Pointer() == core.PointerFin
 | `ui.Rating` | The hovered star preview | `base.Rating` hover events |
 | `ui.AvatarGroup` | The fan on hover and each member's tooltip | `Env.Pointer() == core.PointerFine` |
 | `ui.Sidebar` | Collapsible section arrow revealed on hover/focus and trailing fade; otherwise always shown with room beside trailing | `Env.Pointer() == core.PointerFine` |
+| `ui.SidebarShell` | Leading-edge hover strip that reveals the collapsed sidebar as a floating peek card (`OnPeekChange`); controlled `Peek` still works without a fine pointer | `Env.Pointer() == core.PointerFine` |
 | `ui.MenuItem` | Row hover in a popup | `!base.OnSheet(cx)` |
 | `base/diff` | A drag over the line numbers selects lines | Pointer drag |
 | `base/datatable` | Its own scroll bars; touch screens show the system's indicator | `Env.Desktop` |

@@ -2,19 +2,19 @@ package core
 
 import "github.com/nsgo-dev/nsgo/internal/driver"
 
-// SystemButtonVariant is a SystemButton's look, one of UIKit's button configurations.
+// SystemButtonVariant is a SystemButton's look, one of the platform's button configurations.
 type SystemButtonVariant uint8
 
 const (
-	// SystemButtonGlass is a button of Liquid Glass, gray before iOS 26. It is the default.
+	// SystemButtonGlass is a button of Liquid Glass, gray before iOS 26 and a push bezel before macOS 26. It is the default.
 	SystemButtonGlass SystemButtonVariant = iota
-	// SystemButtonProminent is glass filled with the Tint, a flat fill before iOS 26, for the main action.
+	// SystemButtonProminent is glass filled with the Tint, a flat fill before iOS 26 or a colored push bezel before macOS 26, for the main action.
 	SystemButtonProminent
 	// SystemButtonPlain is its text and icon alone.
 	SystemButtonPlain
 )
 
-// SystemButton is the platform's own button: a UIButton on iOS, a native component the backend registers; ui.Button, ui.IconButton, ui.Menu and ui.Select show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemButtonAvailable says whether it shows. Its size is the system's where the style leaves it open.
+// SystemButton is the platform's own button: a UIButton on iOS and an NSButton or NSPopUpButton on macOS, native components the backends register; ui.Button, ui.IconButton, ui.Menu and ui.Select show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemButtonAvailable says whether it shows. Its size is the system's where the style leaves it open.
 type SystemButton struct {
 	Ref        *Ref
 	LabelledBy []*Ref
@@ -50,18 +50,29 @@ type SystemButton struct {
 	TestIDFunc func() string
 }
 
-// SystemButtonAvailable reports whether the platform has a SystemButton: iOS, not a watch or a TV.
+// SystemButtonAvailable reports whether the platform has a SystemButton: macOS, or iOS (not a watch or a TV).
 func SystemButtonAvailable(cx *Scope) bool { return systemControlsOn(cx) }
 
-// systemControlsOn reports whether the backend registers the system controls iOS alone has.
-func systemControlsOn(cx *Scope) bool {
+// iosControlsOn reports whether the backend registers the system controls iOS alone has.
+func iosControlsOn(cx *Scope) bool {
 	env := cx.Env()
 	return env.host() == OSIOS && env.Idiom() != IdiomWatch && env.Idiom() != IdiomTV
+}
+
+// systemControlsOn reports whether the backend registers the system controls macOS and iOS share.
+func systemControlsOn(cx *Scope) bool {
+	return cx.Env().host() == OSMacOS || iosControlsOn(cx)
 }
 
 // systemOrNothing shows native where the system controls are, and an empty view with testID elsewhere.
 func systemOrNothing(cx *Scope, testID string, native func(*Scope) Node) Node {
 	return Show{When: func() bool { return systemControlsOn(cx) }, Then: native,
+		Else: func(*Scope) Node { return View{Style: Style{Display: DisplayNone}, TestID: testID} }}
+}
+
+// iosOrNothing shows native where iOS's own controls are, and an empty view with testID elsewhere.
+func iosOrNothing(cx *Scope, testID string, native func(*Scope) Node) Node {
+	return Show{When: func() bool { return iosControlsOn(cx) }, Then: native,
 		Else: func(*Scope) Node { return View{Style: Style{Display: DisplayNone}, TestID: testID} }}
 }
 
@@ -86,8 +97,21 @@ func (b SystemButton) native(cx *Scope) Node {
 		return text
 	}
 	env := cx.Env()
+	menu := b.Menu
+	if menu != nil {
+		raw := menu
+		menu = func() []MenuItem {
+			items := raw()
+			if hasMenuIcon(items) {
+				if t := cx.tree(); t != nil {
+					enableService(t, driver.MenuIconEnabler.EnableMenuIcons)
+				}
+			}
+			return items
+		}
+	}
 	return Native{Component: driver.ButtonComponent, Style: b.Style, LabelFunc: label, TestID: b.TestID, testIDFunc: b.TestIDFunc,
-		Ref: b.Ref, LabelledBy: b.LabelledBy, Invalid: b.Invalid, role: RoleButton, control: true, menu: b.Menu,
+		Ref: b.Ref, LabelledBy: b.LabelledBy, Invalid: b.Invalid, role: RoleButton, control: true, menu: menu,
 		PropsFunc: func() map[string]any {
 			props := map[string]any{"title": title(), "variant": systemButtonVariants[min(b.Variant, SystemButtonPlain)],
 				"disabled": b.Disabled != nil && b.Disabled(), "busy": b.Busy != nil && b.Busy(), "popUp": b.PopUp, "alignStart": b.AlignStart, "flushEnd": b.FlushEnd,
@@ -129,3 +153,15 @@ func (nn *nativeNode) paintsButton() bool {
 }
 
 var systemButtonVariants = [...]string{SystemButtonGlass: "glass", SystemButtonProminent: "prominent", SystemButtonPlain: "plain"}
+
+func hasMenuIcon(items []MenuItem) bool {
+	for _, it := range items {
+		if !it.Separator && !it.Icon.Empty() {
+			return true
+		}
+		if len(it.Items) > 0 && hasMenuIcon(it.Items) {
+			return true
+		}
+	}
+	return false
+}

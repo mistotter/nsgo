@@ -590,6 +590,12 @@ func writeViewPropsWithCurrent(w *writer, p *driver.ViewProps, sendScrollTarget,
 	if w.dragFiles {
 		writeDragFiles(w, p)
 	}
+	if w.accessibilityPosition {
+		w.u32(uint32(max(p.Position.RowIndex, 0)))
+		w.u32(uint32(max(p.Position.RowCount, 0)))
+		w.u32(uint32(max(p.Position.PosInSet, 0)))
+		w.u32(uint32(max(p.Position.SetSize, 0)))
+	}
 }
 
 // writeDocument writes a custom editor's document after ActiveDescendant and Controls, for a runtime with capAccessibilityDocument: 0 for none, else 1, its text, its selection and its runs, each its document range, its view and its range of that view's text, all in UTF-16 units.
@@ -733,6 +739,8 @@ type writer struct {
 	selectionActions bool
 	// dragFiles is set for a runtime that negotiated featDragFiles (ViewProps).
 	dragFiles bool
+	// accessibilityPosition is set for a runtime that negotiated featAccessibilityPosition (ViewProps).
+	accessibilityPosition bool
 	// menuIcon encodes a menu entry's icon for a runtime that negotiated featMenuIcons, else nil (writeMenuEntries).
 	menuIcon func(driver.MenuIcon) []byte
 	// selectionCount is set for a runtime that negotiated featShownText (ItemSelection).
@@ -741,6 +749,8 @@ type writer struct {
 	imageSize bool
 	// canvasDither is set for a runtime that negotiated featCanvasDither (writeDrawing).
 	canvasDither bool
+	// batchAckSeq, when nonzero, is written at the end of the batch footer so a runtime that negotiated featBatchAck replies with msgBatchApplied once the UI thread mounts the batch.
+	batchAckSeq uint64
 }
 
 func (w *writer) byte(b byte)            { w.buf = append(w.buf, b) }
@@ -1980,7 +1990,15 @@ func writeTextPrepare(w *writer, t *driver.AttributedText, surface uint32) {
 	writeStyle(w, &t.Style, true)
 	w.u32(uint32(t.MaxLines))
 	w.u32(uint32(len(t.Spans)))
+	attachments := t.Attachments
 	for _, sp := range t.Spans {
+		// An inline view owns its span. Padding spacers share the text's decoration.
+		for len(attachments) > 0 && attachments[0].Offset < sp.Start {
+			attachments = attachments[1:]
+		}
+		if len(attachments) > 0 && attachments[0].Offset == sp.Start && !attachments[0].Spacer {
+			sp.Style.Decoration = 0
+		}
 		w.u32(uint32(sp.Start)) // UTF-8 offsets; Java converts them
 		w.u32(uint32(sp.End))
 		writeStyle(w, &sp.Style, false)

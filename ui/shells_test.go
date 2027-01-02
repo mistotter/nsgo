@@ -1822,3 +1822,598 @@ func TestSidebarShellAndAccordionKeepTheirMotion(t *testing.T) {
 		t.Errorf("the section opens with the panel closing over %v, want %v", section, want)
 	}
 }
+
+// TestSidebarShellPeekOptInDefaultOff leaves collapsed SidebarShell behavior
+// unchanged when neither Peek nor OnPeekChange is set.
+func TestSidebarShellPeekOptInDefaultOff(t *testing.T) {
+	app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+		o := core.NewSignal(cx, false)
+		return SidebarShell{TestID: "shell", ToggleLabel: "Toggle sidebar",
+			Open: o.Get, OnOpenChange: o.Set,
+			Sidebar: []core.Node{core.Text{Content: "Inbox"}},
+			Content: []core.Node{core.Text{Content: "Body"}}}
+	})
+	if app.Exists("id:sidebar-peek-edge") || app.Exists("id:sidebar-peek") {
+		t.Fatal("peek views mounted without opting in via Peek or OnPeekChange")
+	}
+}
+
+// TestSidebarShellPeekHoverLifecycle debounces brief edge hovers, reveals the
+// collapsed sidebar as a floating card without re-laying out or scrolling the
+// content, lets the user interact with the floating sidebar, cancels delayed
+// dismissal on re-entry (card, edge, or toggle), and dismisses after leaving.
+func TestSidebarShellPeekHoverLifecycle(t *testing.T) {
+	open, peek := false, false
+	var laid []core.Points
+	var picked string
+	var footerClicks int
+	var contentScroll *core.Ref
+	app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+		o, p := core.NewSignal(cx, open), core.NewSignal(cx, peek)
+		sel := core.NewSignal(cx, "a")
+		contentScroll = new(core.Ref)
+		var rows []core.Node
+		for i := range 30 {
+			rows = append(rows, core.View{Style: core.Style{Height: core.Pt(40)}, Children: []core.Node{core.Text{Content: fmt.Sprint("Row ", i)}}})
+		}
+		return SidebarShell{TestID: "shell", ToggleLabel: "Toggle sidebar",
+			Open: o.Get, OnOpenChange: func(v bool) { open = v; o.Set(v) },
+			Peek: p.Get, OnPeekChange: func(v bool) { peek = v; p.Set(v) },
+			Sidebar: []core.Node{Sidebar{TestID: "nav", Selected: sel.Get, OnSelect: func(id string) { picked = id; sel.Set(id) },
+				Sections: []SidebarSection{{Items: []SidebarItem{
+					{ID: "a", Text: "Inbox"},
+					{ID: "b", Text: "Drafts"},
+				}}}}},
+			SidebarFooter: []core.Node{Button{Text: "Settings", OnPress: func() { footerClicks++ }}},
+			Header:        []core.Node{core.Text{Content: "Inbox", TestID: "title"}},
+			Content: []core.Node{core.Scroll{Ref: contentScroll, TestID: "body-scroll", Style: FillRest,
+				OnLayout: func(b core.Bounds) { laid = append(laid, b.Size.Width) },
+				Children: rows}}}
+	})
+
+	// Scroll the content before peeking so we can verify its offset is untouched.
+	app.Scroll("id:body-scroll", 200)
+	beforeScroll := app.Find("id:body-scroll").Offset.Y
+	if beforeScroll <= 0 {
+		t.Fatalf("content scroll offset = %v, want > 0", beforeScroll)
+	}
+	laid = nil
+
+	// Brief sweep over the edge (< peekOpenDelay) must not open peek.
+	app.Hover("id:sidebar-peek-edge")
+	app.Advance(peekOpenDelay / 2)
+	app.Hover("id:content")
+	app.Advance(peekOpenDelay * 2)
+	if peek || app.Exists("id:sidebar-peek") {
+		t.Fatal("brief edge sweep unexpectedly opened peek")
+	}
+
+	// Sustained hover reveals the floating card without laying out content.
+	app.Hover("id:sidebar-peek-edge")
+	app.Advance(peekOpenDelay - 20*time.Millisecond)
+	if peek {
+		t.Fatal("peek opened before peekOpenDelay elapsed")
+	}
+	app.Advance(40 * time.Millisecond)
+	if !peek {
+		t.Fatal("peek did not open after peekOpenDelay")
+	}
+	app.Advance(peekFirstFrame + sidebarSlide)
+	card := app.Find("id:sidebar-peek")
+	if card.Frame.Origin.X != peekMargin || card.Frame.Origin.Y != HeaderHeight+peekMargin {
+		t.Fatalf("floating card origin = %v, want (%v, %v)", card.Frame.Origin, peekMargin, HeaderHeight+peekMargin)
+	}
+	if card.Frame.Size.Width != defaultSidebarWidth {
+		t.Fatalf("floating card width = %v, want %v", card.Frame.Size.Width, defaultSidebarWidth)
+	}
+	if got := within(app.Find("shell"), "sidebar-slot").Frame.Size.Width; got != 0 {
+		t.Fatalf("sidebar-slot widened to %v while peeking, want 0", got)
+	}
+	if len(laid) != 0 {
+		t.Fatalf("content re-laid out at widths %v while peeking, want none", laid)
+	}
+	if got := app.Find("id:body-scroll").Offset.Y; got != beforeScroll {
+		t.Fatalf("content scroll offset changed from %v to %v while peeking", beforeScroll, got)
+	}
+
+	// Moving onto the floating card keeps it open and interactive.
+	app.Hover("id:sidebar-peek")
+	app.Advance(time.Second)
+	if !peek || !app.Exists("id:sidebar-peek") {
+		t.Fatal("peek dismissed while pointer was over the floating card")
+	}
+	app.Press("sidebar-panel >> text:Drafts")
+	if picked != "b" {
+		t.Fatalf("selected item = %q, want b", picked)
+	}
+	app.Press("sidebar-panel >> role:button Settings")
+	if footerClicks != 1 {
+		t.Fatalf("footer clicks = %d, want 1", footerClicks)
+	}
+
+	// Moving away starts close delay; returning to card before delay cancels it.
+	app.Hover("id:content")
+	app.Advance(peekCloseDelay / 2)
+	if !peek {
+		t.Fatal("peek closed before peekCloseDelay elapsed")
+	}
+	app.Hover("id:sidebar-peek")
+	app.Advance(time.Second)
+	if !peek || !app.Exists("id:sidebar-peek") {
+		t.Fatal("returning to floating card did not cancel close timer")
+	}
+
+	// Moving from card up to the toggle button keeps an open peek alive.
+	app.Hover("role:button Toggle sidebar")
+	app.Advance(time.Second)
+	if !peek || !app.Exists("id:sidebar-peek") {
+		t.Fatal("hovering toggle while peeking dismissed the card")
+	}
+
+	// Moving off to content and waiting dismisses peek cleanly.
+	app.Hover("id:content")
+	app.Advance(peekCloseDelay + sidebarSlide + 50*time.Millisecond)
+	if peek || app.Exists("id:sidebar-peek") {
+		t.Fatal("peek stayed open after pointer moved away")
+	}
+
+	// Hovering the toggle when not peeking does not open peek.
+	app.Hover("role:button Toggle sidebar")
+	app.Advance(time.Second)
+	if peek || app.Exists("id:sidebar-peek") {
+		t.Fatal("hovering toggle while not peeking opened peek")
+	}
+
+	// HoverOut dismisses an open peek after close delay.
+	app.Hover("id:sidebar-peek-edge")
+	app.Advance(peekOpenDelay + peekFirstFrame)
+	if !peek {
+		t.Fatal("peek did not reopen on edge hover")
+	}
+	app.HoverOut()
+	app.Advance(peekCloseDelay + sidebarSlide + 50*time.Millisecond)
+	if peek || app.Exists("id:sidebar-peek") {
+		t.Fatal("HoverOut did not dismiss peek")
+	}
+}
+
+// TestSidebarShellPeekDockAndStatePreservation docks the sidebar when opened
+// while peeking (via toggle press or programmatically), clears peek state,
+// and preserves the sidebar's scroll offset across floating and docked modes.
+func TestSidebarShellPeekDockAndStatePreservation(t *testing.T) {
+	var openSig, peekSig *core.Signal[bool]
+	var peekChanges []bool
+	var items []SidebarItem
+	for i := range 40 {
+		items = append(items, SidebarItem{ID: fmt.Sprint(i), Text: fmt.Sprint("Item ", i)})
+	}
+	app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+		openSig = core.NewSignal(cx, false)
+		peekSig = core.NewSignal(cx, false)
+		return SidebarShell{TestID: "shell", ToggleLabel: "Toggle sidebar",
+			Open: openSig.Get, OnOpenChange: openSig.Set,
+			Peek: peekSig.Get, OnPeekChange: func(v bool) { peekChanges = append(peekChanges, v); peekSig.Set(v) },
+			Sidebar: []core.Node{Sidebar{TestID: "nav", Sections: []SidebarSection{{Items: items}}}},
+			Content: []core.Node{core.Text{Content: "Body"}}}
+	})
+
+	// Peek, scroll sidebar down, then press toggle to dock.
+	app.Hover("id:sidebar-peek-edge")
+	app.Advance(peekOpenDelay + peekFirstFrame + sidebarSlide)
+	if !peekSig.Get() {
+		t.Fatal("peek did not open")
+	}
+	app.Scroll("id:nav", 300)
+	scrolled := app.Find("id:nav").Offset.Y
+	if scrolled <= 0 {
+		t.Fatalf("sidebar did not scroll while peeking: offset = %v", scrolled)
+	}
+
+	app.Press("role:button Toggle sidebar")
+	app.Advance(time.Second)
+	if !openSig.Get() {
+		t.Fatal("pressing toggle while peeking did not open sidebar")
+	}
+	if peekSig.Get() || app.Exists("id:sidebar-peek") {
+		t.Fatal("docking sidebar left peek active")
+	}
+	if got := within(app.Find("shell"), "sidebar-slot").Frame.Size.Width; got != defaultSidebarWidth {
+		t.Fatalf("docked sidebar-slot width = %v, want %v", got, defaultSidebarWidth)
+	}
+	if got := app.Find("id:nav").Offset.Y; got != scrolled {
+		t.Fatalf("sidebar scroll offset lost on dock: got %v, want %v", got, scrolled)
+	}
+
+	// Collapsing again must not immediately reopen peek.
+	app.Press("role:button Toggle sidebar")
+	app.Advance(time.Second)
+	if openSig.Get() || peekSig.Get() || app.Exists("id:sidebar-peek") {
+		t.Fatal("collapsing after dock unexpectedly reopened peek")
+	}
+
+	// Programmatic open while peeking also clears peek and docks cleanly.
+	app.Hover("id:sidebar-peek-edge")
+	app.Advance(peekOpenDelay + peekFirstFrame)
+	if !peekSig.Get() {
+		t.Fatal("peek did not open a second time")
+	}
+	peekChanges = nil
+	app.Post(func() { openSig.Set(true) })
+	app.Advance(time.Second)
+	if peekSig.Get() || app.Exists("id:sidebar-peek") {
+		t.Fatal("programmatic open left peek active")
+	}
+	if !slices.Equal(peekChanges, []bool{false}) {
+		t.Fatalf("OnPeekChange calls on programmatic dock = %v, want [false]", peekChanges)
+	}
+	if got := within(app.Find("shell"), "sidebar-slot").Frame.Size.Width; got != defaultSidebarWidth {
+		t.Fatalf("sidebar-slot width after programmatic dock = %v, want %v", got, defaultSidebarWidth)
+	}
+}
+
+// TestSidebarShellPeekUncontrolledAndReadOnly covers unmanaged internal peek
+// state (Peek nil, OnPeekChange set) and app-driven peek (Peek set, OnPeekChange nil).
+func TestSidebarShellPeekUncontrolledAndReadOnly(t *testing.T) {
+	t.Run("uncontrolled", func(t *testing.T) {
+		var openSig *core.Signal[bool]
+		var log []bool
+		app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+			openSig = core.NewSignal(cx, false)
+			return SidebarShell{TestID: "shell", ToggleLabel: "Toggle sidebar",
+				Open: openSig.Get, OnOpenChange: openSig.Set,
+				OnPeekChange: func(v bool) { log = append(log, v) },
+				Sidebar:      []core.Node{Button{Text: "Item"}},
+				Content:      []core.Node{core.Text{Content: "Body"}}}
+		})
+		app.Hover("id:sidebar-peek-edge")
+		app.Advance(peekOpenDelay + peekFirstFrame + sidebarSlide)
+		app.Find("id:sidebar-peek")
+		app.Find("sidebar-panel >> role:button Item")
+		app.Hover("id:content")
+		app.Advance(peekCloseDelay + sidebarSlide + 50*time.Millisecond)
+		if app.Exists("id:sidebar-peek") {
+			t.Fatal("uncontrolled peek did not dismiss after leaving")
+		}
+		if !slices.Equal(log, []bool{true, false}) {
+			t.Fatalf("OnPeekChange log = %v, want [true false]", log)
+		}
+	})
+
+	t.Run("read-only controlled", func(t *testing.T) {
+		var peekSig *core.Signal[bool]
+		app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+			o := core.NewSignal(cx, false)
+			peekSig = core.NewSignal(cx, false)
+			return SidebarShell{TestID: "shell", Open: o.Get, Peek: peekSig.Get,
+				Sidebar: []core.Node{Button{Text: "Item"}},
+				Content: []core.Node{core.Text{Content: "Body"}}}
+		})
+		if app.Exists("id:sidebar-peek-edge") {
+			t.Fatal("read-only Peek mounted hover edge trigger without OnPeekChange")
+		}
+		app.Post(func() { peekSig.Set(true) })
+		app.Advance(peekFirstFrame + sidebarSlide)
+		app.Find("id:sidebar-peek")
+		app.Post(func() { peekSig.Set(false) })
+		app.Advance(sidebarSlide + 50*time.Millisecond)
+		if app.Exists("id:sidebar-peek") {
+			t.Fatal("read-only Peek did not hide when signal turned false")
+		}
+	})
+}
+
+// TestSidebarShellPeekKeyboardAccessibilityAndOutsidePress checks screen-reader
+// exposure, focus retention inside the floating card, Escape dismissal with
+// focus restoration, outside press pass-through, and nested popup precedence.
+func TestSidebarShellPeekKeyboardAccessibilityAndOutsidePress(t *testing.T) {
+	var peekSig *core.Signal[bool]
+	var contentClicks, menuClicks int
+	app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+		o := core.NewSignal(cx, false)
+		peekSig = core.NewSignal(cx, false)
+		return SidebarShell{TestID: "shell", Open: o.Get, OnOpenChange: o.Set,
+			Peek: peekSig.Get, OnPeekChange: peekSig.Set,
+			Sidebar: []core.Node{Button{TestID: "side-btn", Text: "Side"}},
+			SidebarFooter: []core.Node{Menu{
+				Trigger: Button{Text: "More"},
+				Children: []core.Node{
+					MenuItem{Text: "Action", OnSelect: func() { menuClicks++ }},
+				},
+			}},
+			Content: []core.Node{Button{TestID: "content-btn", Text: "Main", OnPress: func() { contentClicks++ }}}}
+	})
+
+	// Edge strip is hidden from assistive technology and not focusable.
+	edge := app.FindMounted("id:sidebar-peek-edge")
+	if !edge.Props.ElementsHidden || edge.Props.Focusable {
+		t.Fatalf("peek edge a11y = (hidden:%v, focusable:%v), want hidden and non-focusable", edge.Props.ElementsHidden, edge.Props.Focusable)
+	}
+
+	// Focus a button in content, then open peek and move focus inside.
+	app.Focus("id:content-btn")
+	app.Hover("id:sidebar-peek-edge")
+	app.Advance(peekOpenDelay + peekFirstFrame + sidebarSlide)
+	card := app.Find("id:sidebar-peek")
+	if card.Props.Role != core.RoleRegion {
+		t.Fatalf("sidebar-peek role = %v, want RoleRegion", card.Props.Role)
+	}
+
+	// Moving pointer away while focus is inside the floating card keeps it open.
+	app.Focus("id:side-btn")
+	app.Hover("id:content")
+	app.Advance(time.Second)
+	if !peekSig.Get() || !app.Exists("id:sidebar-peek") {
+		t.Fatal("peek dismissed while keyboard focus was inside the floating card")
+	}
+
+	// Moving focus out of the floating card allows delayed dismissal.
+	app.Focus("id:content-btn")
+	app.Advance(peekCloseDelay + sidebarSlide + 50*time.Millisecond)
+	if peekSig.Get() || app.Exists("id:sidebar-peek") {
+		t.Fatal("peek stayed open after both pointer and focus left the floating card")
+	}
+
+	// Reopen peek and verify nested menu precedence while pointer is on the card.
+	app.Focus("id:content-btn")
+	app.Hover("id:sidebar-peek-edge")
+	app.Advance(peekOpenDelay + peekFirstFrame + sidebarSlide)
+	app.Hover("id:sidebar-peek")
+	app.Focus("id:side-btn")
+
+	// Nested menu inside peeking sidebar: Escape closes the menu first.
+	app.Press("role:button More")
+	app.Advance(time.Second)
+	app.Find("role:menuitem Action")
+	if !peekSig.Get() || !app.Exists("id:sidebar-peek") {
+		t.Fatal("opening nested menu dismissed peek")
+	}
+	app.Key("escape")
+	app.Advance(time.Second)
+	if app.Exists("role:menuitem Action") {
+		t.Fatal("Escape did not close the nested menu")
+	}
+	if !peekSig.Get() || !app.Exists("id:sidebar-peek") {
+		t.Fatal("Escape dismissed peek instead of closing the nested menu first")
+	}
+
+	// Clicking a nested menu item does not trigger OnPressOutside on peek.
+	app.Press("role:button More")
+	app.Advance(time.Second)
+	app.Press("role:menuitem Action")
+	if menuClicks != 1 {
+		t.Fatalf("nested menu item clicks = %d, want 1", menuClicks)
+	}
+	if !peekSig.Get() {
+		t.Fatal("clicking inside nested menu dismissed peek")
+	}
+
+	// Pressing Escape now dismisses peek immediately and restores prior focus.
+	app.Focus("id:side-btn")
+	app.Key("escape")
+	if peekSig.Get() {
+		t.Fatal("Escape did not dismiss peek immediately")
+	}
+	app.Advance(sidebarSlide + 50*time.Millisecond)
+	if app.Exists("id:sidebar-peek") {
+		t.Fatal("floating card stayed mounted after Escape exit")
+	}
+	if !app.Find("id:content-btn").Focused {
+		t.Fatal("Escape did not restore focus to the previously focused content button")
+	}
+
+	// Clicking outside in content immediately dismisses peek AND presses the button.
+	app.Post(func() { peekSig.Set(true) })
+	app.Advance(peekFirstFrame + sidebarSlide)
+	app.Press("id:content-btn")
+	if peekSig.Get() {
+		t.Fatal("pressing outside did not dismiss peek immediately")
+	}
+	if contentClicks != 1 {
+		t.Fatalf("outside press did not pass through to content button: clicks = %d", contentClicks)
+	}
+}
+
+// TestSidebarShellPeekVariants keeps both SidebarShellPlain and SidebarShellInset
+// layout and inset chrome undisturbed while peeking, and docks cleanly.
+func TestSidebarShellPeekVariants(t *testing.T) {
+	for _, variant := range []SidebarShellVariant{SidebarShellPlain, SidebarShellInset} {
+		t.Run(fmt.Sprintf("variant_%d", variant), func(t *testing.T) {
+			var openSig, peekSig *core.Signal[bool]
+			app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+				openSig = core.NewSignal(cx, false)
+				peekSig = core.NewSignal(cx, false)
+				return SidebarShell{TestID: "shell", Variant: variant, ToggleLabel: "Toggle sidebar",
+					Open: openSig.Get, OnOpenChange: openSig.Set,
+					Peek: peekSig.Get, OnPeekChange: peekSig.Set,
+					Sidebar: []core.Node{Button{Text: "Nav"}},
+					Content: []core.Node{core.Text{Content: "Body"}}}
+			})
+			offset := func() core.Point {
+				for _, v := range slices.Backward(app.Window) {
+					if v.Action == nsgotest.WindowSetControls {
+						return v.Controls.Offset
+					}
+				}
+				return core.Point{}
+			}
+			app.Hover("id:sidebar-peek-edge")
+			app.Advance(peekOpenDelay + peekFirstFrame + sidebarSlide)
+			if !peekSig.Get() || !app.Exists("id:sidebar-peek") {
+				t.Fatal("peek did not appear")
+			}
+			if got := x(app, "shell", app.Find("content")); got != 0 {
+				t.Fatalf("content shifted to x=%v while peeking, want 0", got)
+			}
+			if variant == SidebarShellInset {
+				if got := offset(); got != (core.Point{}) {
+					t.Fatalf("inset window controls moved to %v while peeking, want zero", got)
+				}
+				if card := app.Find("content"); card.Style.Outline.Width != 0 {
+					t.Fatalf("inset content card gained outline %v while peeking", card.Style.Outline.Width)
+				}
+			}
+
+			// Docking opens the sidebar normally.
+			app.Press("role:button Toggle sidebar")
+			app.Advance(time.Second)
+			if !openSig.Get() || peekSig.Get() || app.Exists("id:sidebar-peek") {
+				t.Fatal("docking did not transition cleanly from peek")
+			}
+			if variant == SidebarShellInset {
+				if got := x(app, "shell", app.Find("content")); got != shellInset+defaultSidebarWidth+shellInset {
+					t.Fatalf("inset content at %v once docked, want %v", got, shellInset+defaultSidebarWidth+shellInset)
+				}
+			}
+		})
+	}
+}
+
+// TestSidebarShellPeekCapabilitiesAndLayout checks fine-pointer gating, safe
+// areas, SidebarActions header adaptation, RTL placement, ReduceMotion, and
+// suppression of the edge trigger while the sidebar is still sliding shut.
+func TestSidebarShellPeekCapabilitiesAndLayout(t *testing.T) {
+	t.Run("touch and TV omit hover edge", func(t *testing.T) {
+		for name, ptr := range map[string]core.Pointer{"touch": core.PointerCoarse, "tv": core.PointerNone} {
+			t.Run(name, func(t *testing.T) {
+				e := desktopEnv
+				e.Pointer = ptr
+				var peekSig *core.Signal[bool]
+				app, _ := shell(t, e, func(cx *core.Scope) core.Node {
+					o := core.NewSignal(cx, false)
+					peekSig = core.NewSignal(cx, false)
+					return SidebarShell{TestID: "shell", Open: o.Get, OnOpenChange: o.Set,
+						Peek: peekSig.Get, OnPeekChange: peekSig.Set,
+						Sidebar: []core.Node{core.Text{Content: "Nav"}},
+						Content: []core.Node{core.Text{Content: "Body"}}}
+				})
+				if app.Exists("id:sidebar-peek-edge") {
+					t.Fatalf("%s mounted hover edge trigger without a fine pointer", name)
+				}
+				// Programmatic Peek still works on non-hover devices.
+				app.Post(func() { peekSig.Set(true) })
+				app.Advance(peekFirstFrame + sidebarSlide)
+				app.Find("id:sidebar-peek")
+			})
+		}
+	})
+
+	t.Run("safe areas and SidebarActions", func(t *testing.T) {
+		e := desktopEnv
+		e.SafeArea = core.Edges{Top: 20, Bottom: 34, Left: 62, Right: 40}
+		app, _ := shell(t, e, func(cx *core.Scope) core.Node {
+			o := core.NewSignal(cx, false)
+			p := core.NewSignal(cx, true)
+			return SidebarShell{TestID: "shell", Open: o.Get, OnOpenChange: o.Set,
+				Peek: p.Get, OnPeekChange: p.Set,
+				SidebarActions: []core.Node{Button{TestID: "side-act", Text: "Act"}},
+				Sidebar:        []core.Node{core.View{Style: core.Style{PaddingEnv: core.EnvAll(core.EnvSafeArea)}, Children: []core.Node{core.Text{TestID: "mail", Content: "Mail"}}}},
+				SidebarFooter:  []core.Node{Button{Text: "Settings"}},
+				Content:        []core.Node{core.Text{Content: "Body"}}}
+		})
+		card := app.Find("id:sidebar-peek")
+		win := app.Find("shell").Frame.Size
+		wantX := e.SafeArea.Left + peekMargin
+		wantY := HeaderHeight + e.SafeArea.Top + peekMargin
+		wantH := win.Height - wantY - (e.SafeArea.Bottom + peekMargin)
+		if card.Frame.Origin.X != wantX || card.Frame.Origin.Y != wantY || card.Frame.Size.Height != wantH {
+			t.Fatalf("floating card frame = %+v, want origin (%v,%v) height %v", card.Frame, wantX, wantY, wantH)
+		}
+		// Sidebar content and footer inside the card are not double-padded by SafeArea.Left.
+		if got := x(app, "sidebar-peek", app.Find("id:mail")); got != 0 {
+			t.Fatalf("sidebar item offset inside card = %v, want 0 (no double safe-area padding)", got)
+		}
+		if got := x(app, "sidebar-peek", app.Find("id:sidebar-footer")); got != 0 {
+			t.Fatalf("sidebar footer offset inside card = %v, want 0 (no double safe-area padding)", got)
+		}
+		app.Find("id:side-act")
+	})
+
+	t.Run("narrow window clamps floating card width", func(t *testing.T) {
+		app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+			o := core.NewSignal(cx, false)
+			p := core.NewSignal(cx, true)
+			return SidebarShell{TestID: "shell", Open: o.Get, Peek: p.Get, DefaultWidth: 280,
+				Sidebar: []core.Node{core.Text{Content: "Nav"}},
+				Content: []core.Node{core.Text{Content: "Body"}}}
+		})
+		app.Resize(200, 600)
+		if got, want := app.Find("id:sidebar-peek").Frame.Size.Width, core.Points(200)-2*peekMargin; got != want {
+			t.Fatalf("narrow window floating card width = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("empty SidebarActions hides sidebar header while peeking", func(t *testing.T) {
+		app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+			o := core.NewSignal(cx, false)
+			p := core.NewSignal(cx, true)
+			return SidebarShell{TestID: "shell", Open: o.Get, Peek: p.Get,
+				Sidebar: []core.Node{core.Text{TestID: "mail", Content: "Mail"}},
+				Content: []core.Node{core.Text{Content: "Body"}}}
+		})
+		if app.Exists("id:sidebar-header") {
+			t.Fatal("empty sidebar-header should hide while peeking")
+		}
+	})
+
+	t.Run("RTL placement", func(t *testing.T) {
+		e := desktopEnv
+		e.RTL = true
+		app, _ := shell(t, e, func(cx *core.Scope) core.Node {
+			o := core.NewSignal(cx, false)
+			p := core.NewSignal(cx, true)
+			return SidebarShell{TestID: "shell", Open: o.Get, Peek: p.Get,
+				Sidebar: []core.Node{core.Text{Content: "Nav"}},
+				Content: []core.Node{core.Text{Content: "Body"}}}
+		})
+		card := app.Find("id:sidebar-peek")
+		wantX := app.Find("shell").Frame.Size.Width - peekMargin - defaultSidebarWidth
+		if card.Frame.Origin.X != wantX {
+			t.Fatalf("RTL floating card X = %v, want %v", card.Frame.Origin.X, wantX)
+		}
+	})
+
+	t.Run("ReduceMotion snaps without transition", func(t *testing.T) {
+		e := windowEnv
+		e.ReduceMotion = true
+		var peekSig *core.Signal[bool]
+		app, _ := shell(t, e, func(cx *core.Scope) core.Node {
+			o := core.NewSignal(cx, false)
+			peekSig = core.NewSignal(cx, false)
+			return SidebarShell{TestID: "shell", Open: o.Get, Peek: peekSig.Get, OnPeekChange: peekSig.Set,
+				Sidebar: []core.Node{core.Text{Content: "Nav"}},
+				Content: []core.Node{core.Text{Content: "Body"}}}
+		}, nsgotest.ManualFrames())
+		app.Post(func() { peekSig.Set(true) })
+		app.Settle()
+		if card := app.Find("id:sidebar-peek"); card.Style.Opacity != 1 {
+			t.Fatalf("ReduceMotion card opacity = %v on open, want 1 immediately", card.Style.Opacity)
+		}
+		app.Post(func() { peekSig.Set(false) })
+		app.Settle()
+		if app.Exists("id:sidebar-peek") {
+			t.Fatal("ReduceMotion card stayed mounted after closing")
+		}
+	})
+
+	t.Run("edge trigger waits until collapse finishes", func(t *testing.T) {
+		var openSig *core.Signal[bool]
+		app, _ := shell(t, windowEnv, func(cx *core.Scope) core.Node {
+			openSig = core.NewSignal(cx, true)
+			p := core.NewSignal(cx, false)
+			return SidebarShell{TestID: "shell", Open: openSig.Get, OnOpenChange: openSig.Set,
+				Peek: p.Get, OnPeekChange: p.Set,
+				Sidebar: []core.Node{core.Text{Content: "Nav"}},
+				Content: []core.Node{core.Text{Content: "Body"}}}
+		})
+		if app.Exists("id:sidebar-peek-edge") {
+			t.Fatal("edge trigger mounted while sidebar is open")
+		}
+		app.Post(func() { openSig.Set(false) })
+		app.Advance(sidebarSlide / 2)
+		if app.Exists("id:sidebar-peek-edge") {
+			t.Fatal("edge trigger mounted before collapse slide finished")
+		}
+		app.Advance(sidebarSlide)
+		app.FindMounted("id:sidebar-peek-edge")
+	})
+}

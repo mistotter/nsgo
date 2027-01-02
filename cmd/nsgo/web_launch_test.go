@@ -271,10 +271,10 @@ func main() {
 			}},
 			core.View{Style: core.Style{Width: core.Pt(180), Height: core.Pt(80)}, Children: []core.Node{
 				core.Scroll{Ref: scroll, TestID: "scroll", Style: core.Style{FlexGrow: 1},
-					EdgeEffects: core.EdgeEffects{Top: core.EdgeEffectHard},
+					EdgeEffects: core.EdgeEffects{Bottom: core.EdgeEffectHard},
 					Children: []core.Node{core.View{Style: core.Style{Height: core.Pt(200)}}}},
-				core.View{EdgeBar: core.EdgeBar{Scroll: scroll, Side: core.SideTop},
-					Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Height: core.Pt(16)}},
+				core.View{EdgeBar: core.EdgeBar{Scroll: scroll, Side: core.SideBottom},
+					Style: core.Style{Position: core.Absolute, Bottom: core.Pt(0), Left: core.Pt(0), Right: core.Pt(0), Height: core.Pt(16)}},
 			}},
 		}}
 	})

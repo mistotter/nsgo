@@ -114,7 +114,7 @@ domains:
         notes: Full view mounting, Core Animation transitions/matches, modals, images, and native NSView hosting; mobile-only chrome items (status bar, orientation, App Clip overlay) and ItemPageHead are intentional no-ops.
       ios:
         status: supported
-        notes: Full UIKit view mounting, system navigation headers, status bar, orientation, App Clip overlay, and native UIView hosting; web-only ItemPageHead is an intentional no-op.
+        notes: Full UIKit view mounting, system navigation headers, interactive back-gesture previews, status bar, orientation, App Clip overlay, and native UIView hosting; web-only ItemPageHead is an intentional no-op.
       tvos:
         status: partial
         notes: Shares the iOS UIKit backend without status bar, orientation lock, interactive back preview, or App Clip overlays.
@@ -738,7 +738,7 @@ domains:
         fallback: Env flags gate unsupported items (Camera, ScanCode, CanQuickLook) and requests answer cleanly without blocking.
       web:
         status: partial
-        notes: Supports browser Clipboard API (text/images), file input / File System Access pickers, downloads, Web Share, files dragged out of Chromium on Windows and macOS, and EyeDropper where the browser exposes them; local filesystem Reveal/Trash, Quick Look, and file-path clipboard are unavailable.
+        notes: Supports browser Clipboard API (text/images), file input / File System Access pickers (including writable picked directories via showDirectoryPicker in readwrite mode), downloads, Web Share, files dragged out of Chromium on Windows and macOS, and EyeDropper where the browser exposes them; local filesystem Reveal/Trash, Quick Look, and file-path clipboard are unavailable.
         fallback: Browser-restricted operations answer deterministically with unsupported/cancelled results and Env flags reflect availability.
       tui:
         status: fallback
@@ -825,7 +825,7 @@ domains:
         fallback: Desktop window/menu/tray/quit items are dropped cleanly as no-ops.
       harmonyos:
         status: partial
-        notes: Shows ItemPopupMenu (base.MenuButton, desktop.PopupMenu) as ArkUI's menu, without icons, subtitles or shortcuts; the target currently runs a single ArkUI window without desktop multi-window, tray, or menu bar APIs.
+        notes: Shows ItemPopupMenu (base.MenuButton, desktop.PopupMenu) as ArkUI's menu with icons, shortcuts and subtitles; the target currently runs a single ArkUI window without desktop multi-window, tray, or menu bar APIs.
         fallback: Desktop window/menu/tray/quit items are dropped cleanly as no-ops.
 
   system_services:
@@ -3490,4 +3490,60 @@ symbols:
       tui: fallback
       miniprogram: unsupported
       minigame: fallback
+      harmonyos: unsupported
+
+  # --- ble ---
+  - package: ble
+    symbol: Supported
+    kind: func
+    domain: system_services
+    notes: CoreBluetooth LE central on macOS and iOS (requires NSBluetoothAlwaysUsageDescription in apple.info); BlueZ LE central/peripheral and Classic on Linux; nsgotest headless model; other targets return false and ErrUnsupported.
+    targets:
+      macos: partial
+      ios: partial
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: ble
+    symbol: StartScan
+    kind: func
+    domain: system_services
+    notes: LE scanning on macOS, iOS and Linux; Classic scanning on Linux only; other targets return ble.ErrUnsupported.
+    targets:
+      macos: partial
+      ios: partial
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
+      harmonyos: unsupported
+  - package: ble
+    symbol: Connect
+    kind: func
+    domain: system_services
+    notes: LE central GATT connections on macOS, iOS and Linux; Classic connections on Linux only; other targets return ble.ErrUnsupported.
+    targets:
+      macos: partial
+      ios: partial
+      tvos: unsupported
+      watchos: unsupported
+      android: unsupported
+      windows: unsupported
+      linux: supported
+      web: unsupported
+      tui: unsupported
+      miniprogram: unsupported
+      minigame: unsupported
       harmonyos: unsupported

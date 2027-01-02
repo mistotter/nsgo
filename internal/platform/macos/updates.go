@@ -25,11 +25,12 @@ var updateConfig updates.Config
 // legacyPreferences are the choices Sparkle, which direct builds before NSGo's own updater updated with, kept in the app's user defaults, which package updater moves into its own partition once.
 var legacyPreferences *driver.UpdatePreference
 
-// ownUpdates is set when the app checks the release manifest and installs from it itself (updates.Config.ReadsManifest), as every direct build nsgo build makes does; checkUpdates runs its check from the default menu, and updateStaged hands a staged update on to be applied as the app exits.
+// ownUpdates is set when the app checks the release manifest and installs from it itself (updates.Config.ReadsManifest), as every direct build nsgo build makes does; checkUpdates runs its check from the default menu, updateStaged hands a staged update on to be applied as the app exits, and updateConfirmed marks a newly launched updated bundle as started after the first frame mounts.
 var (
-	ownUpdates   bool
-	checkUpdates func()
-	updateStaged func(bundle, staged string)
+	ownUpdates      bool
+	checkUpdates    func()
+	updateStaged    func(bundle, staged string)
+	updateConfirmed func()
 )
 
 // stageTimeout bounds staging an update: attaching its disk image, copying and verifying the app.
@@ -45,7 +46,7 @@ func ResolveUpdates(c updates.Config, decide func(driver.UpdateOrigin) driver.Up
 func startUpdater(opts Options) {
 	c := opts.Updates
 	updateConfig, legacyPreferences = c, nil
-	ownUpdates, checkUpdates, updateStaged = c.ReadsManifest(), opts.CheckForUpdates, opts.UpdateStaged
+	ownUpdates, checkUpdates, updateStaged, updateConfirmed = c.ReadsManifest(), opts.CheckForUpdates, opts.UpdateStaged, opts.UpdateConfirmed
 	driver.PackagedIcon = func() []byte {
 		return bundleIcon(apple.GoString(objc.ID(apple.Class("NSBundle")).Send(sel("mainBundle")).Send(sel("bundlePath"))))
 	}
@@ -57,6 +58,37 @@ func startUpdater(opts Options) {
 		apple.EnableUpdateHTTP()
 		updatedownload.Enable()
 	}
+}
+
+// confirmUpdateStartup invokes updateConfirmed once the app's first frame has mounted: after the first opened window or panel owned by own finishes its initial batch, or after own's initial batch when the app opens no windows or panels. Unrelated, embedded, closed or test surfaces neither trigger nor defer confirmation.
+func (s *surface) confirmUpdateStartup() {
+	if updateConfirmed == nil || s.embedded || s.test != nil || own == nil {
+		return
+	}
+	if s != own && s.windowOwner != own {
+		return
+	}
+	if s == own && hasOwnedWindow(own) {
+		return
+	}
+	fn := updateConfirmed
+	updateConfirmed = nil
+	fn()
+}
+
+// hasOwnedWindow reports whether owner currently has an open non-embedded window or panel waiting to mount its first batch.
+func hasOwnedWindow(owner *surface) bool {
+	for other := range surfaces {
+		if other != owner && other.windowOwner == owner && !other.embedded && !other.closed && other.test == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// resetUpdateStartup clears any unconsumed startup confirmer when Run ends so state does not leak across sessions.
+func resetUpdateStartup() {
+	updateConfirmed = nil
 }
 
 // The user defaults keys Sparkle kept the user's choices under, and NSGo the release channel beside them.

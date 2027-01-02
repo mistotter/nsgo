@@ -595,13 +595,42 @@ func TestInputSaysWhatItShowed(t *testing.T) {
 	tr.key("c", "c", driver.Modifiers{}, false)
 	set("x", 3, 0)
 	tr.key("d", "d", driver.Modifiers{}, false)
+	tr.key("backspace", "", driver.Modifiers{}, false)
 	var shown []string
+	var before []driver.TextRange
 	for _, ev := range *events {
 		if ev.Kind == driver.EventChangeText {
+			before = append(before, *ev.ShownSelection)
 			shown = append(shown, *ev.Shown)
 		}
 	}
-	if want := []string{"", "a", "ab", "x"}; !slices.Equal(shown, want) || v.value != "dx" {
-		t.Fatalf("shown %q and left %q, want %q and dx", shown, v.value, want)
+	if want := []driver.TextRange{{}, {Start: 1, End: 1}, {Start: 2, End: 2}, {}, {Start: 1, End: 1}}; !slices.Equal(before, want) {
+		t.Fatalf("selections before editing %v, want %v", before, want)
+	}
+	if want := []string{"", "a", "ab", "x", "dx"}; !slices.Equal(shown, want) || v.value != "x" {
+		t.Fatalf("shown %q and left %q, want %q and x", shown, v.value, want)
+	}
+}
+
+func TestSelectionSnapshotAfterEdit(t *testing.T) {
+	tr, events := fixture()
+	tr.setFocus(tr.views[2])
+	tr.key("a", "🙂", driver.Modifiers{}, false)
+	tr.key("left", "", driver.Modifiers{}, false)
+	tr.key("right", "", driver.Modifiers{}, false)
+	tr.key("backspace", "", driver.Modifiers{}, false)
+	type snapshot struct {
+		text      string
+		selection driver.TextRange
+	}
+	var got []snapshot
+	for _, ev := range *events {
+		if ev.Kind == driver.EventSelectionChange {
+			got = append(got, snapshot{*ev.Shown, *ev.ShownSelection})
+		}
+	}
+	end := driver.TextRange{Start: 2, End: 2}
+	if want := []snapshot{{"🙂", end}, {"🙂", end}, {text: "🙂"}, {}}; !slices.Equal(got, want) {
+		t.Fatalf("selection snapshots %+v, want %+v", got, want)
 	}
 }
