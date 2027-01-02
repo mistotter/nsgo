@@ -1273,7 +1273,7 @@ final class GpuView extends TextureView implements TextureView.SurfaceTextureLis
             GLES30.glGenRenderbuffers(1, ids, 0);
             scaledDepthRb = ids[0];
             GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, scaledDepthRb);
-            GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER,
+            GLES30.glRenderbufferStorageMultisample(GLES30.GL_RENDERBUFFER, 1,
                     depthFormat == FORMAT_DEPTH32_FLOAT ? GLES30.GL_DEPTH_COMPONENT32F : GLES30.GL_DEPTH24_STENCIL8,
                     width, height);
             GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, 0);
