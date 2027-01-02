@@ -707,7 +707,6 @@ func (w *window) updateEnvironmentWithHost(updateHost bool) {
 	lifecycleChanged := env.Lifecycle != w.env.Lifecycle
 	redock := w.dock.Edge != driver.WindowPlaceDefault && w.visible && !slices.Equal(env.Displays, w.env.Displays)
 	wasReduced := w.motionReduced()
-	lifecycleChanged := env.Lifecycle != w.env.Lifecycle
 	if env.PopupMaterials != w.env.PopupMaterials && len(w.overlayPopups) > 0 {
 		// The popups take or drop the system's blur.
 		w.redrawAll()
