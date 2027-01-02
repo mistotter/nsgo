@@ -2,13 +2,13 @@ package core
 
 import "github.com/nsgo-dev/nsgo/internal/driver"
 
-// SystemButtonVariant is a SystemButton's look, one of UIKit's button configurations.
+// SystemButtonVariant is a SystemButton's look, one of the platform's button configurations.
 type SystemButtonVariant uint8
 
 const (
-	// SystemButtonGlass is a button of Liquid Glass, gray before iOS 26. It is the default.
+	// SystemButtonGlass is a button of Liquid Glass, gray before iOS 26 and a push bezel before macOS 26. It is the default.
 	SystemButtonGlass SystemButtonVariant = iota
-	// SystemButtonProminent is glass filled with the Tint, a flat fill before iOS 26, for the main action.
+	// SystemButtonProminent is glass filled with the Tint, a flat fill before iOS 26 or a colored push bezel before macOS 26, for the main action.
 	SystemButtonProminent
 	// SystemButtonPlain is its text and icon alone.
 	SystemButtonPlain
