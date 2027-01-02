@@ -427,6 +427,15 @@ func TestSystemSegmentedNative(t *testing.T) {
 		if seg.selectIndex(0) {
 			t.Error("disabled segmented control allowed selectIndex")
 		}
+
+		// A font scale that returns to 1 takes the scaled font away again.
+		pointSize := func(scale float64) float64 {
+			s.configureNative(v, &driver.NativeConfig{Component: driver.SegmentedComponent, Props: map[string]any{"fontScale": scale}})
+			return objc.Send[float64](seg.view.Send(sel("font")), sel("pointSize"))
+		}
+		if big, back := pointSize(2), pointSize(1); back >= big {
+			t.Errorf("font size at scale 1 = %v after %v at scale 2, want it smaller", back, big)
+		}
 	})
 }
 
