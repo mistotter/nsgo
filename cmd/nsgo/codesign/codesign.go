@@ -1,4 +1,4 @@
-// Package codesign signs Apple code without Apple's tools, on any host: Mach-O programs and libraries, the bundles around them and disk images, ad hoc or with a certificate. What it writes for an ad hoc signature is what Apple's codesign writes, byte for byte. It also joins and thins universal files, as lipo does.
+// Package codesign signs Apple code without Apple's tools, on any host: Mach-O programs and libraries, the bundles around them and disk images, ad hoc or with a certificate. What it writes for an ad hoc signature is what macOS 27's codesign writes, byte for byte. It also joins and thins universal files, as lipo does.
 package codesign
 
 import (

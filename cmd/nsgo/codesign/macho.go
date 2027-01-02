@@ -30,6 +30,9 @@ const (
 	cmsReserve = 18000
 )
 
+// spare is the room codesign sets aside in every signature beyond what it fills, which its hashes cover. macOS 27 sets aside these eight bytes, and macOS 26 about cmsReserve even for an ad hoc signature, which TestSignMatchesApple follows; the system takes either.
+var spare uint64 = 8
+
 // image is what signing reads from a Mach-O file's load commands.
 type image struct {
 	data              []byte
@@ -174,8 +177,7 @@ func signImage(data []byte, s *seal) ([]byte, error) {
 		d.infoPlist = m.infoPlist
 	}
 	// The directory covers the load commands, which hold the signature's size, so that is settled first.
-	// codesign sets aside eight bytes more than it fills, and its hashes cover that size.
-	size := uint64(len(superBlob(s.blobs(make([]byte, d.size()), nil)))) + 8
+	size := uint64(len(superBlob(s.blobs(make([]byte, d.size()), nil)))) + spare
 	if s.identity != nil {
 		size += cmsReserve
 	}

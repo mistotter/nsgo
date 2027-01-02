@@ -111,11 +111,6 @@ func TestSignMatchesApple(t *testing.T) {
 		t.Skip("needs Apple's codesign")
 	}
 	ours, theirs := fixtureApp(t), fixtureApp(t)
-	signFixture(t, ours, func(file string, o Options) {
-		if err := Sign(file, o); err != nil {
-			t.Fatal(err)
-		}
-	})
 	ents := filepath.Join(t.TempDir(), "entitlements.plist")
 	if err := os.WriteFile(ents, []byte(entitlements), 0o644); err != nil {
 		t.Fatal(err)
@@ -130,6 +125,12 @@ func TestSignMatchesApple(t *testing.T) {
 		}
 		if out, err := exec.CommandContext(t.Context(), "/usr/bin/codesign", append(args, file)...).CombinedOutput(); err != nil {
 			t.Fatalf("codesign: %v\n%s", err, out)
+		}
+	})
+	signFixture(t, ours, func(file string, o Options) {
+		followSpare(t, theirs+strings.TrimPrefix(file, ours))
+		if err := Sign(file, o); err != nil {
+			t.Fatal(err)
 		}
 	})
 	if out, err := exec.CommandContext(t.Context(), "/usr/bin/codesign", "--verify", "--deep", "--strict", ours).CombinedOutput(); err != nil {
@@ -151,11 +152,12 @@ func TestSignMatchesApple(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := Sign(a, Options{Identifier: id}); err != nil {
-			t.Fatal(err)
-		}
 		if out, err := exec.CommandContext(t.Context(), "/usr/bin/codesign", "--sign", "-", "--identifier", id, b).CombinedOutput(); err != nil {
 			t.Fatalf("codesign: %v\n%s", err, out)
+		}
+		followSpare(t, b)
+		if err := Sign(a, Options{Identifier: id}); err != nil {
+			t.Fatal(err)
 		}
 		if x, y := hashes(t, read("", a)), hashes(t, read("", b)); x[0] != y[0] {
 			t.Errorf("with the identifier %s the code directory's hash is %s, want codesign's %s", id, x[0], y[0])
@@ -170,6 +172,41 @@ func TestSignMatchesApple(t *testing.T) {
 		if strings.Join(a, " ") != strings.Join(b, " ") {
 			t.Errorf("%s has the code directory hashes %q, want codesign's %q", name, a, b)
 		}
+	}
+}
+
+// followSpare makes Sign set aside as much room as the codesign of a system before macOS 27 did in the code at file. From macOS 27 on, Sign must do so by itself.
+func followSpare(t *testing.T, file string) {
+	t.Helper()
+	if info, err := os.Stat(file); err != nil {
+		t.Fatal(err)
+	} else if info.IsDir() {
+		b, err := openBundle(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file = filepath.Join(b.root, b.executable)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := readSlices(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := parseImage(all[0].data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature := m.embedded()
+	if len(signature) < 8 {
+		t.Fatalf("%s is not signed", file)
+	}
+	old := spare
+	t.Cleanup(func() { spare = old })
+	if room := uint64(len(signature)) - uint64(binary.BigEndian.Uint32(signature[4:])); room > 1000 {
+		spare = room
 	}
 }
 
