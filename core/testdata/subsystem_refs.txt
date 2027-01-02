@@ -290,6 +290,7 @@ Tree.resetPace Tree.views
 Tree.resetPace Tree.waiting
 Tree.resetReleased Tree
 Tree.resetReleased Tree.forgetNativeParts
+Tree.resetReleased Tree.stickyDirty
 Tree.resetReleased flagSentVSOwned
 Tree.resetReleased node
 Tree.resetReleased node.childrenDirty
@@ -329,6 +330,7 @@ Tree.syncCulled node.cullStamp
 Tree.syncCulled node.deleted
 Tree.syncCulled node.hidden
 Tree.syncCulled node.nativeParent
+Tree.syncCulled nodeExtra.list
 Tree.syncCulled nodeExtra.scroll
 Tree.syncCulled scrollNode.config
 Tree.syncPaced Tree
@@ -351,8 +353,8 @@ Tree.wouldHoldView node.pace
 cullColumn.madeIn node
 cullColumn.madeIn node.created
 cullColumn.ranges node
+cullColumn.ranges node.cullOffset
 cullColumn.ranges node.frame
-cullColumn.ranges nodeExtra.scroll
 cullState node
 cullState.deleteCol node
 findCullColumn Tree
@@ -395,6 +397,7 @@ pacesIn nodeExtra.scroll
 sight node
 sightWithin node
 sightWithin node.created
+sightWithin node.cullOffset
 sightWithin node.frame
 sightWithin node.hidden
 sightWithin node.isRoot
@@ -403,6 +406,7 @@ sightWithin nodeExtra.scroll
 sightWithin scrollNode.config
 withinSight node
 withinSight node.created
+withinSight node.cullOffset
 withinSight node.frame
 withinSight node.hidden
 withinSight node.isRoot
@@ -791,6 +795,7 @@ Holder.show node.deleted
 Holder.show node.ownExtra
 Holder.show node.parent
 Holder.show nodeExtra.held
+Holder.unplace Tree.placedCount
 Holder.unplace node
 Holder.unplace node.parent
 NewHolder Node
@@ -1025,6 +1030,7 @@ hoistNode.beyondProps hoistNode
 hoistNode.beyondProps hoistNode.beyond
 holderPlace.Render Node
 holderPlace.mount Tree
+holderPlace.mount Tree.placedCount
 holderPlace.mount node
 holderPlace.mount node.ownExtra
 holderPlace.mount nodeExtra.place
@@ -1130,6 +1136,7 @@ TabBar.native Native.OnEvent
 TabBar.native Native.PropsFunc
 TabBar.native Native.Style
 TabBar.native Native.TestID
+TabBar.native Native.chosen
 Tray.showMenu Tree.menuEntries
 Tray.showMenu Tree.popupClosed
 Tray.showMenu menuAction
@@ -1152,6 +1159,7 @@ Tree.surfaceEvent NotificationResponse.NotificationID
 Tree.surfaceEvent NotificationResponse.Text
 Tree.surfaceEvent Scope.setAddressValue
 Tree.surfaceEvent Tree.answer
+Tree.surfaceEvent Tree.idleCrossed
 Tree.surfaceEvent Tree.pageAddressChanged
 Tree.surfaceEvent pointerEventFromDriver
 Tree.surfaceEvent runtime.dragSessionEnd
@@ -1881,6 +1889,7 @@ Tree.relayoutAll Tree.view
 Tree.relayoutAll node.lstyle
 Tree.relayoutBoundaries Tree
 Tree.relayoutBoundaries Tree.boundaries
+Tree.relayoutBoundaries Tree.cullScrolled
 Tree.relayoutBoundaries Tree.ratio
 Tree.relayoutBoundaries node
 Tree.relayoutBoundaries node.deleted
@@ -1888,6 +1897,7 @@ Tree.relayoutBoundaries node.layoutDirty
 Tree.relayoutBoundaries node.nativeParent
 Tree.relayoutBoundaries node.parent
 Tree.relayoutBoundaries node.queued
+Tree.relayoutBoundaries nodeExtra.list
 Tree.requestDevGeometry Tree
 Tree.requestDevGeometry Tree.changed
 Tree.requestDevGeometry Tree.devNative
@@ -2659,7 +2669,6 @@ node.restingFill nativeNode.paintsButton
 node.viewStyle Tree.pickScale
 node.viewStyle Tree.refuseImageOwner
 node.viewStyle canvasNode.drawing
-node.viewStyle cloneImageSource
 node.viewStyle enableService
 node.viewStyle pixelFrame
 node.viewStyle pixelFrame.of

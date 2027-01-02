@@ -246,7 +246,10 @@ type surface struct {
 
 	batch          uint64 // batches applied
 	inBatch        bool
+	applying       bool
+	reapply        bool
 	batchAnnounced map[string]bool
+	batchFocused   map[driver.NodeID]bool
 	devGeometry    driver.GeometryObserver
 	// hinge is the latest a UIHingeInteraction reported (watchHinge).
 	hinge hingeReading
@@ -333,7 +336,15 @@ type surface struct {
 	// rootResized says the core laid out for a new size since keepFocusedClear last measured.
 	rootResized bool
 	// keyboardAhead says the last keyboard frame was for a size the window has yet to take.
-	keyboardAhead    bool
+	keyboardAhead bool
+	// keyboardPlace is where the surface was on the screen as keyboardState was last read.
+	keyboardPlace apple.CGRect
+	// keyboardTurn is the turn the surface is in, and keyboardTurns counts them.
+	keyboardTurn  keyboardTurn
+	keyboardTurns int
+	// keyboardHeld says a tap that puts the keyboard away is being delivered, and keyboardNotes what the keyboard reported meanwhile (holdKeyboard).
+	keyboardHeld     bool
+	keyboardNotes    []keyboardNote
 	turned           turnedScroll
 	keyboardDuration time.Duration
 	// keyboardStart is when the keyboard last started to move, on clock.
@@ -597,6 +608,12 @@ func loadUIKit() {
 			apple.Super(self, cmd, animated)
 			self.Send(selBecomeFirst)
 		}},
+		{Cmd: sel("viewWillTransitionToSize:withTransitionCoordinator:"), Fn: func(self objc.ID, cmd objc.SEL, size apple.CGSize, coordinator objc.ID) {
+			if s := controllerSurface(self); s != nil && s.controller == self {
+				s.turnKeyboard(size, coordinator)
+			}
+			apple.Super(self, cmd, size, coordinator)
+		}},
 		{Cmd: sel("pressesBegan:withEvent:"), Fn: pressesBegan},
 		{Cmd: sel("pressesEnded:withEvent:"), Fn: pressesEnded},
 		{Cmd: sel("pressesCancelled:withEvent:"), Fn: pressesEnded},
@@ -622,14 +639,13 @@ func loadUIKit() {
 		append(append(scrollMethods(), behaviorMethods()...), objc.MethodDef{Cmd: sel("scrollViewDidScroll:"), Fn: scrolled}))
 	register("NsgoAppDelegate", apple.Class("UIResponder"),
 		[]*objc.Protocol{objc.GetProtocol("UIApplicationDelegate")},
-		[]objc.MethodDef{{Cmd: sel("application:didFinishLaunchingWithOptions:"),
+		append(pushMethods(), []objc.MethodDef{{Cmd: sel("application:didFinishLaunchingWithOptions:"),
 			Fn: func(self objc.ID, _ objc.SEL, application, options objc.ID) bool {
 				// Before it returns, so a press that launched the app is
 				// heard.
 				apple.WatchNotifications()
 				configureDownloads()
-				// BGTaskScheduler registers tasks only until launching ends.
-				apple.StartBackgroundRefresh(apple.BackgroundRefreshStorage{
+				storage := apple.BackgroundRefreshStorage{
 					DataDir: func() string {
 						var id, hostData string
 						if runner != nil {
@@ -652,7 +668,13 @@ func loadUIKit() {
 						}
 						return engine.OpenFileStorage(data)
 					},
-				})
+				}
+				// BGTaskScheduler registers tasks only until launching ends.
+				apple.StartBackgroundRefresh(storage)
+				// tvOS shows no notifications.
+				if declaresPush() && !onTV() {
+					connectPush(storage)
+				}
 				if !onTV() {
 					apple.StartSearchIndex()
 					startAppShortcuts()
@@ -688,7 +710,7 @@ func loadUIKit() {
 				}
 			}},
 			{Cmd: sel("buildMenuWithBuilder:"), Fn: buildKeyMenus},
-		})
+		}...))
 	// The SDK requires the scene life cycle; Info.plist names this class.
 	register("NsgoSceneDelegate", apple.Class("UIResponder"),
 		[]*objc.Protocol{objc.GetProtocol("UIWindowSceneDelegate")},
@@ -1490,6 +1512,9 @@ func (s *surface) buildEnvironment(lazy bool) driver.Environment {
 	env.OtherAudioPlaying = otherAudio
 	env.CanUseGameServices = gameOK
 	env.HeaderHeight, env.LargeHeaderHeight = s.headers[0], s.headers[1]
+	if idiom == driver.IdiomTablet {
+		env.TitleBar = coveredByControls(s.native)
+	}
 	return env
 }
 
@@ -2017,9 +2042,11 @@ func (s *surface) apply(b *driver.MountBatch) {
 	defer func() { s.devGeometry.End(); s.reportGeometry() }()
 	s.inBatch = true
 	clear(s.batchAnnounced)
+	clear(s.batchFocused)
 	defer func() {
 		s.inBatch = false
 		clear(s.batchAnnounced)
+		clear(s.batchFocused)
 	}()
 	defer func() {
 		// The splits this batch makes too.
@@ -2311,8 +2338,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 			}
 			continue
 		case driver.ItemQuit, driver.ItemPopupMenu:
-			// iOS has no toasts, apps do not quit themselves, and the core
-			// shows phones no native menus.
+			// Apps do not quit themselves, and UIKit opens no menu at a point: a view's own is ItemViewMenu.
 			continue
 		case driver.ItemImageInfo:
 			if handle, ok := imageSizes.Get(); ok {
@@ -2699,7 +2725,8 @@ func (s *surface) apply(b *driver.MountBatch) {
 					}
 				}
 			}
-			if flushedPrior && to == at && v.sc != nil {
+			// UIKit says nothing where it is there already, as at an end asked past, and the core would take it to be where it asked.
+			if v.sc != nil && (flushedPrior && to == at || !it.Animated && objc.Send[apple.CGPoint](v.native, selContentOffset) == at) {
 				v.scrollEvent(driver.EventScroll)
 			}
 		case driver.ItemScrollBy:
@@ -2760,6 +2787,12 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemAccessibilityLabel:
 			v.setLabel(it.Value)
 		case driver.ItemAccessibilityFocus:
+			if it.Value == "" {
+				if s.batchFocused == nil {
+					s.batchFocused = make(map[driver.NodeID]bool)
+				}
+				s.batchFocused[it.ID] = true
+			}
 			v.focusAccessibilityNode(it.Value)
 		case driver.ItemText:
 			v.layout.Release()
@@ -2783,8 +2816,8 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemInputValue:
 			v.input.value(it.Value, it.Count)
 		case driver.ItemSelection:
-			if v.input != nil && v.input.fs.Select(it.Selection, it.Count) {
-				v.input.setSelection(it.Selection)
+			if v.input != nil {
+				v.input.selectItem(it.Selection, it.Count)
 			}
 		case driver.ItemInsertText:
 			if v.input != nil {
@@ -2795,12 +2828,10 @@ func (s *surface) apply(b *driver.MountBatch) {
 				v.input.editCommand(driver.EditAction(it.Count))
 			}
 		case driver.ItemViewMenu:
-			if !onTV() {
-				if it.On {
-					v.setContextMenu(it.Menu())
-				} else {
-					v.setMenu(it.Menu())
-				}
+			if !it.On {
+				v.setMenu(it.Menu())
+			} else if !onTV() {
+				v.setContextMenu(it.Menu())
 			}
 		case driver.ItemCommitComposition:
 			if v.input != nil {
@@ -3150,6 +3181,7 @@ func (s *surface) delete(v *view, kept bool) {
 	delete(views, v.native)
 	if v.input != nil {
 		delete(views, v.input.field)
+		v.input.dropUndo()
 		// The ups of the keys held in a removed editor may never reach the surface.
 		clear(s.modHeld)
 	}
@@ -3248,7 +3280,65 @@ func keepDoubleTaps(window, event objc.ID) {
 	}
 }
 
-// ignoreHandledTaps keeps a touch that goes down on a pressable view or a text field from the double-tap interactions around it. From iOS 26 on UIKit puts one on navigation bars as well, and takes a single tap there as one on the status bar unless it lands in a UIControl. NSGo's views are none, so a press on a header's button scrolled the page to its top.
+// headerHandlesTouches reports whether view or an NSGo ancestor up to bar
+// handles its own touches, gestures, input, or menus.
+func headerHandlesTouches(view, bar objc.ID) bool {
+	for p := view; p != 0 && p != bar; p = p.Send(selSuperview) {
+		if v := views[p]; v != nil && headerViewHandlesTouches(
+			v.events,
+			v.viewProps().TouchResponder,
+			v.input != nil,
+			v.menuButton != 0,
+			v.contextInteraction != 0,
+			v.longPress != 0,
+		) {
+			return true
+		}
+	}
+	return false
+}
+
+// headerBarLongPress reports whether r is a UINavigationBar-owned
+// UILongPressGestureRecognizer (such as UIKit's 0.15 s accessibility HUD long
+// press in accessibility text sizes) competing with a touch on a custom header
+// view that handles its own interaction. System bar items (Back,
+// HeaderRightSymbols, HeaderRightSystemItem) are not inside NSGo views, so
+// headerHandlesTouches returns false and UIKit's accessibility HUD keeps
+// working for them.
+func headerBarLongPress(view, r objc.ID) bool {
+	if view == 0 || r == 0 {
+		return false
+	}
+	longPressClass := apple.Class("UILongPressGestureRecognizer")
+	navBarClass := apple.Class("UINavigationBar")
+	if longPressClass == 0 || navBarClass == 0 {
+		return false
+	}
+	isLongPress := objc.Send[bool](r, selIsKindOf, longPressClass)
+	if !isLongPress {
+		return false
+	}
+	bar := r.Send(selView)
+	ownerIsNavBar := bar != 0 && objc.Send[bool](bar, selIsKindOf, navBarClass)
+	if !ownerIsNavBar {
+		return false
+	}
+	ownerIsTarget := bar == view
+	if ownerIsTarget {
+		return false
+	}
+	return shouldIgnoreHeaderBarLongPress(isLongPress, ownerIsNavBar, ownerIsTarget, headerHandlesTouches(view, bar))
+}
+
+// ignoreHandledTaps keeps a touch that goes down on a pressable view or a text
+// field from the double-tap interactions around it, and keeps a touch on an
+// interactive custom header view from an enclosing UINavigationBar's long-press
+// recognizer (such as UIKit's accessibility HUD recognizer, which cancels
+// touches in the view after 0.15 s in accessibility text sizes). From iOS 26 on
+// UIKit puts a double-tap interaction on navigation bars as well, and takes a
+// single tap there as one on the status bar unless it lands in a UIControl.
+// NSGo's views are none, so a press on a header's button scrolled the page to
+// its top.
 func ignoreHandledTaps(event objc.ID) {
 	const touchBegan = 0 // UITouchPhaseBegan
 	if event == 0 || objc.Send[int](event, sel("type")) != eventTypeTouches {
@@ -3258,11 +3348,14 @@ func ignoreHandledTaps(event objc.ID) {
 		if objc.Send[int](t, sel("phase")) != touchBegan {
 			return
 		}
-		if under := t.Send(selView); !handlesTouches(under, 0) && !onInput(under, 0) {
-			return
-		}
+		under := t.Send(selView)
+		handled := handlesTouches(under, 0) || onInput(under, 0)
 		apple.ForEach(t.Send(sel("gestureRecognizers")), func(g objc.ID) {
-			if apple.GoString(g.Send(sel("name"))) == doubleTapRecognizer {
+			if handled && apple.GoString(g.Send(sel("name"))) == doubleTapRecognizer {
+				g.Send(sel("ignoreTouch:forEvent:"), t, event)
+				return
+			}
+			if headerBarLongPress(under, g) {
 				g.Send(sel("ignoreTouch:forEvent:"), t, event)
 			}
 		})
@@ -3273,6 +3366,10 @@ func ignoreHandledTaps(event objc.ID) {
 // ancestor.
 func touchesBegan(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
+	if v != nil && v.container == self {
+		apple.Super(self, cmd, touches, event)
+		return
+	}
 	if v != nil && !iosInputAllowed(v.surface.window, event) {
 		return
 	}
@@ -3323,7 +3420,7 @@ const longPressSlop = 10
 // drag is no long press of the view under where it began.
 func touchesMoved(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
-	if v == nil || !v.pressable() {
+	if v == nil || v.container == self || !v.pressable() {
 		apple.Super(self, cmd, touches, event)
 		return
 	}
@@ -3338,6 +3435,10 @@ func touchesMoved(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 
 func touchesCancelled(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
+	if v != nil && v.container == self {
+		apple.Super(self, cmd, touches, event)
+		return
+	}
 	if v != nil && !iosInputAllowed(v.surface.window, event) {
 		return
 	}
@@ -3352,6 +3453,10 @@ func touchesCancelled(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 
 func touchesEnded(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
+	if v != nil && v.container == self {
+		apple.Super(self, cmd, touches, event)
+		return
+	}
 	if v != nil && !iosInputAllowed(v.surface.window, event) {
 		return
 	}
@@ -3847,32 +3952,50 @@ func surfaceApply(self objc.ID, _ objc.SEL, _ objc.ID) {
 }
 
 func (s *surface) applyQueued() {
+	if s.applying {
+		// A batch spun a nested run loop (for example UIKit's keyboard draining
+		// queued tasks inside textWillChange:/textDidChange:). Mount wakes
+		// once per drain, so the outer call drains what arrived.
+		s.reapply = true
+		return
+	}
+	s.applying = true
+	defer func() { s.applying = false }()
 	done := s.measuring(true)
 	eng := s.surfaceEngine()
 	var maxApplied uint64
-	commits := s.batches.DrainCommits()
-	for i, c := range commits {
-		b := c.Batch
-		if s.tree != 0 && !s.closed && !s.ending && s.native == 0 && !isWindowDestroyBatch(b) {
-			s.surfaceLost.Store(true)
-			for ; i < len(commits); i++ {
-				driver.ReleaseBatchDrawings(commits[i].Batch)
-			}
-			done()
-			if eng != nil {
-				eng.ReportSurfaceError(&engine.SurfaceFault{Surface: s.tree, Op: "mount", Err: errNativeSurfaceLost})
-			}
-			return
+	for {
+		commits := s.batches.DrainCommits()
+		if len(commits) == 0 {
+			break
 		}
-		if s.perf != nil && !b.Sent.IsZero() {
-			s.perf.RecordLatency(time.Since(b.Sent))
-		}
-		driver.Apply(b, s.apply)
-		if c.Seq > 0 {
-			maxApplied = max(maxApplied, c.Seq)
-			if eng != nil {
-				eng.MarkApplied(eng.SurfaceID(), c.Seq)
+		s.reapply = false
+		for i, c := range commits {
+			b := c.Batch
+			if s.tree != 0 && !s.closed && !s.ending && s.native == 0 && !isWindowDestroyBatch(b) {
+				s.surfaceLost.Store(true)
+				for ; i < len(commits); i++ {
+					driver.ReleaseBatchDrawings(commits[i].Batch)
+				}
+				done()
+				if eng != nil {
+					eng.ReportSurfaceError(&engine.SurfaceFault{Surface: s.tree, Op: "mount", Err: errNativeSurfaceLost})
+				}
+				return
 			}
+			if s.perf != nil && !b.Sent.IsZero() {
+				s.perf.RecordLatency(time.Since(b.Sent))
+			}
+			driver.Apply(b, s.apply)
+			if c.Seq > 0 {
+				maxApplied = max(maxApplied, c.Seq)
+				if eng != nil {
+					eng.MarkApplied(eng.SurfaceID(), c.Seq)
+				}
+			}
+		}
+		if s.ending || !s.reapply {
+			break
 		}
 	}
 	done()

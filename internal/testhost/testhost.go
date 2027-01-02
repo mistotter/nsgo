@@ -143,7 +143,7 @@ type Surface interface {
 	Wheel(at, delta driver.Point, mods driver.Modifiers) error
 	// Hover moves the mouse to at; a point outside the surface leaves it.
 	Hover(at driver.Point) error
-	// Type types text into the focused field, a key at a time.
+	// Type types text into the focused field, a key at a time and as given: a platform's keyboard that would correct or capitalize it does not.
 	Type(text string) error
 	// Compose has an input method compose text in the focused field
 	// through the platform's text input client, as one marks what it
@@ -287,6 +287,8 @@ type TableSurface interface {
 	TableRows(table driver.NodeID) (rows map[driver.NodeID]driver.Bounds, content driver.Size, shown bool)
 	// TableButton returns the surface point of the middle of the button that a swipe on a row of the list revealed for its action label.
 	TableButton(table driver.NodeID, label string) (driver.Point, bool)
+	// RunTableAction runs the swipe action label of a row of the list without a swipe, where the platform takes none from a test, as a physical iPhone does not. It returns false where a swipe opens the row.
+	RunTableAction(table, row driver.NodeID, label string) bool
 }
 
 // SplitSurface is a surface whose platform shows the app's split views itself, a collapsed one a column at a time, which the engine does not know: a UISplitViewController's.
@@ -384,8 +386,7 @@ type SessionDiagnosticSurface interface {
 
 var host Host
 
-// ErrNoMenu is a platform's answer to a menu step where it shows no
-// native menus: a phone's, or the web's.
+// ErrNoMenu is a surface's answer to a menu step where its platform has no such native menu, as phones have no application menu, or where no menu shows or the surface cannot choose from the one that does, as on Android.
 var ErrNoMenu = errors.New("the platform shows no native menus")
 
 // ErrNoMouse is a wheel step's answer on a platform without a mouse,
