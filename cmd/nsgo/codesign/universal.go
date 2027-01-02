@@ -17,6 +17,8 @@ const (
 	machoMagic64   = 0xfeedfacf
 	cpuAMD64       = 0x01000007
 	cpuARM64       = 0x0100000c
+	subtypeAMD64H  = 8  // x86_64h, Intel's Haswell and later
+	subtypeARM64E  = 2  // arm64e, with pointer authentication
 	sliceAlignment = 14 // 16 KiB, Apple silicon's page, which suits Intel's 4 KiB too
 )
 
@@ -28,6 +30,22 @@ type slice struct {
 
 // readSlices splits a 64-bit Mach-O file, universal or not, into its architectures.
 func readSlices(data []byte) ([]slice, error) {
+	all, err := splitUniversal(data)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range all {
+		if !s.is64Bit() {
+			return nil, errNot64Bit
+		}
+	}
+	return all, nil
+}
+
+func (s slice) is64Bit() bool { return binary.LittleEndian.Uint32(s.data) == machoMagic64 }
+
+// splitUniversal is readSlices, but leaves what a universal file's architectures hold unread, such as a 32-bit one.
+func splitUniversal(data []byte) ([]slice, error) {
 	if len(data) < 32 {
 		return nil, errNotMachO
 	}
@@ -49,16 +67,15 @@ func readSlices(data []byte) ([]slice, error) {
 		if offset+size > uint64(len(data)) || size < 32 {
 			return nil, errors.New("a universal file's architecture lies outside it")
 		}
-		s := data[offset : offset+size]
-		if binary.LittleEndian.Uint32(s) != machoMagic64 {
-			return nil, errors.New("a universal file holds something other than 64-bit Mach-O")
-		}
-		out = append(out, slice{binary.BigEndian.Uint32(arch), binary.BigEndian.Uint32(arch[4:]), s})
+		out = append(out, slice{binary.BigEndian.Uint32(arch), binary.BigEndian.Uint32(arch[4:]), data[offset : offset+size]})
 	}
 	return out, nil
 }
 
-var errNotMachO = errors.New("not a 64-bit Mach-O file")
+var (
+	errNotMachO = errors.New("not a 64-bit Mach-O file")
+	errNot64Bit = errors.New("a universal file holds something other than 64-bit Mach-O")
+)
 
 // joinSlices writes one architecture as it is, and several as a universal file, the arm64 ones last, as lipo orders them.
 func joinSlices(slices_ []slice) ([]byte, error) {
@@ -128,15 +145,20 @@ func Thin(out, file, arch string) error {
 	if err != nil {
 		return err
 	}
-	all, err := readSlices(data)
+	all, err := splitUniversal(data)
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
+	// arm64e and x86_64h are different architectures to lipo and to the loader.
+	other := map[uint32]uint32{cpuARM64: subtypeARM64E, cpuAMD64: subtypeAMD64H}[cpu]
 	for _, s := range all {
-		// arm64e, subtype 2, is a different architecture to lipo and to the loader.
-		if s.cpu == cpu && (cpu != cpuARM64 || s.subtype&0xff != 2) {
-			return replaceFile(out, s.data)
+		if s.cpu != cpu || s.subtype&0xff == other {
+			continue
 		}
+		if !s.is64Bit() {
+			return fmt.Errorf("%s: %w", file, errNot64Bit)
+		}
+		return replaceFile(out, s.data)
 	}
 	return fmt.Errorf("%s has no %s architecture", file, arch)
 }

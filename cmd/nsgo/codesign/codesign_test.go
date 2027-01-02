@@ -429,3 +429,46 @@ func TestThin(t *testing.T) {
 		t.Error("joined two files of one architecture")
 	}
 }
+
+// A 32-bit architecture, and one for newer processors alone, do not stand in the way of the one asked for.
+func TestThinBesideOtherArchitectures(t *testing.T) {
+	const cpuI386 = 7
+	newer := program(cpuAMD64)
+	binary.LittleEndian.PutUint32(newer[8:], subtypeAMD64H)
+	newer[len(newer)-1] = 0xff
+	old := program(cpuI386)
+	binary.LittleEndian.PutUint32(old, 0xfeedface) // a 32-bit file's magic
+	universal := func(all ...slice) string {
+		data, err := joinSlices(all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "universal")
+		if err := os.WriteFile(file, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	i386, x86h := slice{cpuI386, 3, old}, slice{cpuAMD64, subtypeAMD64H, newer}
+	file := universal(i386, x86h, slice{cpuAMD64, 3, program(cpuAMD64)}, slice{cpuARM64, 0, program(cpuARM64)})
+	for arch, cpu := range map[string]uint32{"arm64": cpuARM64, "x86_64": cpuAMD64} {
+		out := filepath.Join(t.TempDir(), "thin")
+		if err := Thin(out, file, arch); err != nil {
+			t.Errorf("%s: %v", arch, err)
+			continue
+		}
+		if got, _ := os.ReadFile(out); !bytes.Equal(got, program(cpu)) {
+			t.Errorf("thinning to %s took another architecture", arch)
+		}
+	}
+	if err := Thin(filepath.Join(t.TempDir(), "thin"), universal(i386, x86h), "x86_64"); err == nil || !strings.Contains(err.Error(), "no x86_64 architecture") {
+		t.Errorf("thinning a file with x86_64h alone to x86_64: %v", err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSlices(data); err == nil {
+		t.Error("signing would take a file with a 32-bit architecture")
+	}
+}
