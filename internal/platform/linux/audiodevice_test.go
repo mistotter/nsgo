@@ -270,12 +270,14 @@ func TestSetOutputDeviceGoesOnWhereItWas(t *testing.T) {
 	if err := awaitAudio(t, started); err != nil {
 		t.Fatal(err)
 	}
-	// voices are the playing sound and the paused one of the mixer that plays now, once it has both.
-	voices := func() (sound, held soundVoice) {
+	// voices are the playing sound and the paused one of the mixer that plays now, once it is not old and has both.
+	voices := func(old *soundMixer) (mixer *soundMixer, sound, held soundVoice) {
 		t.Helper()
 		until("playing and paused sound", func() bool {
-			var mixer *soundMixer
 			w.onLoop(t, func() { mixer = w.audio.mixer })
+			if mixer == nil || mixer == old {
+				return false
+			}
 			now := mixer.voicesSnapshot()
 			if len(now) != 2 || now[0].paused == now[1].paused {
 				return false
@@ -286,11 +288,14 @@ func TestSetOutputDeviceGoesOnWhereItWas(t *testing.T) {
 			}
 			return true
 		})
-		return sound, held
+		return mixer, sound, held
 	}
 	time.Sleep(200 * time.Millisecond)
 	cx.Post(func() { paused.Pause() })
-	sound, held := voices()
+	oldMixer, sound, held := voices(nil)
+	if wait := time.Until(sound.started.Add(50 * time.Millisecond)); wait > 0 {
+		time.Sleep(wait)
+	}
 
 	// heard is where the player's stream is, once one that is not old is ready to play. AudioPlayer.Position does not tell: it never goes back within a lap.
 	heard := func(old chan struct{}) (stream chan struct{}, at time.Duration) {
@@ -309,15 +314,20 @@ func TestSetOutputDeviceGoesOnWhereItWas(t *testing.T) {
 	old, at := heard(nil)
 	chosen := time.Now()
 	outputs.choose(cx, "second")
-	movedSound, movedHeld := voices()
+	movedMixer, movedSound, movedHeld := voices(oldMixer)
 	moved := time.Now()
 
 	// The frames left are those the old voice had not played when it stopped, which was between chosen and moved.
 	left := func(when time.Time) int {
-		return len(sound.play.pcm)/soundFrameBytes - int(when.Sub(sound.started).Seconds()*soundRate)
+		elapsed := max(time.Duration(0), when.Sub(sound.started))
+		return len(sound.play.pcm)/soundFrameBytes - int(elapsed.Seconds()*soundRate)
 	}
 	if got, least, most := len(movedSound.play.pcm)/soundFrameBytes, left(moved), left(chosen); got < least || got > most {
-		t.Errorf("the sound went on with %d frames left, want %d to %d", got, least, most)
+		t.Errorf("the sound went on with %d frames left, want %d to %d (before: mixer=%p frames=%d started=%v; after: mixer=%p frames=%d started=%v; chosen=%v moved=%v)",
+			got, least, most,
+			oldMixer, len(sound.play.pcm)/soundFrameBytes, sound.started,
+			movedMixer, got, movedSound.started,
+			chosen.Sub(sound.started), moved.Sub(sound.started))
 	}
 	if got, want := len(movedHeld.play.pcm), len(held.play.pcm); got != want {
 		t.Errorf("the paused sound has %d bytes left, had %d", got, want)

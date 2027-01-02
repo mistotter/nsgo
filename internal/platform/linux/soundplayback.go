@@ -88,28 +88,14 @@ func (m *soundMixer) controlOnThread(id uint32, req *driver.AudioRequest) {
 
 func (m *soundMixer) pauseVoice(index int) {
 	voice := &m.voices[index]
-	if voice.paused {
+	wasPaused, ended := pauseSoundVoiceAt(voice, time.Now())
+	if wasPaused {
 		return
 	}
-	now := time.Now()
-	if now.Before(voice.started) {
-		voice.remainingDelay = voice.started.Sub(now)
-	} else {
-		voice.remainingDelay = 0
-		elapsed := now.Sub(voice.started)
-		frames := int(elapsed.Seconds() * float64(voice.play.rate) * soundRate)
-		total := len(voice.play.pcm) / soundFrameBytes
-		voice.play.faded = min(voice.play.faded+frames, voice.play.fade)
-		if voice.play.loop {
-			voice.play.skip = voice.play.looped(frames)
-		} else {
-			if frames >= total {
-				m.finishVoice(*voice)
-				m.voices = slices.Delete(m.voices, index, index+1)
-				return
-			}
-			voice.play.pcm = voice.play.pcm[frames*soundFrameBytes:]
-		}
+	if ended {
+		m.finishVoice(*voice)
+		m.voices = slices.Delete(m.voices, index, index+1)
+		return
 	}
 	m.remove(*voice)
 	voice.bin, voice.src, voice.pad, voice.appsrc, voice.copies = 0, 0, 0, 0, 0
@@ -122,7 +108,7 @@ func (m *soundMixer) resumeVoice(index int) {
 		return
 	}
 	play := voice.play
-	play.paused = false
+	play.paused, play.remainingDelay = false, 0
 	if voice.remainingDelay > 0 {
 		play.startAt = time.Now().Add(voice.remainingDelay)
 	} else {
