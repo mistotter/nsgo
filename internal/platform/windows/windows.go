@@ -482,6 +482,8 @@ type window struct {
 	destroyed        bool
 	engineClosed     bool
 	biometricsClosed bool
+	purchasesClosed  bool
+	store            *storeWindowState
 	sessionEnding    bool
 	startup          *packagedStartup
 	hideOnBlur       bool
@@ -2084,6 +2086,13 @@ func (w *window) apply(b *driver.MountBatch) {
 		case driver.ItemBiometricAvailability, driver.ItemBiometricAuthenticate:
 			if fn, ok := winBiometrics.Get(); ok {
 				fn(w, it)
+			}
+			continue
+		case driver.ItemPurchase:
+			if fn, ok := winPurchases.Get(); ok {
+				fn(w, it)
+			} else {
+				w.engine.Dispatch(driver.Event{Kind: driver.EventPurchase, Count: it.Count, Data: &driver.PurchaseAnswer{Error: driver.PurchasesUnavailable}})
 			}
 			continue
 		case driver.ItemAuthSession:
@@ -4791,6 +4800,9 @@ func (w *window) onDestroy(hwnd uintptr) {
 		fn(w)
 	}
 	if fn, ok := winBiometricClose.Get(); ok {
+		fn(w)
+	}
+	if fn, ok := winPurchasesClose.Get(); ok {
 		fn(w)
 	}
 	if fn, ok := winAwakeReleaseAll.Get(); ok {

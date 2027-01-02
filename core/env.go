@@ -1028,7 +1028,7 @@ func (e *Env) HasMiniProgramAPI(api MiniProgramAPI) bool {
 	return api != 0 && e.miniAPIs.Get()&api == api
 }
 
-// CanPurchase reports whether Scope.Products, Purchase and the other in-app purchase services reach a store here: the App Store on macOS, iOS and tvOS, in a build nsgo.yaml's apple.purchases gives StoreKit.
+// CanPurchase reports whether Scope.Products, Purchase and the other in-app purchase services reach a store here: the App Store on macOS, iOS and tvOS (with apple.purchases), the Microsoft Store in MSIX-packaged Windows apps, or Google Play Billing in an embedded Android host with a billing bridge.
 func (e *Env) CanPurchase() bool {
 	e.resolve(driver.EnvLazyStore)
 	return e.purchases.Get()

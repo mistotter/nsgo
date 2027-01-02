@@ -85,6 +85,10 @@ func (p winEnvProbe) ProbeEnv(_ uint32, group driver.EnvLazy, env *driver.Enviro
 		env.NowPlaying = smtcAvailable()
 		winProbed.Or(uint32(driver.EnvLazyMedia))
 	}
+	if group&driver.EnvLazyStore != 0 {
+		env.Purchases = storePurchasesAvailable()
+		winProbed.Or(uint32(driver.EnvLazyStore))
+	}
 	if group&driver.EnvLazyDiscovery != 0 {
 		env.DiscoverServices = dnsAvailable()
 		winProbed.Or(uint32(driver.EnvLazyDiscovery))
@@ -237,6 +241,13 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 		nowPlayingOK = smtcAvailable()
 	}
 
+	var purchasesOK bool
+	if lazy && probed&driver.EnvLazyStore == 0 {
+		lazyMask |= driver.EnvLazyStore
+	} else {
+		purchasesOK = storePurchasesAvailable()
+	}
+
 	var gpuOK bool
 	if lazy && mainGfx != nil && probed&driver.EnvLazyGPU == 0 {
 		lazyMask |= driver.EnvLazyGPU
@@ -339,6 +350,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 		AudioSchedule:         audioOK,
 		AudioPlaybackControls: audioOK,
 		NowPlaying:            nowPlayingOK,
+		Purchases:             purchasesOK,
 		FrontmostApp:          frontmostInfo,
 		GPU:                   gpuOK,
 		CanvasShaders:         canvasShadersOK,
@@ -416,7 +428,31 @@ var physicalMemoryGB = sync.OnceValue(func() float32 {
 var (
 	hardwareModelOnce sync.Once
 	hardwareModelVal  string
+
+	storePurchasesAvailableOnce sync.Once
+	storePurchasesAvailableVal  bool
 )
+
+// storePurchasesAvailable reports Environment.Purchases on Windows: true only
+// when the process runs with MSIX package identity and Windows.Services.Store
+// is activatable via WinRT. Kept in env.go so minimal apps never link purchases.go.
+func storePurchasesAvailable() bool {
+	storePurchasesAvailableOnce.Do(func() {
+		if !packaged() || combase.Load() != nil ||
+			roGetActivationFactory.Find() != nil ||
+			windowsCreateString.Find() != nil ||
+			windowsDeleteString.Find() != nil {
+			return
+		}
+		iid := parseGUID(storeIIDContextStatics)
+		withCOMProbe(func() {
+			statics := activationFactory(storeContextClass, &iid)
+			statics.release()
+			storePurchasesAvailableVal = statics != nil
+		})
+	})
+	return storePurchasesAvailableVal
+}
 
 func hardwareModel() string {
 	hardwareModelOnce.Do(func() {

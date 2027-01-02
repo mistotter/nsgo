@@ -886,7 +886,7 @@ domains:
         fallback: Apple-only and unconfigured store services are gated by Env flags and report unavailable cleanly.
       windows:
         status: partial
-        notes: Full alerts, URLs, toast notifications, Windows Hello biometrics, location, keep-awake, disk space, DNS-SD discovery, release-manifest updates, loopback OAuth sessions, and in-process background downloads (WinHTTP); Apple/Android/mini-program-only services are absent.
+        notes: Full alerts, URLs, toast notifications, Windows Hello biometrics, location, keep-awake, disk space, DNS-SD discovery, release-manifest updates, loopback OAuth sessions, Microsoft Store in-app purchases (MSIX-packaged builds via Windows.Services.Store), and in-process background downloads (WinHTTP); Apple/Android/mini-program-only services and unpackaged Store billing are absent.
         fallback: Target-specific services are gated by Env flags and return deterministic unavailable results.
       linux:
         status: partial
@@ -2834,13 +2834,14 @@ symbols:
       tvos: supported
       watchos: unsupported
       android: unsupported
-      windows: unsupported
+      windows: partial
       linux: unsupported
       web: unsupported
       tui: unsupported
       miniprogram: unsupported
       minigame: unsupported
       harmonyos: unsupported
+    notes: Supported on Apple targets with StoreKit 2, Android embedded Gradle hosts with NsgoBillingBridge, and MSIX-packaged Windows apps via Windows.Services.Store; unpackaged Windows executables and other targets report Env.CanPurchase false.
   - package: core
     symbol: Scope
     member: Products
@@ -2852,13 +2853,14 @@ symbols:
       tvos: supported
       watchos: unsupported
       android: unsupported
-      windows: unsupported
+      windows: partial
       linux: unsupported
       web: unsupported
       tui: unsupported
       miniprogram: unsupported
       minigame: unsupported
       harmonyos: unsupported
+    notes: Supported on Apple targets with StoreKit 2, Android embedded Gradle hosts with NsgoBillingBridge, and MSIX-packaged Windows apps via Windows.Services.Store; unpackaged Windows executables and other targets report Env.CanPurchase false.
   - package: core
     symbol: Scope
     member: CurrentEntitlements
@@ -2870,13 +2872,14 @@ symbols:
       tvos: supported
       watchos: unsupported
       android: unsupported
-      windows: unsupported
+      windows: partial
       linux: unsupported
       web: unsupported
       tui: unsupported
       miniprogram: unsupported
       minigame: unsupported
       harmonyos: unsupported
+    notes: Supported on Apple targets with StoreKit 2, Android embedded Gradle hosts with NsgoBillingBridge, and MSIX-packaged Windows apps via Windows.Services.Store; unpackaged Windows executables and other targets report Env.CanPurchase false.
   - package: core
     symbol: Scope
     member: AuthenticateBiometric

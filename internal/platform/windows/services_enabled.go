@@ -47,6 +47,8 @@ var (
 	winNotifyStop          driver.Service[func()]
 	winBiometrics          driver.Service[func(*window, *driver.MountItem)]
 	winBiometricClose      driver.Service[func(*window)]
+	winPurchases           driver.Service[func(*window, *driver.MountItem)]
+	winPurchasesClose      driver.Service[func(*window)]
 	winDiscoveries         driver.Service[func(*window, *driver.MountItem)]
 	winCaptures            driver.Service[func(*window, driver.NodeID, uint32)]
 	winQuickLooks          driver.Service[func(*window, *driver.QuickLookRequest)]
@@ -202,6 +204,15 @@ func (*window) EnableBiometric() {
 		}
 	})
 	winBiometricClose.Enable(endWindowBiometrics)
+}
+
+// EnablePurchases implements driver.PurchaseEnabler.
+func (w *window) EnablePurchases() {
+	winPurchases.Enable((*window).handlePurchase)
+	winPurchasesClose.Enable(endWindowPurchases)
+	if w != nil && w.hwnd != 0 {
+		w.post(func() { w.enableStoreUpdates() })
+	}
 }
 
 // EnableDiscovery implements driver.DiscoveryEnabler.

@@ -177,7 +177,7 @@ Hosts that want custom Credential Manager handling or test injection can also im
 
 ## In-app purchases
 
-Sell through the App Store on macOS, iOS and tvOS, or through Google Play Billing from an embedded Android host. On Apple targets, enable StoreKit in `nsgo.yaml`:
+Sell through the App Store on macOS, iOS and tvOS, the Microsoft Store in MSIX-packaged Windows apps, or Google Play Billing from an embedded Android host. On Apple targets, enable StoreKit in `nsgo.yaml`:
 
 ```yaml
 apple:
@@ -249,7 +249,8 @@ cx.SubscriptionStatus(groupID, func(statuses []core.SubscriptionStatus, err erro
 - Unverified transactions are passed through with `t.Verified == false` so servers still receive `t.Signed`: apps that unlock on the device without a server must check `t.Verified` (and `s.Verified && s.Transaction.Verified` for `SubscriptionStatus`), while server-backed apps verify `t.Signed` (StoreKit's JWS on Apple, the Play purchase token on Android) and `s.SignedRenewalInfo` on their server, deliver, then call `cx.FinishTransaction`.
 - Register `OnPurchaseUpdate` at launch: it gets renewals, approvals, refunds and unfinished transactions.
 - `cx.CurrentEntitlements` says what the user owns; `cx.SubscriptionStatus` reports auto-renewal, billing-retry, grace-period, expired and revoked state for a subscription group; a Restore button calls `cx.SyncPurchases`. On Google Play, `WillAutoRenew` maps to `Purchase.isAutoRenewing()` while `Transaction.Offer`, `RenewsToProductID`, `ExpirationReason`, `GracePeriodEnd` and `SignedRenewalInfo` stay at their zero values because Play's client `Purchase` does not expose them.
-- `cx.ManageSubscriptions` opens Apple's subscription screen or your Android bridge's handler; `cx.RequestRefund` opens Apple's refund sheet (Google Play has no in-app refund sheet and answers `core.PurchasesUnavailable`).
+- `cx.ManageSubscriptions` opens Apple's subscription screen, Microsoft's account services page (`https://account.microsoft.com/services`) on packaged Windows apps, or your Android bridge's handler; `cx.RequestRefund` opens Apple's refund sheet (Google Play and Microsoft Store have no in-app refund sheet and answer `core.PurchasesUnavailable`).
+- On Windows, `cx.Env().CanPurchase()` is true only in MSIX-packaged builds (`nsgo build -target windows -channel store`) where `Windows.Services.Store` is available; unpackaged `.exe` builds report false and answer `core.PurchasesUnavailable`. Pass Microsoft Store 12-character Store IDs or `InAppOfferToken`s to `Products` and `Purchase`, and call `FinishTransaction` on consumables to report fulfillment.
 
 ### Android (embedded host)
 

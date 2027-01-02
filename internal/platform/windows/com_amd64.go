@@ -4,6 +4,7 @@ package windows
 
 import (
 	"math"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -65,6 +66,20 @@ func (o *comObject) callDouble(method int, v float64) uintptr {
 // reference to a copy.
 func (o *comObject) callRect(method int, r rect) uintptr {
 	return o.call(method, uintptr(unsafe.Pointer(&r)))
+}
+
+// callGUID calls method with prefix args, a 16-byte GUID passed by value
+// (pointer to a copy on x64), and suffix args.
+//
+//go:uintptrescapes
+func (o *comObject) callGUID(method int, g guid, before []uintptr, after ...uintptr) uintptr {
+	var buf [12]uintptr
+	all := append(buf[:0], before...)
+	all = append(all, uintptr(unsafe.Pointer(&g)))
+	all = append(all, after...)
+	r := o.call(method, all...)
+	runtime.KeepAlive(&g)
+	return r
 }
 
 // pointArgs returns a POINT by value as arguments: one word.

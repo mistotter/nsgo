@@ -38,6 +38,7 @@ func main() {
 		cx.SetApplicationMenu([]core.MenuItem{{Label: "Open", Icon: core.MenuIcon{Data: []byte{0x89, 'P', 'N', 'G'}}}})
 		cx.NewTray(core.TrayOptions{Title: "Tray"})
 		cx.OnDownloadUpdate(func(core.DownloadProgress) {})
+		cx.Products([]string{"pro"}, nil)
 		cx.ProvideAccess(allowAll{})
 		cx.Restart()
 		return core.Image{Source: core.ImageSource{URI: "asset:icon.png"}}

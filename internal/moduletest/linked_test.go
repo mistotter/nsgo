@@ -169,6 +169,7 @@ var serviceSymbols = map[string][]string{
 		"github.com/nsgo-dev/nsgo/internal/platform/windows.imageDecodeHost.ReadRaster",
 		"github.com/nsgo-dev/nsgo/internal/platform/raster/gofallback.Reader.ReadFallback",
 		"github.com/nsgo-dev/nsgo/internal/platform/bgdownload.Configure",
+		"github.com/nsgo-dev/nsgo/internal/platform/windows.(*window).handlePurchase",
 	},
 	"linux": {
 		"github.com/nsgo-dev/nsgo/internal/platform/linux.(*window).authSession",

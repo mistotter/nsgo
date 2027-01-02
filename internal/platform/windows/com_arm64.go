@@ -106,6 +106,19 @@ func (o *comObject) callRect(method int, r rect) uintptr {
 	return o.call(method, words[0], words[1])
 }
 
+// callGUID calls method with prefix args, a 16-byte GUID passed by value
+// (two 64-bit registers on ARM64), and suffix args.
+//
+//go:uintptrescapes
+func (o *comObject) callGUID(method int, g guid, before []uintptr, after ...uintptr) uintptr {
+	var buf [12]uintptr
+	words := (*[2]uintptr)(unsafe.Pointer(&g))
+	all := append(buf[:0], before...)
+	all = append(all, words[0], words[1])
+	all = append(all, after...)
+	return o.call(method, all...)
+}
+
 // pointArgs returns a POINT by value as arguments: one register.
 func pointArgs(x, y int32) []uintptr { return []uintptr{uintptr(uint32(x)) | uintptr(uint32(y))<<32} }
 
