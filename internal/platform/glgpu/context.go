@@ -66,6 +66,8 @@ const (
 	gpuGLUnpackImageHeight    = 0x806E
 	gpuGLTextureBaseLevel     = 0x813C
 	gpuGLTextureMaxLevel      = 0x813D
+	gpuGLTextureMinLOD        = 0x813A
+	gpuGLTextureMaxLOD        = 0x813B
 	gpuGLTextureMagFilter     = 0x2800
 	gpuGLTextureMinFilter     = 0x2801
 	gpuGLTextureWrapS         = 0x2802
@@ -276,6 +278,7 @@ type glAPI interface {
 	CompressedTexImage3D(target uint32, level int32, internalFormat uint32, width, height, depth, border, imageSize int32, data []byte)
 	CompressedTexSubImage3D(target uint32, level, x, y, z, width, height, depth int32, format uint32, imageSize int32, data []byte)
 	TexParameteri(target, pname uint32, param int32)
+	GenerateMipmap(target uint32)
 	// EGLImageTargetTexture2D is glEGLImageTargetTexture2DOES, binding an EGLImage to the bound texture (gpu_gl_external.go).
 	EGLImageTargetTexture2D(target uint32, image uintptr)
 
@@ -1138,6 +1141,8 @@ func (c *glGPUContext) applyOp(op driver.GPUResourceOp) *glGPUError {
 		return c.createTexture(op.ID, op.Texture)
 	case driver.GPUOpWriteTexture:
 		return c.writeTexture(op.ID, op.TextureDst, op.Data, op.DataLayout)
+	case driver.GPUOpGenerateMipmaps:
+		return c.generateMipmaps(op.ID)
 	case driver.GPUOpImportTexture:
 		return c.importTexture(op.ID, op.External)
 	case driver.GPUOpDestroyTexture:
@@ -1789,6 +1794,16 @@ func (c *glGPUContext) createSampler(id driver.GPUID, desc *driver.GPUSamplerDes
 	c.gl.SamplerParameteri(glID, gpuGLTextureWrapS, glAddressMode(desc.AddressU))
 	c.gl.SamplerParameteri(glID, gpuGLTextureWrapT, glAddressMode(desc.AddressV))
 	c.gl.SamplerParameteri(glID, gpuGLTextureWrapR, glAddressMode(desc.AddressW))
+	minLOD := max(desc.MinLOD, 0)
+	maxLOD := desc.MaxLOD
+	if maxLOD <= 0 {
+		maxLOD = 32.0
+	}
+	if maxLOD < minLOD {
+		maxLOD = minLOD
+	}
+	c.gl.SamplerParameterf(glID, gpuGLTextureMinLOD, minLOD)
+	c.gl.SamplerParameterf(glID, gpuGLTextureMaxLOD, maxLOD)
 	if desc.Compare != driver.GPUCompareUndefined {
 		c.gl.SamplerParameteri(glID, gpuGLTextureCompareMode, gpuGLCompareRefToTexture)
 		c.gl.SamplerParameteri(glID, gpuGLTextureCompareFunc, int32(glCompareFunc(desc.Compare)))
@@ -1799,6 +1814,29 @@ func (c *glGPUContext) createSampler(id driver.GPUID, desc *driver.GPUSamplerDes
 		c.gl.SamplerParameterf(glID, gpuGLTextureMaxAnisotropy, float32(desc.MaxAnisotropy))
 	}
 	c.samplers[id] = &glGPUSampler{glID: glID, desc: *desc}
+	return nil
+}
+
+func (c *glGPUContext) generateMipmaps(id driver.GPUID) *glGPUError {
+	t, ok := c.textures[id]
+	if !ok {
+		return &glGPUError{code: driver.GPUErrorInvalidDescriptor, message: fmt.Sprintf("unknown texture %d", id)}
+	}
+	if t.isRB || t.imported || t.format.IsDepthStencil() || t.format.IsCompressed() || t.mipLevels <= 1 {
+		return nil
+	}
+	if c.es {
+		const need = driver.GPUFormatFilterable | driver.GPUFormatRenderable
+		if t.format.IsExtended() && c.features.ExtendedFormatUsage(t.format)&need != need {
+			return &glGPUError{code: driver.GPUErrorUnsupported, message: fmt.Sprintf("OpenGL ES cannot generate mipmaps for format %s", t.format)}
+		}
+		if t.format == driver.GPUFormatRGBA16Float && c.features.FormatUsages != nil && c.features.FormatUsages[driver.GPUFormatR16Float]&driver.GPUFormatRenderable == 0 {
+			return &glGPUError{code: driver.GPUErrorUnsupported, message: fmt.Sprintf("OpenGL ES cannot generate mipmaps for format %s without color buffer float support", t.format)}
+		}
+	}
+	c.gl.BindTexture(t.target, t.glID)
+	c.gl.GenerateMipmap(t.target)
+	c.gl.BindTexture(t.target, 0)
 	return nil
 }
 

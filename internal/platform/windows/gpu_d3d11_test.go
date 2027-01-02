@@ -357,6 +357,8 @@ type fakeD3D11Ops struct {
 	executedPasses      int
 	executedComputes    int
 	executedCopies      int
+	generatedMipmaps    []driver.GPUID
+	lastSampler         d3d11SamplerDesc
 	execLog             []string
 	readbackPixelsOut   []byte
 	readbackBufferOut   []byte
@@ -432,7 +434,13 @@ func (f *fakeD3D11Ops) WriteTexture(tex *d3dTrackedTexture, dst driver.GPUTextur
 	return 0, nil
 }
 
+func (f *fakeD3D11Ops) GenerateMipmaps(tex *d3dTrackedTexture) (uint32, error) {
+	f.generatedMipmaps = append(f.generatedMipmaps, tex.id)
+	return 0, nil
+}
+
 func (f *fakeD3D11Ops) CreateSampler(desc d3d11SamplerDesc) (d3dReleaser, uint32, error) {
+	f.lastSampler = desc
 	return f.alloc("sampler"), 0, nil
 }
 
@@ -2168,5 +2176,88 @@ func TestD3D11ControllerResolutionScalePreservesResources(t *testing.T) {
 	}
 	if len(ctrl.buffers) != 1 {
 		t.Fatalf("buffers lost on ResolutionScale resize: got %d, want 1", len(ctrl.buffers))
+	}
+}
+
+func TestD3D11MipmapGenerationAndSamplerLOD(t *testing.T) {
+	if !d3d11Features().MipmapGeneration {
+		t.Fatal("d3d11Features().MipmapGeneration = false, want true")
+	}
+
+	// Sampler MinLOD / MaxLOD mapping.
+	clamped := d3dSamplerDescriptor(driver.GPUSamplerDesc{MinLOD: 1.25, MaxLOD: 3.5})
+	if clamped.minLOD != 1.25 || clamped.maxLOD != 3.5 {
+		t.Errorf("clamped sampler LOD = (%v, %v), want (1.25, 3.5)", clamped.minLOD, clamped.maxLOD)
+	}
+	unbounded := d3dSamplerDescriptor(driver.GPUSamplerDesc{})
+	if unbounded.minLOD != 0 || unbounded.maxLOD != math.MaxFloat32 {
+		t.Errorf("unbounded sampler LOD = (%v, %v), want (0, MaxFloat32)", unbounded.minLOD, unbounded.maxLOD)
+	}
+
+	// Multi-mip color textures (2D, Cube, 3D) get GENERATE_MIPS + SRV + RTV even without TextureRenderAttachment.
+	td2, srv2, _, _ := d3dTexture2DDescriptor(driver.GPUTextureDesc{
+		Dimension: driver.GPUDim2D,
+		Width:     8,
+		Height:    8,
+		MipLevels: 4,
+		Format:    driver.GPUFormatRGBA8Unorm,
+		Usage:     driver.GPUTextureSampled | driver.GPUTextureCopyDst,
+	})
+	if td2.misc&d3d11MiscGenerateMips == 0 || td2.bindFlags&(d3d11BindShaderResource|d3d11BindRenderTarget) != (d3d11BindShaderResource|d3d11BindRenderTarget) || srv2.format == dxgiFmtUnknown {
+		t.Errorf("2D mip texture desc = %+v srv = %+v, want MISC_GENERATE_MIPS + SRV + RTV", td2, srv2)
+	}
+	td1, _, _, _ := d3dTexture2DDescriptor(driver.GPUTextureDesc{
+		Dimension: driver.GPUDim2D,
+		Width:     8,
+		Height:    8,
+		MipLevels: 1,
+		Format:    driver.GPUFormatRGBA8Unorm,
+		Usage:     driver.GPUTextureSampled,
+	})
+	if td1.misc&d3d11MiscGenerateMips != 0 {
+		t.Errorf("single-mip texture unexpectedly set MISC_GENERATE_MIPS: %+v", td1)
+	}
+	td3, srv3, _ := d3dTexture3DDescriptor(driver.GPUTextureDesc{
+		Dimension: driver.GPUDim3D,
+		Width:     4,
+		Height:    4,
+		Depth:     4,
+		MipLevels: 3,
+		Format:    driver.GPUFormatRGBA8Unorm,
+		Usage:     driver.GPUTextureSampled | driver.GPUTextureCopyDst,
+	})
+	if td3.misc&d3d11MiscGenerateMips == 0 || td3.bindFlags&(d3d11BindShaderResource|d3d11BindRenderTarget) != (d3d11BindShaderResource|d3d11BindRenderTarget) || srv3.format == dxgiFmtUnknown {
+		t.Errorf("3D mip texture desc = %+v srv = %+v, want MISC_GENERATE_MIPS + SRV + RTV", td3, srv3)
+	}
+
+	// Controller dispatches GPUOpGenerateMipmaps and forwards sampler LOD clamps.
+	ops := &fakeD3D11Ops{}
+	var events []*driver.GPUEvent
+	ctrl := newD3DGPUController(ops, func(ev *driver.GPUEvent) { events = append(events, ev) })
+	ctrl.Configure(driver.GPUViewConfig{ColorFormat: driver.GPUFormatBGRA8Unorm, SampleCount: 1})
+	if !ctrl.MountOrResize(16, 16) {
+		t.Fatal("MountOrResize failed")
+	}
+	gen := events[0].Generation
+	events = nil
+
+	ctrl.Submit(driver.GPUFrame{
+		Generation: gen,
+		Ops: []driver.GPUResourceOp{
+			{Kind: driver.GPUOpCreateTexture, ID: 10, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDim2D, Width: 8, Height: 8, MipLevels: 4, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureSampled | driver.GPUTextureCopyDst}},
+			{Kind: driver.GPUOpCreateTexture, ID: 11, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDim2D, Width: 8, Height: 8, MipLevels: 1, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureSampled}},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 10},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 11}, // 1 mip -> no-op
+			{Kind: driver.GPUOpCreateSampler, ID: 20, Sampler: &driver.GPUSamplerDesc{MinLOD: 1.0, MaxLOD: 2.0}},
+		},
+	})
+	if len(events) != 0 {
+		t.Fatalf("unexpected events: %+v", events)
+	}
+	if len(ops.generatedMipmaps) != 1 || ops.generatedMipmaps[0] != 10 {
+		t.Errorf("generatedMipmaps = %v, want [10]", ops.generatedMipmaps)
+	}
+	if ops.lastSampler.minLOD != 1.0 || ops.lastSampler.maxLOD != 2.0 {
+		t.Errorf("lastSampler LOD = (%v, %v), want (1, 2)", ops.lastSampler.minLOD, ops.lastSampler.maxLOD)
 	}
 }

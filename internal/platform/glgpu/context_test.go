@@ -98,6 +98,7 @@ type mockGL struct {
 	liveTextureSizes  map[uint32][2]int32 // glID -> (width, height) of mip 0
 	liveRenderbuffers map[uint32]mockRenderbuffer
 	liveSamplers      map[uint32]map[uint32]int32
+	liveSamplerFloats map[uint32]map[uint32]float32
 	liveVAOs          map[uint32]bool
 	liveShaders       map[uint32]string
 	livePrograms      map[uint32]bool
@@ -162,6 +163,7 @@ type mockGL struct {
 	readPixelsTypes    [][2]uint32 // each ReadPixels call's format and type
 	readPixelsSource   []byte
 	eglImageTargets    []uintptr
+	mipmapsGenerated   [][2]uint32 // (target, texID)
 }
 
 func newMockGL() *mockGL {
@@ -171,6 +173,7 @@ func newMockGL() *mockGL {
 		liveTextureSizes:  map[uint32][2]int32{},
 		liveRenderbuffers: map[uint32]mockRenderbuffer{},
 		liveSamplers:      map[uint32]map[uint32]int32{},
+		liveSamplerFloats: map[uint32]map[uint32]float32{},
 		liveVAOs:          map[uint32]bool{},
 		liveShaders:       map[uint32]string{},
 		livePrograms:      map[uint32]bool{},
@@ -414,6 +417,9 @@ func (m *mockGL) CompressedTexSubImage3D(target uint32, level, x, y, z, width, h
 	})
 }
 func (m *mockGL) TexParameteri(target, pname uint32, param int32) {}
+func (m *mockGL) GenerateMipmap(target uint32) {
+	m.mipmapsGenerated = append(m.mipmapsGenerated, [2]uint32{target, m.boundTextures[m.activeTexUnit]})
+}
 func (m *mockGL) EGLImageTargetTexture2D(target uint32, image uintptr) {
 	m.eglImageTargets = append(m.eglImageTargets, image)
 }
@@ -421,9 +427,13 @@ func (m *mockGL) EGLImageTargetTexture2D(target uint32, image uintptr) {
 func (m *mockGL) GenSampler() uint32 {
 	id := m.alloc()
 	m.liveSamplers[id] = map[uint32]int32{}
+	m.liveSamplerFloats[id] = map[uint32]float32{}
 	return id
 }
-func (m *mockGL) DeleteSampler(id uint32) { delete(m.liveSamplers, id) }
+func (m *mockGL) DeleteSampler(id uint32) {
+	delete(m.liveSamplers, id)
+	delete(m.liveSamplerFloats, id)
+}
 func (m *mockGL) BindSampler(unit, sampler uint32) {
 	m.boundSamplers[unit] = sampler
 	m.samplerBinds = append(m.samplerBinds, mockSamplerBind{
@@ -438,7 +448,11 @@ func (m *mockGL) SamplerParameteri(sampler, pname uint32, param int32) {
 		s[pname] = param
 	}
 }
-func (m *mockGL) SamplerParameterf(sampler, pname uint32, param float32) {}
+func (m *mockGL) SamplerParameterf(sampler, pname uint32, param float32) {
+	if s := m.liveSamplerFloats[sampler]; s != nil {
+		s[pname] = param
+	}
+}
 
 func (m *mockGL) GenFramebuffer() uint32 {
 	id := m.alloc()
@@ -2842,4 +2856,79 @@ func TestSwapchainMSAARefused(t *testing.T) {
 	if !ensure(20, 10) || msaa.FBO() == 0 {
 		t.Error("the framebuffer was not made at a new size")
 	}
+}
+
+func TestGLSamplerLODAndGenerateMipmaps(t *testing.T) {
+	t.Run("sampler LOD clamps", func(t *testing.T) {
+		gl := newMockGL()
+		ctx := newGLGPUContext(gl, false, 1, driver.DefaultGPULimits(), driver.GPUFeatures{MipmapGeneration: true})
+		defer ctx.destroyAll()
+
+		_, errs := ctx.executeFrame(driver.GPUFrame{Ops: []driver.GPUResourceOp{
+			{Kind: driver.GPUOpCreateSampler, ID: 1, Sampler: &driver.GPUSamplerDesc{MinLOD: 1.5, MaxLOD: 4.5}},
+			{Kind: driver.GPUOpCreateSampler, ID: 2, Sampler: &driver.GPUSamplerDesc{}},
+		}}, 0, 16, 16)
+		if len(errs) != 0 {
+			t.Fatalf("unexpected errors: %+v", errs)
+		}
+		s1 := gl.liveSamplerFloats[ctx.samplers[1].glID]
+		if s1[gpuGLTextureMinLOD] != 1.5 || s1[gpuGLTextureMaxLOD] != 4.5 {
+			t.Errorf("sampler 1 LOD params = %v, want min=1.5 max=4.5", s1)
+		}
+		s2 := gl.liveSamplerFloats[ctx.samplers[2].glID]
+		if s2[gpuGLTextureMinLOD] != 0 || s2[gpuGLTextureMaxLOD] != 32.0 {
+			t.Errorf("sampler 2 default LOD params = %v, want min=0 max=32", s2)
+		}
+	})
+
+	t.Run("generateMipmap targets", func(t *testing.T) {
+		gl := newMockGL()
+		ctx := newGLGPUContext(gl, false, 1, driver.DefaultGPULimits(), driver.GPUFeatures{MipmapGeneration: true, Texture3D: true})
+		defer ctx.destroyAll()
+
+		_, errs := ctx.executeFrame(driver.GPUFrame{Ops: []driver.GPUResourceOp{
+			{Kind: driver.GPUOpCreateTexture, ID: 1, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDim2D, Width: 8, Height: 8, MipLevels: 4, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureSampled}},
+			{Kind: driver.GPUOpCreateTexture, ID: 2, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDim2DArray, Width: 8, Height: 8, Layers: 2, MipLevels: 4, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureSampled}},
+			{Kind: driver.GPUOpCreateTexture, ID: 3, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDimCube, Width: 8, Height: 8, Layers: 6, MipLevels: 4, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureSampled}},
+			{Kind: driver.GPUOpCreateTexture, ID: 4, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDim3D, Width: 4, Height: 4, Depth: 4, MipLevels: 3, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureSampled}},
+			{Kind: driver.GPUOpCreateTexture, ID: 5, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDim2D, Width: 8, Height: 8, MipLevels: 1, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureSampled}},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 1},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 2},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 3},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 4},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 5}, // 1 mip -> no-op
+		}}, 0, 16, 16)
+		if len(errs) != 0 {
+			t.Fatalf("unexpected errors: %+v", errs)
+		}
+		wantTargets := []uint32{gpuGLTexture2D, gpuGLTexture2DArray, gpuGLTextureCubeMap, gpuGLTexture3D}
+		if len(gl.mipmapsGenerated) != len(wantTargets) {
+			t.Fatalf("mipmapsGenerated = %+v, want %d calls", gl.mipmapsGenerated, len(wantTargets))
+		}
+		for i, want := range wantTargets {
+			if gl.mipmapsGenerated[i][0] != want {
+				t.Errorf("call %d target = %#x, want %#x", i, gl.mipmapsGenerated[i][0], want)
+			}
+		}
+	})
+
+	t.Run("GLES rejects non-renderable float format", func(t *testing.T) {
+		gl := newMockGL()
+		ctx := newGLGPUContext(gl, true, 1, driver.DefaultGPULimits(), driver.GPUFeatures{
+			MipmapGeneration: true,
+			FormatUsages:     FormatUsages(nil, 3, 0, true),
+		})
+		defer ctx.destroyAll()
+
+		_, errs := ctx.executeFrame(driver.GPUFrame{Ops: []driver.GPUResourceOp{
+			{Kind: driver.GPUOpCreateTexture, ID: 1, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDim2D, Width: 4, Height: 4, MipLevels: 3, Format: driver.GPUFormatR32Float, Usage: driver.GPUTextureSampled}},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 1},
+		}}, 0, 16, 16)
+		if len(errs) != 1 || errs[0].code != driver.GPUErrorUnsupported {
+			t.Fatalf("errs = %+v, want single GPUErrorUnsupported", errs)
+		}
+		if len(gl.mipmapsGenerated) != 0 {
+			t.Errorf("expected no glGenerateMipmap call, got %+v", gl.mipmapsGenerated)
+		}
+	})
 }

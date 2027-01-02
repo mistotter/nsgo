@@ -588,6 +588,7 @@ func (r *gpuRender) readyEvent(width, height int) *driver.GPUEvent {
 		MSAA4x:                 true,
 		Depth32Float:           true,
 		Anisotropy:             true,
+		MipmapGeneration:       true,
 		TimestampQueries:       hasTimestamps,
 		Texture3D:              true,
 		ImportIOSurface:        true,
@@ -1294,6 +1295,16 @@ func gpuNewSampler(dev objc.ID, s *driver.GPUSamplerDesc) objc.ID {
 		d.Send(sel("setTAddressMode:"), address[s.AddressV])
 		d.Send(sel("setRAddressMode:"), address[s.AddressW])
 	}
+	minLOD := max(s.MinLOD, 0)
+	maxLOD := s.MaxLOD
+	if maxLOD <= 0 {
+		maxLOD = 32.0
+	}
+	if maxLOD < minLOD {
+		maxLOD = minLOD
+	}
+	d.Send(sel("setLodMinClamp:"), minLOD)
+	d.Send(sel("setLodMaxClamp:"), maxLOD)
 	if s.Compare != driver.GPUCompareUndefined {
 		d.Send(sel("setCompareFunction:"), gpuCompare(s.Compare, 0))
 	}
@@ -2285,6 +2296,18 @@ func (r *gpuRender) op(f *frameRun, op *driver.GPUResourceOp) {
 		r.startTextureSource(op.ID, *op.TextureSource)
 	case driver.GPUOpWriteTexture:
 		r.writeTexture(f, op)
+	case driver.GPUOpGenerateMipmaps:
+		t := r.textures[op.ID]
+		if t == nil || t.external || t.desc.SampleCount > 1 || t.desc.Format.IsDepthStencil() || t.desc.Format.IsCompressed() || t.desc.MipLevels <= 1 {
+			return
+		}
+		if t.desc.Format.IsExtended() {
+			if metalFormatUsages(r.device)[t.desc.Format]&driver.GPUFormatFilterable == 0 {
+				r.fail(driver.GPUErrorUnsupported, "Metal cannot generate mipmaps for unfilterable format %s", t.desc.Format)
+				return
+			}
+		}
+		f.blitter().Send(sel("generateMipmapsForTexture:"), t.object)
 	case driver.GPUOpDestroyTexture:
 		if t := r.textures[op.ID]; t != nil {
 			t.release()

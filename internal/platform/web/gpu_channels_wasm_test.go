@@ -22,3 +22,10 @@ func TestWebCopiesEveryLayer(t *testing.T) {
 		gputest.CheckCopies(t, newTestRenderer(t, backend))
 	})
 }
+
+// TestWebMipmapsAndSamplerLOD holds WebGPU and WebGL 2 to device-side mipmap generation and sampler MinLOD/MaxLOD clamping (#5791).
+func TestWebMipmapsAndSamplerLOD(t *testing.T) {
+	onEachGPUBackend(t, func(t *testing.T, backend webgl.BackendKind) {
+		gputest.CheckMipmapsAndLOD(t, newTestRenderer(t, backend))
+	})
+}

@@ -656,6 +656,7 @@ func TestCompileWebGL2ShadersCachedArtifactsFastPath(t *testing.T) {
 func TestFeaturesWithoutExtensionsAreTheTestedBaseline(t *testing.T) {
 	want := driver.BaselineGLES3GPUFeatures()
 	want.IndirectFirstInstance = true // The backend reads the arguments, where OpenGL ES 3.0 cannot.
+	want.MipmapGeneration = true      // Core in WebGL 2; Android's prebuilt Java runtime does not expose GPUOpGenerateMipmaps yet.
 	if got := (gl2Extensions{}).features(false, false); !reflect.DeepEqual(got, want) {
 		t.Errorf("a context without extensions has %+v\nwant %+v; change driver.BaselineGLES3GPUFeatures with the backend", got, want)
 	}

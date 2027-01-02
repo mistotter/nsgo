@@ -77,3 +77,12 @@ func TestHeadlessGLCopiesEveryLayer(t *testing.T) {
 		})
 	}
 }
+
+// TestHeadlessGLMipmapsAndSamplerLOD holds OpenGL and OpenGL ES to device-side mipmap generation and sampler MinLOD/MaxLOD clamping (#5791).
+func TestHeadlessGLMipmapsAndSamplerLOD(t *testing.T) {
+	for name, forceES := range map[string]bool{"opengl": false, "opengles": true} {
+		t.Run(name, func(t *testing.T) {
+			gputest.CheckMipmapsAndLOD(t, newTestGLRenderer(t, 1, 1, forceES))
+		})
+	}
+}

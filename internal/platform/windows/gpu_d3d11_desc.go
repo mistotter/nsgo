@@ -91,6 +91,7 @@ const (
 	d3d11CPUAccessRead  uint32 = 0x20000
 
 	// D3D11_RESOURCE_MISC_FLAG (d3d11.h).
+	d3d11MiscGenerateMips        uint32 = 0x1
 	d3d11MiscTextureCube         uint32 = 0x4
 	d3d11MiscDrawIndirectArgs    uint32 = 0x10
 	d3d11MiscBufferAllowRawViews uint32 = 0x20
@@ -423,6 +424,7 @@ func d3d11FeaturesForFeatureLevel(featureLevel uint32) driver.GPUFeatures {
 		MSAA4x:              true,
 		Depth32Float:        true,
 		Anisotropy:          true,
+		MipmapGeneration:    true,
 		// ID3D11Device1::OpenSharedResource1, which every Windows 10 device has.
 		ImportD3D11Shared:    true,
 		Texture3D:            true,
@@ -725,8 +727,10 @@ func d3dTexture2DDescriptor(desc driver.GPUTextureDesc) (d3d11Texture2DDesc, d3d
 
 	texFmt, srvFmt, rtvFmt, dsvFmt := d3dTextureFormats(desc.Format, sampled)
 
+	autogen := mipLevels > 1 && !isDepth && !desc.Format.IsCompressed() && samples <= 1 && rtvFmt != dxgiFmtUnknown && srvFmt != dxgiFmtUnknown
+
 	var bindFlags, misc uint32
-	if sampled {
+	if sampled || autogen {
 		bindFlags |= d3d11BindShaderResource
 	}
 	if desc.Usage&driver.GPUTextureRenderAttachment != 0 {
@@ -735,12 +739,17 @@ func d3dTexture2DDescriptor(desc driver.GPUTextureDesc) (d3d11Texture2DDesc, d3d
 		} else {
 			bindFlags |= d3d11BindRenderTarget
 		}
+	} else if autogen {
+		bindFlags |= d3d11BindRenderTarget
 	}
 	if desc.Usage&driver.GPUTextureStorage != 0 && !isDepth && samples <= 1 {
 		bindFlags |= d3d11BindUnorderedAccess
 	}
 	if desc.Dimension == driver.GPUDimCube {
 		misc |= d3d11MiscTextureCube
+	}
+	if autogen {
+		misc |= d3d11MiscGenerateMips
 	}
 
 	td := d3d11Texture2DDesc{
@@ -756,7 +765,7 @@ func d3dTexture2DDescriptor(desc driver.GPUTextureDesc) (d3d11Texture2DDesc, d3d
 	}
 
 	var srv d3d11SRVDesc
-	if sampled && srvFmt != dxgiFmtUnknown {
+	if (sampled || autogen) && srvFmt != dxgiFmtUnknown {
 		srv.format = srvFmt
 		switch {
 		case samples > 1:
@@ -875,15 +884,19 @@ func d3dTexture3DDescriptor(desc driver.GPUTextureDesc) (d3d11Texture3DDesc, d3d
 	depth := max(desc.Depth, 1)
 	sampled := desc.Usage&driver.GPUTextureSampled != 0
 	texFmt, srvFmt, rtvFmt, _ := d3dTextureFormats(desc.Format, sampled)
-	var bindFlags uint32
-	if sampled {
+	autogen := mipLevels > 1 && !desc.Format.IsDepthStencil() && !desc.Format.IsCompressed() && rtvFmt != dxgiFmtUnknown && srvFmt != dxgiFmtUnknown
+	var bindFlags, misc uint32
+	if sampled || autogen {
 		bindFlags |= d3d11BindShaderResource
 	}
-	if desc.Usage&driver.GPUTextureRenderAttachment != 0 {
+	if desc.Usage&driver.GPUTextureRenderAttachment != 0 || autogen {
 		bindFlags |= d3d11BindRenderTarget
 	}
 	if desc.Usage&driver.GPUTextureStorage != 0 {
 		bindFlags |= d3d11BindUnorderedAccess
+	}
+	if autogen {
+		misc |= d3d11MiscGenerateMips
 	}
 	td := d3d11Texture3DDesc{
 		width:     max(desc.Width, 1),
@@ -893,9 +906,10 @@ func d3dTexture3DDescriptor(desc driver.GPUTextureDesc) (d3d11Texture3DDesc, d3d
 		format:    texFmt,
 		usage:     d3d11UsageDefault,
 		bindFlags: bindFlags,
+		misc:      misc,
 	}
 	var srv d3d11SRVDesc
-	if sampled && srvFmt != dxgiFmtUnknown {
+	if (sampled || autogen) && srvFmt != dxgiFmtUnknown {
 		srv = d3d11SRVDesc{
 			format:        srvFmt,
 			viewDimension: d3d11SRVDimTexture3D,
@@ -1057,6 +1071,14 @@ func d3dSamplerDescriptor(desc driver.GPUSamplerDesc) d3d11SamplerDesc {
 		filter |= 0x80 // D3D11_FILTER_COMPARISON_*
 		cmp = d3dCompareFunc(desc.Compare)
 	}
+	minLOD := max(desc.MinLOD, 0)
+	maxLOD := desc.MaxLOD
+	if maxLOD <= 0 {
+		maxLOD = math.MaxFloat32
+	}
+	if maxLOD < minLOD {
+		maxLOD = minLOD
+	}
 	return d3d11SamplerDesc{
 		filter:         filter,
 		addressU:       d3dAddressMode(desc.AddressU),
@@ -1064,8 +1086,8 @@ func d3dSamplerDescriptor(desc driver.GPUSamplerDesc) d3d11SamplerDesc {
 		addressW:       d3dAddressMode(desc.AddressW),
 		maxAnisotropy:  maxAniso,
 		comparisonFunc: cmp,
-		minLOD:         0,
-		maxLOD:         math.MaxFloat32,
+		minLOD:         minLOD,
+		maxLOD:         maxLOD,
 	}
 }
 
@@ -1740,6 +1762,7 @@ type d3dNativeOps interface {
 	WriteBuffer(buf *d3dTrackedBuffer, offset uint64, data []byte) (uint32, error)
 	CreateTexture(desc driver.GPUTextureDesc, td d3d11Texture2DDesc, srv d3d11SRVDesc, rtv d3d11RTVDesc, dsv d3d11DSVDesc) (d3dReleaser, uint32, error)
 	WriteTexture(tex *d3dTrackedTexture, dst driver.GPUTextureCopy, data []byte, layout driver.GPUDataLayout) (uint32, error)
+	GenerateMipmaps(tex *d3dTrackedTexture) (uint32, error)
 	CreateSampler(desc d3d11SamplerDesc) (d3dReleaser, uint32, error)
 	CreatePipeline(desc *driver.GPUPipelineDesc, compiled d3dCompiledHLSL, elements []d3dInputElementSpec, rs d3d11RasterizerDesc, dss d3d11DepthStencilDesc, bs d3d11BlendDesc) (d3dReleaser, driver.GPUErrorCode, uint32, error)
 	CreateComputePipeline(desc *driver.GPUComputePipelineDesc, compiled d3dCompiledComputeHLSL) (d3dReleaser, driver.GPUErrorCode, uint32, error)
@@ -1808,6 +1831,7 @@ const (
 	d3d11FormatTexture2D          uint32 = 0x20
 	d3d11FormatShaderLoad         uint32 = 0x100
 	d3d11FormatShaderSample       uint32 = 0x200
+	d3d11FormatMipAutogen         uint32 = 0x2000
 	d3d11FormatRenderTarget       uint32 = 0x4000
 	d3d11FormatBlendable          uint32 = 0x8000
 	d3d11FormatMultisampleResolve uint32 = 0x40000
@@ -2601,6 +2625,25 @@ func (c *d3dGPUController) execCreateOrWrite(op driver.GPUResourceOp) bool {
 				return false
 			}
 			c.emitError(driver.GPUErrorFailed, err.Error())
+			return false
+		}
+		return true
+
+	case driver.GPUOpGenerateMipmaps:
+		tex := c.textures[op.ID]
+		if tex == nil {
+			c.emitError(driver.GPUErrorInvalidDescriptor, fmt.Sprintf("d3d11: GenerateMipmaps unknown texture %d", op.ID))
+			return false
+		}
+		if tex.external != nil || tex.desc.SampleCount > 1 || tex.desc.Format.IsDepthStencil() || tex.desc.Format.IsCompressed() || max(tex.desc.MipLevels, 1) <= 1 {
+			return true
+		}
+		hr, err := c.ops.GenerateMipmaps(tex)
+		if err != nil {
+			if c.checkDeviceLost(hr, err.Error()) {
+				return false
+			}
+			c.emitError(d3dErrorCodeFromHR(hr, driver.GPUErrorFailed), err.Error())
 			return false
 		}
 		return true

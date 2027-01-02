@@ -44,6 +44,8 @@ type vkFns struct {
 	cmdCopyBufToImg   uintptr
 	cmdCopyImgToBuf   uintptr
 	cmdCopyImage      uintptr
+	cmdBlitImage      uintptr
+	getFormatProps    uintptr
 	createBuffer      uintptr
 	destroyBuffer     uintptr
 	getBufMemReq      uintptr
@@ -103,6 +105,7 @@ type Headless struct {
 	memProps          vkPhysicalDeviceMemoryProps
 	accelProps        vkPhysicalDeviceAccelPropsKHR
 	hasRayQuery       bool
+	hasGraphicsQueue  bool
 	accelFloat2Format bool
 	// preservesNaNInf is whether shaders may declare SignedZeroInfNanPreserve for 32-bit floats, as PreciseMath's do.
 	preservesNaNInf bool
@@ -263,6 +266,7 @@ func NewHeadless(cfg driver.GPUViewConfig, width, height int, software bool, emi
 	type candidate struct {
 		pd               uintptr
 		qf               uint32
+		hasGraphics      bool
 		props            vkPhysicalDeviceProperties
 		accelProps       vkPhysicalDeviceAccelPropsKHR
 		hasRayQuery      bool
@@ -389,6 +393,7 @@ func NewHeadless(cfg driver.GPUViewConfig, width, height int, software bool, emi
 			c := candidate{
 				pd:               pd,
 				qf:               uint32(qf),
+				hasGraphics:      qProps[qf].queueFlags&vkQueueGraphicsBit != 0,
 				props:            props,
 				accelProps:       accelProps,
 				hasRayQuery:      hasRQ,
@@ -542,6 +547,7 @@ func NewHeadless(cfg driver.GPUViewConfig, width, height int, software bool, emi
 		memProps:          memProps,
 		accelProps:        best.accelProps,
 		hasRayQuery:       best.hasRayQuery,
+		hasGraphicsQueue:  best.hasGraphics,
 		accelFloat2Format: accelFloat2,
 		preservesNaNInf:   floatControls.signedZeroInfNanPreserve[1] != 0,
 		compression:       compression,
@@ -588,6 +594,8 @@ func NewHeadless(cfg driver.GPUViewConfig, width, height int, software bool, emi
 		cmdCopyBufToImg:   devProc("vkCmdCopyBufferToImage"),
 		cmdCopyImgToBuf:   devProc("vkCmdCopyImageToBuffer"),
 		cmdCopyImage:      devProc("vkCmdCopyImage"),
+		cmdBlitImage:      devProc("vkCmdBlitImage"),
+		getFormatProps:    getFormatProps,
 		createBuffer:      devProc("vkCreateBuffer"),
 		destroyBuffer:     devProc("vkDestroyBuffer"),
 		getBufMemReq:      devProc("vkGetBufferMemoryRequirements"),
@@ -765,6 +773,7 @@ func (h *Headless) buildReadyEvent(cfg driver.GPUViewConfig) *driver.GPUEvent {
 		StorageTextures:        true,
 		StorageSubresources:    true,
 		Compute:                true,
+		MipmapGeneration:       h.hasGraphicsQueue && h.fn.cmdBlitImage != 0,
 		ExtendedFormats:        true,
 		FormatUsages:           h.formatUsages,
 		Texture3D:              true,

@@ -346,6 +346,7 @@ func (h *headlessGPU) start(cfg driver.GPUViewConfig, opts headlessOptions) erro
 		PreciseMath:            glgpu.PreciseMath(exts, major, minor, es),
 		MSAA4x:                 msaa4x,
 		Depth32Float:           true,
+		MipmapGeneration:       true,
 		Texture3D:              true,
 		InstanceStepRate:       true,
 		TextureCompressionBC:   bc,

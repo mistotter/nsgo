@@ -68,6 +68,7 @@ var (
 	glCompressedTexImage3D            func(target uint32, level int32, internalFormat uint32, w, h, d, border, imageSize int32, data unsafe.Pointer)
 	glCompressedTexSubImage3D         func(target uint32, level, x, y, z, w, h, d int32, format uint32, imageSize int32, data unsafe.Pointer)
 	glCopyImageSubData                func(src, srcTarget uint32, srcLevel, srcX, srcY, srcZ int32, dst, dstTarget uint32, dstLevel, dstX, dstY, dstZ, w, h, d int32)
+	glGenerateMipmap                  func(target uint32)
 	glGenSamplers                     func(n int32, out *uint32)
 	glDeleteSamplers                  func(n int32, ids *uint32)
 	glBindSampler                     func(unit, sampler uint32)
@@ -228,6 +229,7 @@ func loadGPUFuncs() bool {
 			opt(&glCompressedTexImage3D, "glCompressedTexImage3D")
 			opt(&glCompressedTexSubImage3D, "glCompressedTexSubImage3D")
 			opt(&glCopyImageSubData, "glCopyImageSubData")
+			fn(&glGenerateMipmap, "glGenerateMipmap")
 			opt(&glGetStringi, "glGetStringi")
 			fn(&glGenSamplers, "glGenSamplers")
 			fn(&glDeleteSamplers, "glDeleteSamplers")
@@ -513,6 +515,7 @@ func probeGLCompressionFeatures(api epoxyGL, es bool) (bc, etc2, astc bool, form
 func (e epoxyGL) TexParameteri(target, pname uint32, param int32) {
 	glTexParameteri(target, pname, param)
 }
+func (e epoxyGL) GenerateMipmap(target uint32) { glGenerateMipmap(target) }
 
 func (e epoxyGL) GenSampler() uint32 {
 	var id uint32
@@ -1232,6 +1235,7 @@ func (w *window) initGPUContext(v *view, g *glGPUView, context uintptr) bool {
 		PreciseMath:            glgpu.PreciseMath(exts, major, minor, es),
 		MSAA4x:                 msaa4x,
 		Depth32Float:           true,
+		MipmapGeneration:       true,
 		Texture3D:              true,
 		InstanceStepRate:       true,
 		TextureCompressionBC:   bc,

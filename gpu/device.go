@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -3219,11 +3220,11 @@ func (d *Device) CreateSampler(cx *core.Scope, desc SamplerDesc) (*Sampler, erro
 	if !d.alive() {
 		return nil, Error{Code: ErrDeviceLost, Message: "device is lost or disposed"}
 	}
-	if desc.MinLOD < 0 {
-		return nil, Error{Code: ErrInvalidDescriptor, Message: "sampler MinLOD must be non-negative"}
+	if math.IsNaN(float64(desc.MinLOD)) || math.IsInf(float64(desc.MinLOD), 0) || desc.MinLOD < 0 {
+		return nil, Error{Code: ErrInvalidDescriptor, Message: "sampler MinLOD must be a finite non-negative number"}
 	}
-	if desc.MaxLOD < 0 {
-		return nil, Error{Code: ErrInvalidDescriptor, Message: "sampler MaxLOD must be non-negative"}
+	if math.IsNaN(float64(desc.MaxLOD)) || math.IsInf(float64(desc.MaxLOD), 0) || desc.MaxLOD < 0 {
+		return nil, Error{Code: ErrInvalidDescriptor, Message: "sampler MaxLOD must be a finite non-negative number"}
 	}
 	if desc.MaxLOD == 0 {
 		desc.MaxLOD = 32.0
@@ -4801,7 +4802,7 @@ func (d *Device) WriteCubeFaceRGBA(tex *Texture, face CubeFace, mipLevel uint32,
 	d.WriteTextureRGBA(tex, mipLevel, face, img)
 }
 
-// GenerateMipmaps populates mip levels 1..MipLevels-1 from level 0 for every array layer (or cubemap face) of tex using a 2x2 box filter. It returns ErrUnsupported where Features.MipmapGeneration is false (the native backends today); there, build the chain on the CPU with GenerateMipChainRGBA and upload each level with WriteTextureMip.
+// GenerateMipmaps populates mip levels 1..MipLevels-1 from level 0 for every array layer, cubemap face, or 3D volume slice of tex on the GPU. It returns ErrUnsupported where Features.MipmapGeneration is false or the device cannot filter and render to tex's format; there, build the chain on the CPU with GenerateMipChainRGBA and upload each level with WriteTextureMip.
 func (d *Device) GenerateMipmaps(tex *Texture) error {
 	if !d.alive() {
 		return Error{Code: ErrDeviceLost, Message: "device is lost or disposed"}
@@ -4812,8 +4813,18 @@ func (d *Device) GenerateMipmaps(tex *Texture) error {
 	if !tex.Valid() || tex.dev.Load() != d {
 		return Error{Code: ErrInvalidDescriptor, Message: "GenerateMipmaps requires a live Texture"}
 	}
+	if tex.external {
+		return Error{Code: ErrInvalidDescriptor, Message: "GenerateMipmaps does not support imported textures"}
+	}
 	if tex.desc.Format.IsDepthStencil() || tex.desc.Format.IsCompressed() || tex.desc.SampleCount > 1 {
 		return Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("GenerateMipmaps does not support %s textures with %d samples", tex.desc.Format, tex.desc.SampleCount)}
+	}
+	wantUsage := FormatUsageFilterable | FormatUsageRenderable
+	if d.features.ComputeOnly {
+		wantUsage = FormatUsageFilterable
+	}
+	if !d.SupportsFormatUsage(tex.desc.Format, wantUsage) {
+		return Error{Code: ErrUnsupported, Message: fmt.Sprintf("GenerateMipmaps is not supported for format %s on this device", tex.desc.Format)}
 	}
 	if tex.desc.MipLevels <= 1 {
 		return nil

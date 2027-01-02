@@ -539,6 +539,134 @@ func (h *Headless) copyTextureToTexture(fc *frameCtx, cp *driver.GPUCopyOp) {
 	fc.markTransferWrite()
 }
 
+func (h *Headless) generateMipmaps(fc *frameCtx, id driver.GPUID) {
+	if !h.hasGraphicsQueue || h.fn.cmdBlitImage == 0 {
+		h.fail(driver.GPUErrorUnsupported, "mipmap generation requires a Vulkan graphics-capable queue")
+		return
+	}
+	tex := h.textures[id]
+	if tex == nil {
+		h.fail(driver.GPUErrorInvalidDescriptor, "GenerateMipmaps: texture %d does not exist", id)
+		return
+	}
+	if tex.mipLevels <= 1 || tex.format.IsDepthStencil() || tex.format.IsCompressed() {
+		return
+	}
+	if h.fn.getFormatProps != 0 {
+		const need = vkFormatFeatureBlitSrcBit | vkFormatFeatureBlitDstBit | vkFormatFeatureFilterLinearBit
+		var fp vkFormatProperties
+		vkCall(h.fn.getFormatProps, h.physDev, uintptr(tex.vkFormat), uintptr(unsafe.Pointer(&fp)))
+		if fp.optimalTilingFeatures&need != need {
+			h.fail(driver.GPUErrorUnsupported, "GenerateMipmaps: Vulkan format %s does not support linear blitting", tex.format)
+			return
+		}
+	}
+	cmd, err := fc.ensureCmd()
+	if err != nil {
+		h.fail(driver.GPUErrorFailed, "GenerateMipmaps: %v", err)
+		return
+	}
+	h.transitionImage(cmd, tex, vkImageLayoutTransferDstOptimal)
+	for mip := uint32(1); mip < tex.mipLevels; mip++ {
+		bar := vkImageMemoryBarrier{
+			sType:               vkStructImageMemoryBarrier,
+			srcAccessMask:       vkAccessTransferWriteBit,
+			dstAccessMask:       vkAccessTransferReadBit,
+			oldLayout:           vkImageLayoutTransferDstOptimal,
+			newLayout:           vkImageLayoutTransferSrcOptimal,
+			srcQueueFamilyIndex: vkQueueFamilyIgnored,
+			dstQueueFamilyIndex: vkQueueFamilyIgnored,
+			image:               tex.image,
+			subresourceRange: vkImageSubresourceRange{
+				aspectMask:     vkImageAspectColorBit,
+				baseMipLevel:   mip - 1,
+				levelCount:     1,
+				baseArrayLayer: 0,
+				layerCount:     tex.layers,
+			},
+		}
+		vkCall(h.fn.cmdPipelineBar, cmd,
+			vkStageAllCommandsBit, vkStageAllCommandsBit,
+			0, 0, 0, 0, 0, 1, uintptr(unsafe.Pointer(&bar)),
+		)
+		runtime.KeepAlive(&bar)
+
+		srcW, srcH, srcD := driver.GPUMipSize3D(tex.width, tex.height, tex.depth, mip-1)
+		dstW, dstH, dstD := driver.GPUMipSize3D(tex.width, tex.height, tex.depth, mip)
+		blit := vkImageBlit{
+			srcSubresource: vkImageSubresourceLayers{
+				aspectMask:     vkImageAspectColorBit,
+				mipLevel:       mip - 1,
+				baseArrayLayer: 0,
+				layerCount:     tex.layers,
+			},
+			srcOffsets: [2]vkOffset3D{
+				{x: 0, y: 0, z: 0},
+				{x: int32(srcW), y: int32(srcH), z: int32(srcD)},
+			},
+			dstSubresource: vkImageSubresourceLayers{
+				aspectMask:     vkImageAspectColorBit,
+				mipLevel:       mip,
+				baseArrayLayer: 0,
+				layerCount:     tex.layers,
+			},
+			dstOffsets: [2]vkOffset3D{
+				{x: 0, y: 0, z: 0},
+				{x: int32(dstW), y: int32(dstH), z: int32(dstD)},
+			},
+		}
+		vkCall(h.fn.cmdBlitImage, cmd,
+			uintptr(tex.image), vkImageLayoutTransferSrcOptimal,
+			uintptr(tex.image), vkImageLayoutTransferDstOptimal,
+			1, uintptr(unsafe.Pointer(&blit)), vkFilterLinear,
+		)
+		runtime.KeepAlive(&blit)
+	}
+	bars := [2]vkImageMemoryBarrier{
+		{
+			sType:               vkStructImageMemoryBarrier,
+			srcAccessMask:       vkAccessTransferReadBit,
+			dstAccessMask:       vkAccessMemoryReadBit | vkAccessMemoryWriteBit | vkAccessShaderReadBit | vkAccessShaderWriteBit | vkAccessTransferReadBit | vkAccessTransferWriteBit,
+			oldLayout:           vkImageLayoutTransferSrcOptimal,
+			newLayout:           vkImageLayoutGeneral,
+			srcQueueFamilyIndex: vkQueueFamilyIgnored,
+			dstQueueFamilyIndex: vkQueueFamilyIgnored,
+			image:               tex.image,
+			subresourceRange: vkImageSubresourceRange{
+				aspectMask:     vkImageAspectColorBit,
+				baseMipLevel:   0,
+				levelCount:     tex.mipLevels - 1,
+				baseArrayLayer: 0,
+				layerCount:     tex.layers,
+			},
+		},
+		{
+			sType:               vkStructImageMemoryBarrier,
+			srcAccessMask:       vkAccessTransferWriteBit,
+			dstAccessMask:       vkAccessMemoryReadBit | vkAccessMemoryWriteBit | vkAccessShaderReadBit | vkAccessShaderWriteBit | vkAccessTransferReadBit | vkAccessTransferWriteBit,
+			oldLayout:           vkImageLayoutTransferDstOptimal,
+			newLayout:           vkImageLayoutGeneral,
+			srcQueueFamilyIndex: vkQueueFamilyIgnored,
+			dstQueueFamilyIndex: vkQueueFamilyIgnored,
+			image:               tex.image,
+			subresourceRange: vkImageSubresourceRange{
+				aspectMask:     vkImageAspectColorBit,
+				baseMipLevel:   tex.mipLevels - 1,
+				levelCount:     1,
+				baseArrayLayer: 0,
+				layerCount:     tex.layers,
+			},
+		},
+	}
+	vkCall(h.fn.cmdPipelineBar, cmd,
+		vkStageAllCommandsBit, vkStageAllCommandsBit,
+		0, 0, 0, 0, 0, 2, uintptr(unsafe.Pointer(&bars[0])),
+	)
+	runtime.KeepAlive(&bars)
+	tex.layout = vkImageLayoutGeneral
+	fc.markTransferWrite()
+}
+
 func (h *Headless) recordReadTexture(fc *frameCtx, op *driver.GPUResourceOp) {
 	rb := pendingReadback{id: op.ReadbackID, isTexture: true, isSurface: op.ReadbackSurface}
 	if op.ReadbackSurface {
@@ -642,9 +770,13 @@ func (h *Headless) createSampler(id driver.GPUID, desc *driver.GPUSamplerDesc) {
 			return vkSamplerAddrClampToEdge
 		}
 	}
+	minLOD := max(d.MinLOD, 0)
 	maxLOD := d.MaxLOD
-	if maxLOD == 0 {
+	if maxLOD <= 0 {
 		maxLOD = 1000
+	}
+	if maxLOD < minLOD {
+		maxLOD = minLOD
 	}
 	sci := vkSamplerCreateInfo{
 		sType:        vkStructSamplerCreateInfo,
@@ -654,7 +786,7 @@ func (h *Headless) createSampler(id driver.GPUID, desc *driver.GPUSamplerDesc) {
 		addressModeU: vkAddr(d.AddressU),
 		addressModeV: vkAddr(d.AddressV),
 		addressModeW: vkAddr(d.AddressW),
-		minLod:       d.MinLOD,
+		minLod:       minLOD,
 		maxLod:       maxLOD,
 		borderColor:  vkBorderColorFloatTransBlack,
 	}

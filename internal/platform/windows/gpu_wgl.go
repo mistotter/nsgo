@@ -200,6 +200,7 @@ type wglGL struct {
 	compressedTexSubImage3D        uintptr
 	copyImageSubData               uintptr
 	texParameteri                  uintptr
+	generateMipmap                 uintptr
 	genSamplers                    uintptr
 	deleteSamplers                 uintptr
 	bindSampler                    uintptr
@@ -357,6 +358,7 @@ func loadWGLProcs() (*wglGL, error) {
 	opt(&g.compressedTexSubImage3D, "glCompressedTexSubImage3D")
 	opt(&g.copyImageSubData, "glCopyImageSubData")
 	req(&g.texParameteri, "glTexParameteri")
+	req(&g.generateMipmap, "glGenerateMipmap")
 
 	req(&g.genSamplers, "glGenSamplers")
 	req(&g.deleteSamplers, "glDeleteSamplers")
@@ -656,6 +658,9 @@ func (g *wglGL) CopyImageSubData(src, srcTarget uint32, srcLevel, srcX, srcY, sr
 }
 func (g *wglGL) TexParameteri(target, pname uint32, param int32) {
 	syscall.SyscallN(g.texParameteri, uintptr(target), uintptr(pname), uintptr(param))
+}
+func (g *wglGL) GenerateMipmap(target uint32) {
+	syscall.SyscallN(g.generateMipmap, uintptr(target))
 }
 func (g *wglGL) EGLImageTargetTexture2D(target uint32, image uintptr) {}
 
@@ -1171,6 +1176,7 @@ func (r *wglRunner) start() error {
 		PreciseMath:            glgpu.PreciseMath(exts, major, minor, false),
 		MSAA4x:                 glgpu.SupportsMSAA4x(api),
 		Depth32Float:           true,
+		MipmapGeneration:       true,
 		Texture3D:              true,
 		InstanceStepRate:       true,
 		TextureCompressionBC:   bc,

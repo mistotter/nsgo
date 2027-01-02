@@ -147,8 +147,10 @@ type webgpuBackend struct {
 	pipelines        map[driver.GPUID]*webgpuPipeline
 	computePipelines map[driver.GPUID]*webgpuComputePipeline
 	mipmapShader     js.Value
+	mipmap3DShader   js.Value
 	mipmapSampler    js.Value
 	mipmapPipes      map[driver.GPUTextureFormat]js.Value
+	mipmap3DPipes    map[driver.GPUTextureFormat]js.Value
 
 	devListeners     listeners
 	timestampQueries bool
@@ -372,6 +374,7 @@ func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value) {
 		MSAA4x:              true,
 		Depth32Float:        true,
 		Anisotropy:          true,
+		MipmapGeneration:    true,
 		TimestampQueries:    b.timestampQueries,
 		Texture3D:           true,
 		FormatUsages:        b.formatUsages,
@@ -810,13 +813,17 @@ func (b *webgpuBackend) execOp(op driver.GPUResourceOp) {
 		}
 		mips := max(desc.MipLevels, 1)
 		samples := max(desc.SampleCount, 1)
+		usage := webgpuTextureUsage(desc.Usage, samples, desc.Format.IsDepth())
+		if mips > 1 && samples <= 1 && !desc.Format.IsDepthStencil() && !desc.Format.IsCompressed() && b.canGenerateMipmaps(desc.Format) {
+			usage |= webgpuTexRenderAttachment | webgpuTexBinding
+		}
 		texDesc := map[string]any{
 			"size":          []any{int(desc.Width), int(desc.Height), int(depthOrLayers)},
 			"mipLevelCount": int(mips),
 			"sampleCount":   samples,
 			"dimension":     webgpuTextureDimension(desc.Dimension),
 			"format":        wgslTextureFormat(desc.Format),
-			"usage":         int(webgpuTextureUsage(desc.Usage, samples, desc.Format.IsDepth())),
+			"usage":         int(usage),
 		}
 		if desc.Label != "" {
 			texDesc["label"] = desc.Label
@@ -953,6 +960,9 @@ func (b *webgpuBackend) execOp(op driver.GPUResourceOp) {
 	case driver.GPUOpCreateTextureFromSource:
 		b.execCreateTextureFromSource(op)
 
+	case driver.GPUOpGenerateMipmaps:
+		b.execGenerateMipmaps(op.ID)
+
 	case driver.GPUOpDestroyTexture:
 		if tex, ok := b.textures[op.ID]; ok {
 			tex.gpuTex.Call("destroy")
@@ -965,6 +975,14 @@ func (b *webgpuBackend) execOp(op driver.GPUResourceOp) {
 			return
 		}
 		desc := *op.Sampler
+		minLOD := max(desc.MinLOD, 0)
+		maxLOD := desc.MaxLOD
+		if maxLOD <= 0 {
+			maxLOD = 32.0
+		}
+		if maxLOD < minLOD {
+			maxLOD = minLOD
+		}
 		sDesc := map[string]any{
 			"minFilter":     webgpuFilterMode(desc.MinFilter),
 			"magFilter":     webgpuFilterMode(desc.MagFilter),
@@ -972,6 +990,8 @@ func (b *webgpuBackend) execOp(op driver.GPUResourceOp) {
 			"addressModeU":  webgpuAddressMode(desc.AddressU),
 			"addressModeV":  webgpuAddressMode(desc.AddressV),
 			"addressModeW":  webgpuAddressMode(desc.AddressW),
+			"lodMinClamp":   float64(minLOD),
+			"lodMaxClamp":   float64(maxLOD),
 			"maxAnisotropy": int(max(desc.MaxAnisotropy, 1)),
 		}
 		if desc.Compare != driver.GPUCompareUndefined {
@@ -1979,9 +1999,11 @@ func (b *webgpuBackend) cleanupResources(destroyDevice bool) {
 	clear(b.pipelines)
 	clear(b.computePipelines)
 	clear(b.mipmapPipes)
+	clear(b.mipmap3DPipes)
 	b.hasPassTimings = false
 	b.pendingTimings = nil
 	b.mipmapShader = js.Undefined()
+	b.mipmap3DShader = js.Undefined()
 	b.mipmapSampler = js.Undefined()
 	b.destroySwapchainAttachments()
 	if b.ctx.Truthy() {

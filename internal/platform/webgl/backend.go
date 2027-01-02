@@ -1228,6 +1228,9 @@ func (b *Backend) execOp(op driver.GPUResourceOp) {
 	case driver.GPUOpCreateTextureFromSource:
 		b.execCreateTextureFromSource(op)
 
+	case driver.GPUOpGenerateMipmaps:
+		b.generateMipmaps(op.ID)
+
 	case driver.GPUOpDestroyTexture:
 		if tex, ok := b.textures[op.ID]; ok {
 			if tex.isRB {
@@ -1305,6 +1308,16 @@ func (b *Backend) createGLSampler(desc driver.GPUSamplerDesc, hasMips bool) js.V
 	gl.Call("samplerParameteri", s, int(glTextureWrapS), int(glWrapMode(desc.AddressU)))
 	gl.Call("samplerParameteri", s, int(glTextureWrapT), int(glWrapMode(desc.AddressV)))
 	gl.Call("samplerParameteri", s, int(glTextureWrapR), int(glWrapMode(desc.AddressW)))
+	minLOD := max(desc.MinLOD, 0)
+	maxLOD := desc.MaxLOD
+	if maxLOD <= 0 {
+		maxLOD = 32.0
+	}
+	if maxLOD < minLOD {
+		maxLOD = minLOD
+	}
+	gl.Call("samplerParameterf", s, int(glTextureMinLOD), float64(minLOD))
+	gl.Call("samplerParameterf", s, int(glTextureMaxLOD), float64(maxLOD))
 	if desc.Compare != driver.GPUCompareUndefined {
 		gl.Call("samplerParameteri", s, int(glTextureCompareMode), int(glCompareRefToTexture))
 		gl.Call("samplerParameteri", s, int(glTextureCompareFunc), int(glCompareFunc(desc.Compare)))
@@ -1317,6 +1330,30 @@ func (b *Backend) createGLSampler(desc driver.GPUSamplerDesc, hasMips bool) js.V
 		gl.Call("samplerParameterf", s, b.anisoExt.Get("TEXTURE_MAX_ANISOTROPY_EXT"), aniso)
 	}
 	return s
+}
+
+func (b *Backend) generateMipmaps(id driver.GPUID) {
+	tex, ok := b.textures[id]
+	if !ok {
+		b.report(b.ctrl.MakeError(driver.GPUErrorInvalidDescriptor, fmt.Sprintf("webgl2: GenerateMipmaps unknown texture %d", id)))
+		return
+	}
+	if tex.isRB || tex.desc.Format.IsDepthStencil() || tex.desc.Format.IsCompressed() || max(tex.desc.MipLevels, 1) <= 1 {
+		return
+	}
+	const need = driver.GPUFormatFilterable | driver.GPUFormatRenderable
+	if tex.desc.Format.IsExtended() && b.exts.formatUsages()[tex.desc.Format]&need != need {
+		b.report(b.ctrl.MakeError(driver.GPUErrorUnsupported, fmt.Sprintf("webgl2: cannot generate mipmaps for format %s", tex.desc.Format)))
+		return
+	}
+	if tex.desc.Format == driver.GPUFormatRGBA16Float && !b.exts.colorBufferFloat {
+		b.report(b.ctrl.MakeError(driver.GPUErrorUnsupported, fmt.Sprintf("webgl2: cannot generate mipmaps for format %s without EXT_color_buffer_float", tex.desc.Format)))
+		return
+	}
+	gl := b.gl
+	gl.Call("bindTexture", int(tex.target), tex.glTex)
+	gl.Call("generateMipmap", int(tex.target))
+	gl.Call("bindTexture", int(tex.target), js.Null())
 }
 
 func (b *Backend) compileShader(kind uint32, src string) (js.Value, error) {

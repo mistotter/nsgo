@@ -293,7 +293,9 @@ func (h *Headless) execResourceOp(fc *frameCtx, op *driver.GPUResourceOp) {
 	case driver.GPUOpCreatePipeline:
 		h.fail(driver.GPUErrorUnsupported, "render pipelines are not supported on the headless Vulkan compute device")
 	case driver.GPUOpDestroyPipeline:
-	case driver.GPUOpGenerateMipmaps, driver.GPUOpImportTexture, driver.GPUOpCreateTextureFromSource:
+	case driver.GPUOpGenerateMipmaps:
+		h.generateMipmaps(fc, op.ID)
+	case driver.GPUOpImportTexture, driver.GPUOpCreateTextureFromSource:
 		h.fail(driver.GPUErrorUnsupported, "operation %d is not supported on the headless Vulkan compute device", op.Kind)
 	}
 }

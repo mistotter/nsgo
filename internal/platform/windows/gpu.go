@@ -64,6 +64,7 @@ const (
 	ctxCopySubresourceRegion        = 46
 	ctxCopyResource                 = 47
 	ctxClearDepthStencilView        = 53
+	ctxGenerateMips                 = 54
 	ctxResolveSubresource           = 57
 	ctxFlush                        = 111
 
@@ -287,6 +288,7 @@ func (b *d3d11BufferHandle) Release() {
 
 type d3d11TextureHandle struct {
 	tex, srv, rtv, dsv, uav *comObject
+	canGenerateMips         bool
 	sliceRTVs               map[uint64]*comObject
 	// subUAVs holds the UAVs storage bindings of one mip level and array layer made, keyed by mip level << 32 | array layer.
 	subUAVs map[uint64]*comObject
@@ -711,8 +713,22 @@ func (n *d3d11NativeOps) CreateTexture(desc driver.GPUTextureDesc, td d3d11Textu
 		return nil, 0, err
 	}
 	h := &d3d11TextureHandle{}
+	const mipAutogenSupport = d3d11FormatMipAutogen | d3d11FormatRenderTarget | d3d11FormatShaderSample
 	if desc.Dimension == driver.GPUDim3D {
 		td3, srv3, rtv3 := d3dTexture3DDescriptor(desc)
+		if td3.misc&d3d11MiscGenerateMips != 0 {
+			if flags, _ := n.FormatSupport(td3.format); flags&mipAutogenSupport != mipAutogenSupport {
+				td3.misc &^= d3d11MiscGenerateMips
+				if desc.Usage&driver.GPUTextureRenderAttachment == 0 {
+					td3.bindFlags &^= d3d11BindRenderTarget
+				}
+				if desc.Usage&driver.GPUTextureSampled == 0 {
+					td3.bindFlags &^= d3d11BindShaderResource
+					srv3 = d3d11SRVDesc{}
+				}
+			}
+		}
+		h.canGenerateMips = td3.misc&d3d11MiscGenerateMips != 0
 		if hr := g.d3d.call(d3dCreateTexture3D, uintptr(unsafe.Pointer(&td3)), 0, uintptr(unsafe.Pointer(&h.tex))); failed(hr) {
 			return nil, uint32(hr), hresultError("d3d11: CreateTexture3D", hr)
 		}
@@ -736,6 +752,19 @@ func (n *d3d11NativeOps) CreateTexture(desc driver.GPUTextureDesc, td d3d11Textu
 		}
 		return h, 0, nil
 	}
+	if td.misc&d3d11MiscGenerateMips != 0 {
+		if flags, _ := n.FormatSupport(td.format); flags&mipAutogenSupport != mipAutogenSupport {
+			td.misc &^= d3d11MiscGenerateMips
+			if desc.Usage&driver.GPUTextureRenderAttachment == 0 {
+				td.bindFlags &^= d3d11BindRenderTarget
+			}
+			if desc.Usage&driver.GPUTextureSampled == 0 {
+				td.bindFlags &^= d3d11BindShaderResource
+				srv = d3d11SRVDesc{}
+			}
+		}
+	}
+	h.canGenerateMips = td.misc&d3d11MiscGenerateMips != 0
 	if hr := g.d3d.call(d3dCreateTexture2D, uintptr(unsafe.Pointer(&td)), 0, uintptr(unsafe.Pointer(&h.tex))); failed(hr) {
 		return nil, uint32(hr), hresultError("d3d11: CreateTexture2D", hr)
 	}
@@ -927,6 +956,20 @@ func (n *d3d11NativeOps) WriteTexture(tex *d3dTrackedTexture, dst driver.GPUText
 		boxPtr = uintptr(unsafe.Pointer(&box))
 	}
 	ctx.call(ctxUpdateSubresource, h.tex.ptr(), uintptr(sub), boxPtr, uintptr(unsafe.Pointer(&src[0])), uintptr(rowPitch), 0)
+	return 0, nil
+}
+
+func (n *d3d11NativeOps) GenerateMipmaps(tex *d3dTrackedTexture) (uint32, error) {
+	_, ctx, err := n.getDevices()
+	if err != nil {
+		return 0, err
+	}
+	defer ctx.release()
+	h, ok := tex.handle.(*d3d11TextureHandle)
+	if !ok || h == nil || h.srv == nil || !h.canGenerateMips {
+		return 0, fmt.Errorf("d3d11: mipmap generation is not supported for texture %d (%s)", tex.id, tex.desc.Format)
+	}
+	ctx.call(ctxGenerateMips, h.srv.ptr())
 	return 0, nil
 }
 

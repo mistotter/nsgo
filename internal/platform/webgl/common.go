@@ -74,6 +74,8 @@ const (
 	glTextureWrapS          uint32 = 0x2802
 	glTextureWrapT          uint32 = 0x2803
 	glTextureWrapR          uint32 = 0x8072
+	glTextureMinLOD         uint32 = 0x813A
+	glTextureMaxLOD         uint32 = 0x813B
 	glTextureCompareMode    uint32 = 0x884C
 	glTextureCompareFunc    uint32 = 0x884D
 	glCompareRefToTexture   uint32 = 0x884E
@@ -989,6 +991,7 @@ func (e gl2Extensions) features(anisotropy, timerQueries bool) driver.GPUFeature
 		MSAA4x:                 true,
 		Depth32Float:           true,
 		Anisotropy:             anisotropy,
+		MipmapGeneration:       true,
 		TimestampQueries:       timerQueries,
 		Texture3D:              true,
 		InstanceStepRate:       true,

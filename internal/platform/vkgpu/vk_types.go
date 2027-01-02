@@ -212,6 +212,8 @@ const (
 	vkFormatASTC4x4SrgbBlock       = 158
 
 	vkFormatFeatureSampledImageBit = 0x00000001
+	vkFormatFeatureBlitSrcBit      = 0x00000400
+	vkFormatFeatureBlitDstBit      = 0x00000800
 	vkFormatFeatureFilterLinearBit = 0x00001000
 	vkFormatFeatureTransferSrcBit  = 0x00004000
 	vkFormatFeatureTransferDstBit  = 0x00008000
@@ -1028,6 +1030,13 @@ type vkImageCopy struct {
 	dstSubresource vkImageSubresourceLayers
 	dstOffset      vkOffset3D
 	extent         vkExtent3D
+}
+
+type vkImageBlit struct {
+	srcSubresource vkImageSubresourceLayers
+	srcOffsets     [2]vkOffset3D
+	dstSubresource vkImageSubresourceLayers
+	dstOffsets     [2]vkOffset3D
 }
 
 func cstr(s string) *byte {

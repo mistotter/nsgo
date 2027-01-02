@@ -453,8 +453,8 @@ type SamplerDesc struct {
 	AddressU      AddressMode
 	AddressV      AddressMode
 	AddressW      AddressMode
-	MinLOD        float32 // honoured by the software device; native backends do not clamp LOD yet
-	MaxLOD        float32 // 0 defaults to 32.0 (unbounded); honoured by the software device only for now
+	MinLOD        float32 // minimum sampled mip level (clamped on Metal, Direct3D 11, OpenGL/GLES, Vulkan, WebGPU, WebGL 2, and software)
+	MaxLOD        float32 // maximum sampled mip level; 0 defaults to 32.0 (unbounded)
 	Compare       CompareFunc
 	MaxAnisotropy uint16
 	Retained      bool // opt in to automatic recreation after device loss

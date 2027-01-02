@@ -43,14 +43,17 @@ type mockJSWebGL2 struct {
 	blits             []mockJSBlit
 	bufSizes          map[int]int
 	uboBinds          []mockJSBufferBind
+	samplerFloats     map[int]map[uint32]float64
+	mipmapsGenerated  []uint32
 	invalidOps        []string
 }
 
 func newMockJSWebGL2(t *testing.T) *mockJSWebGL2 {
 	t.Helper()
 	m := &mockJSWebGL2{
-		val:      js.Global().Get("Object").New(),
-		bufSizes: map[int]int{},
+		val:           js.Global().Get("Object").New(),
+		bufSizes:      map[int]int{},
+		samplerFloats: map[int]map[uint32]float64{},
 	}
 	t.Cleanup(func() {
 		for _, fn := range m.funcs {
@@ -251,6 +254,24 @@ func newMockJSWebGL2(t *testing.T) *mockJSWebGL2 {
 		return nil
 	})
 	setFn("readBuffer", func([]js.Value) any { return nil })
+	setFn("createSampler", func([]js.Value) any {
+		s := newHandle("sampler", 1)
+		m.samplerFloats[s.Get("_id").Int()] = map[uint32]float64{}
+		return s
+	})
+	setFn("deleteSampler", func([]js.Value) any { return nil })
+	setFn("samplerParameteri", func([]js.Value) any { return nil })
+	setFn("samplerParameterf", func(args []js.Value) any {
+		id := args[0].Get("_id").Int()
+		if p := m.samplerFloats[id]; p != nil {
+			p[uint32(args[1].Int())] = args[2].Float()
+		}
+		return nil
+	})
+	setFn("generateMipmap", func(args []js.Value) any {
+		m.mipmapsGenerated = append(m.mipmapsGenerated, uint32(args[0].Int()))
+		return nil
+	})
 	setFn("blitFramebuffer", func(args []js.Value) any {
 		rs := samplesOfFBO(boundReadFBO)
 		ds := samplesOfFBO(boundDrawFBO)
@@ -540,6 +561,7 @@ func TestReadyWithoutExtensionsReportsTheTestedBaseline(t *testing.T) {
 
 	want := driver.BaselineGLES3GPUFeatures()
 	want.IndirectFirstInstance = true
+	want.MipmapGeneration = true
 	if !reflect.DeepEqual(ev.Features, want) {
 		t.Errorf("features = %+v\nwant %+v", ev.Features, want)
 	}
@@ -762,5 +784,43 @@ func TestWebGL2UntimedFrameClearsPassTimings(t *testing.T) {
 	}
 	if len(liveQueries) != 0 {
 		t.Fatalf("leaked %d WebGL2 queries", len(liveQueries))
+	}
+}
+
+func TestWebGL2SamplerLODAndGenerateMipmaps(t *testing.T) {
+	m := newMockJSWebGL2(t)
+	ctrl := NewController(1)
+	ctrl.Width, ctrl.Height = 16, 16
+	var events []*driver.GPUEvent
+	b := New(m.val, ctrl, func(ev *driver.GPUEvent) { events = append(events, ev) }, Options{Shared: true})
+	defer b.Destroy()
+	ready := b.MarkReady()
+	if !ready.Features.MipmapGeneration {
+		t.Fatal("WebGL2 Features.MipmapGeneration = false, want true")
+	}
+
+	b.Submit(driver.GPUFrame{
+		Generation: ready.Generation,
+		Ops: []driver.GPUResourceOp{
+			{Kind: driver.GPUOpCreateTexture, ID: 1, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDim2D, Width: 8, Height: 8, MipLevels: 4, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureSampled}},
+			{Kind: driver.GPUOpCreateTexture, ID: 2, Texture: &driver.GPUTextureDesc{Dimension: driver.GPUDim3D, Width: 4, Height: 4, Depth: 4, MipLevels: 3, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureSampled}},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 1},
+			{Kind: driver.GPUOpGenerateMipmaps, ID: 2},
+			{Kind: driver.GPUOpCreateSampler, ID: 3, Sampler: &driver.GPUSamplerDesc{MinLOD: 1.0, MaxLOD: 2.5}},
+		},
+	})
+	if len(events) != 0 {
+		t.Fatalf("unexpected GPU events: %+v", events)
+	}
+	if !slices.Equal(m.mipmapsGenerated, []uint32{glTexture2D, glTexture3D}) {
+		t.Errorf("mipmapsGenerated = %v, want [TEXTURE_2D, TEXTURE_3D]", m.mipmapsGenerated)
+	}
+	s := b.samplers[3]
+	if s == nil {
+		t.Fatal("sampler 3 missing")
+	}
+	p := m.samplerFloats[s.glSamplerMip.Get("_id").Int()]
+	if p[glTextureMinLOD] != 1.0 || p[glTextureMaxLOD] != 2.5 {
+		t.Errorf("sampler LOD params = %v, want min=1.0 max=2.5", p)
 	}
 }
