@@ -7,8 +7,11 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
+	"github.com/nsgo-dev/nsgo/internal/platform/bgdownload"
 	"github.com/nsgo-dev/nsgo/internal/platform/speechd"
 )
+
+var linuxDownloadDir string
 
 // Optional services linked only when core calls their enablers.
 var (
@@ -307,4 +310,13 @@ func (*window) EnableAppIcon() {
 // EnableAppIconRead implements driver.AppIconReadEnabler.
 func (*window) EnableAppIconRead() {
 	linuxAppIconReads.Enable((*window).readAppIcon)
+}
+
+// EnableDownloads implements driver.DownloadEnabler.
+func (w *window) EnableDownloads() {
+	var dir string
+	if w != nil {
+		dir = w.dataDir
+	}
+	bgdownload.Configure(downloadTransport, dir, linuxDownloadDir)
 }

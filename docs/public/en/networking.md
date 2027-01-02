@@ -156,7 +156,7 @@ session, err := nfc.StartReader(cx, nfc.ReaderOptions{
 
 ## Background downloads
 
-`cx.Download` keeps downloading while the app is in the background, on iOS, macOS and Android. Start it from a user action; Android also needs `android.background_downloads: true`.
+`cx.Download` keeps downloading while the app is in the background on iOS, macOS and Android, and streams in process with pause/resume and persisted results on Windows and Linux. Start it from a user action; Android also needs `android.background_downloads: true`.
 
 ```go
 cx.OnDownloadUpdate(func(p core.DownloadProgress) {
