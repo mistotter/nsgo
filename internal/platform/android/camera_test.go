@@ -297,6 +297,29 @@ public final class CameraStreamCheck {
         byte[] encoded = CameraStream.encodeFrameReport(7, nv12);
         if (encoded[0] != Protocol.CAMERA_REP_FRAME) throw new AssertionError("bad report tag");
 
+        // 4b. Protocol.readMessage accepts EXT_CAMERA (26) carrying CAMERA_CMD_LIST and CameraStream replies with CAMERA_REPORT (#8040).
+        if (!Protocol.isExtended(Protocol.EXT_CAMERA)) throw new AssertionError("EXT_CAMERA must be recognized");
+        java.io.ByteArrayOutputStream wire = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream wireOut = new java.io.DataOutputStream(wire);
+        wireOut.writeByte(Protocol.EXTENDED);
+        wireOut.writeInt(6);
+        wireOut.writeByte(Protocol.EXT_CAMERA);
+        wireOut.writeByte(Protocol.CAMERA_CMD_LIST);
+        wireOut.writeInt(99);
+        Protocol.Message msg = Protocol.readMessage(new java.io.DataInputStream(new java.io.ByteArrayInputStream(wire.toByteArray())));
+        if (msg == null || msg.kind != Protocol.EXTENDED || (msg.payload[0] & 0xff) != Protocol.EXT_CAMERA) {
+            throw new AssertionError("unexpected EXT_CAMERA frame decode");
+        }
+        List<byte[]> listReports = new java.util.ArrayList<>();
+        CameraStream listStream = new CameraStream(new android.content.Context(), () -> null, answered -> false, (kind, payload) -> {
+            if (kind == Protocol.CAMERA_REPORT) listReports.add(payload);
+        });
+        listStream.message(new java.io.DataInputStream(new java.io.ByteArrayInputStream(msg.payload, 1, msg.payload.length - 1)));
+        if (listReports.size() != 1 || listReports.get(0)[0] != Protocol.CAMERA_REP_DEVICES
+                || ByteBuffer.wrap(listReports.get(0), 1, 4).getInt() != 99) {
+            throw new AssertionError("unexpected CAMERA_CMD_LIST reply");
+        }
+
         // 5. A start waiting for the user's answer is answered once: as granted or refused, at once without an activity to ask from, and not at all once stopped.
         android.content.Context.permission = android.content.pm.PackageManager.PERMISSION_DENIED;
         List<java.util.function.Consumer<Boolean>> asks = new java.util.ArrayList<>();

@@ -614,14 +614,6 @@ func connect(opts Options) *surface {
 			driver.ReportCloudStorage(cloudStorageUnavailable(msg))
 		}
 	})
-	driver.ConnectCamera(func(msg []byte) {
-		err := s.sendExtended(extCamera, func(w *writer) { w.buf = append(w.buf, msg...) })
-		if err != nil {
-			if reply := cameraUnavailableReply(msg); len(reply) > 0 {
-				driver.ReportCamera(reply)
-			}
-		}
-	})
 	driver.ConnectNFC(s.sendNFC)
 	driver.ConnectDataSync(func(msg []byte) error {
 		if !s.dataSync.Load() {
@@ -753,6 +745,9 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			}
 			if reply.NegotiatedFeatures&featAppShortcuts != 0 {
 				s.connectAppShortcuts()
+			}
+			if reply.NegotiatedFeatures&featVideoFrames != 0 {
+				driver.ConnectCamera(s.sendCamera)
 			}
 			if reply.NegotiatedFeatures&featProcessRequests != 0 {
 				s.extendedSensors.Store(true)
