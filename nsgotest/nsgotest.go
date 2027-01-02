@@ -759,6 +759,8 @@ type App struct {
 	// posted counts the posts Settle took, which a wait tells by that a result came while it lasted.
 	posted     int
 	tracePosts atomic.Bool
+	// commitCount counts UI view-tree MountBatch commits across headless and target runs.
+	commitCount atomic.Int64
 	// frameWanted is set while the graph waits for a display frame.
 	frameWanted bool
 
@@ -1293,6 +1295,19 @@ func (a *App) seed() {
 	}
 }
 
+// CommitCount returns the number of UI view-tree MountBatch commits observed
+// across the app so far, both headlessly and under nsgo test -target.
+func (a *App) CommitCount() int {
+	return int(a.commitOwner().commitCount.Load())
+}
+
+func (a *App) commitOwner() *App {
+	if a.owner != nil {
+		return a.owner
+	}
+	return a
+}
+
 // Storage returns the app's storage, to read what it kept or change it as
 // another of the app's windows would.
 func (a *App) Storage() core.Storage {
@@ -1345,6 +1360,7 @@ func (a *App) Settle() {
 				return
 			}
 			batches++
+			a.commitOwner().commitCount.Add(1)
 			a.traceBatch(b, time.Since(began))
 			a.responseTree = t
 			a.setTransparent(t, b)

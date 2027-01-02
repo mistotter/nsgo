@@ -264,6 +264,9 @@ func (t *target) observe(surface uint32, b *driver.MountBatch) {
 	if t.lost != "" || !t.windowed && surface != 0 {
 		return
 	}
+	if b != nil {
+		t.a.commitOwner().commitCount.Add(1)
+	}
 	driver.RetainBatchDrawings(b)
 	u := targetUpdate{surface: surface, batch: b, aside: t.windowed && surface == 0, progressOnly: b.ProgressOnly}
 	if t.live {

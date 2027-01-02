@@ -77,3 +77,12 @@ func TestHeadlessGLCopiesEveryLayer(t *testing.T) {
 		})
 	}
 }
+
+// TestHeadlessGLLitTextured3DMesh holds OpenGL and OpenGL ES to the software device on a depth-tested, textured, Lambertian-lit 3D mesh across uniform-animated frames (#5791).
+func TestHeadlessGLLitTextured3DMesh(t *testing.T) {
+	for name, forceES := range map[string]bool{"opengl": false, "opengles": true} {
+		t.Run(name, func(t *testing.T) {
+			gputest.CheckLitTextured3DMesh(t, newTestGLRenderer(t, gputest.Mesh3DWidth, gputest.Mesh3DHeight, forceES))
+		})
+	}
+}

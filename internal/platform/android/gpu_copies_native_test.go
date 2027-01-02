@@ -50,7 +50,16 @@ func TestGpuViewCopiesEveryLayer(t *testing.T) { onGpuView(t, gputest.CheckCopie
 // TestGpuViewKeepsTheChannelOrder holds GpuView to one order of red and blue in every upload, copy and readback (#5325).
 func TestGpuViewKeepsTheChannelOrder(t *testing.T) { onGpuView(t, gputest.CheckChannelOrder) }
 
+// TestGpuViewLitTextured3DMesh holds GpuView (OpenGL ES 3.0) to the software device on a depth-tested, textured, Lambertian-lit 3D mesh across uniform-animated frames (#5791).
+func TestGpuViewLitTextured3DMesh(t *testing.T) {
+	onGpuViewWithOptions(t, false, gputest.CheckLitTextured3DMesh)
+}
+
 func onGpuView(t *testing.T, check func(*testing.T, gputest.Renderer)) {
+	onGpuViewWithOptions(t, true, check)
+}
+
+func onGpuViewWithOptions(t *testing.T, skipOldSwiftShader bool, check func(*testing.T, gputest.Renderer)) {
 	if nsgotest.Target() != "android" {
 		t.Skip("requires Android's GpuView")
 	}
@@ -80,8 +89,10 @@ func onGpuView(t *testing.T, check func(*testing.T, gputest.Renderer)) {
 		t.Fatal("GpuView made no device in 60 seconds")
 	}
 	t.Logf("%+v", r.dev.Adapter())
-	if d := r.dev.Adapter().Description; strings.Contains(d, "Translator (Google SwiftShader)") {
-		t.Skip("the emulator's old OpenGL ES renderer shows slice 0 of a 3D texture's level in every framebuffer: start it with -gpu swangle")
+	if skipOldSwiftShader {
+		if d := r.dev.Adapter().Description; strings.Contains(d, "Translator (Google SwiftShader)") {
+			t.Skip("the emulator's old OpenGL ES renderer shows slice 0 of a 3D texture's level in every framebuffer: start it with -gpu swangle")
+		}
 	}
 	var err error
 	if r.mark, err = r.dev.CreateTexture(nil, gpu.TextureDesc{Width: 1, Height: 1, Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureCopySrc | gpu.TextureCopyDst}); err != nil {

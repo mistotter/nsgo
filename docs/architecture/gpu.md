@@ -545,7 +545,7 @@ Testing follows NSGo's two-tier model ([testing](testing.md)):
      - Clear color and viewport/scissor clipping;
      - Depth-tested intersecting triangles and back-face culling;
      - Textured quad with nearest/linear filtering, wrap modes, and mipmaps;
-     - Lit 3D cube with vertex normals, uniform buffer updates, and alpha blending;
+     - Depth-tested, textured, Lambertian-lit 3D mesh with uniform-driven animation (`CheckLitTextured3DMesh`, [#5791](https://github.com/nsgo-dev/nsgo/issues/5791)), verified against the software reference alongside zero UI view-tree commits per frame (`nsgotest.App.CommitCount`) inside `gpu.View` (`internal/testhost/testdata/gpupixels`);
      - Instanced draw (`DrawIndexedInstanced`);
      - Uploads, copies, clears and readbacks of the RGBA and BGRA formats in one channel order (`CheckChannelOrder`, [#5325](https://github.com/nsgo-dev/nsgo/issues/5325));
      - Copies of several layers, cube faces and slices at once from padded buffers and between textures, block-compressed, depth and multisampled ones included (`CheckCopies`, [#6699](https://github.com/nsgo-dev/nsgo/issues/6699));
