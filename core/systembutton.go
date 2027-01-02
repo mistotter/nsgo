@@ -2,19 +2,19 @@ package core
 
 import "github.com/nsgo-dev/nsgo/internal/driver"
 
-// SystemButtonVariant is a SystemButton's look, one of the platform's button configurations.
+// SystemButtonVariant is a SystemButton's look, one of UIKit's button configurations.
 type SystemButtonVariant uint8
 
 const (
-	// SystemButtonGlass is a button of Liquid Glass, gray before iOS 26 and a push bezel before macOS 26. It is the default.
+	// SystemButtonGlass is a button of Liquid Glass, gray before iOS 26. It is the default.
 	SystemButtonGlass SystemButtonVariant = iota
-	// SystemButtonProminent is glass filled with the Tint, a flat fill before iOS 26 or a colored push bezel before macOS 26, for the main action.
+	// SystemButtonProminent is glass filled with the Tint, a flat fill before iOS 26, for the main action.
 	SystemButtonProminent
 	// SystemButtonPlain is its text and icon alone.
 	SystemButtonPlain
 )
 
-// SystemButton is the platform's own button: a UIButton on iOS and an NSButton or NSPopUpButton on macOS, native components the backends register; ui.Button, ui.IconButton, ui.Menu and ui.Select show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemButtonAvailable says whether it shows. Its size is the system's where the style leaves it open.
+// SystemButton is the platform's own button: a UIButton on iOS, an NSButton or NSPopUpButton on macOS, or a Material 3 button on Android; a native component the backend registers. ui.Button, ui.IconButton, ui.Menu and ui.Select show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemButtonAvailable says whether it shows. Its size is the system's where the style leaves it open.
 type SystemButton struct {
 	Ref        *Ref
 	LabelledBy []*Ref
@@ -50,8 +50,8 @@ type SystemButton struct {
 	TestIDFunc func() string
 }
 
-// SystemButtonAvailable reports whether the platform has a SystemButton: macOS, or iOS (not a watch or a TV).
-func SystemButtonAvailable(cx *Scope) bool { return systemControlsOn(cx) }
+// SystemButtonAvailable reports whether the platform has a SystemButton: macOS, iOS (not a watch or a TV), or Android.
+func SystemButtonAvailable(cx *Scope) bool { return systemBasicControlsOn(cx) }
 
 // iosControlsOn reports whether the backend registers the system controls iOS alone has.
 func iosControlsOn(cx *Scope) bool {
@@ -64,20 +64,29 @@ func systemControlsOn(cx *Scope) bool {
 	return cx.Env().host() == OSMacOS || iosControlsOn(cx)
 }
 
-// systemOrNothing shows native where the system controls are, and an empty view with testID elsewhere.
+// systemBasicControlsOn reports whether the backend registers SystemButton, SystemSegmented and SystemProgress: macOS, iOS (not a watch or a TV), or Android.
+func systemBasicControlsOn(cx *Scope) bool {
+	env := cx.Env()
+	os := env.host()
+	return os == OSAndroid || systemControlsOn(cx)
+}
+
+// systemOrNothing shows native where macOS and iOS system controls are available, and an empty view with testID elsewhere.
 func systemOrNothing(cx *Scope, testID string, native func(*Scope) Node) Node {
 	return Show{When: func() bool { return systemControlsOn(cx) }, Then: native,
 		Else: func(*Scope) Node { return View{Style: Style{Display: DisplayNone}, TestID: testID} }}
 }
 
-// iosOrNothing shows native where iOS's own controls are, and an empty view with testID elsewhere.
-func iosOrNothing(cx *Scope, testID string, native func(*Scope) Node) Node {
-	return Show{When: func() bool { return iosControlsOn(cx) }, Then: native,
+// systemBasicOrNothing shows native where SystemButton, SystemSegmented and SystemProgress are available, and an empty view with testID elsewhere.
+func systemBasicOrNothing(cx *Scope, testID string, native func(*Scope) Node) Node {
+	return Show{When: func() bool { return systemBasicControlsOn(cx) }, Then: native,
 		Else: func(*Scope) Node { return View{Style: Style{Display: DisplayNone}, TestID: testID} }}
 }
 
 // Render implements Node.
-func (b SystemButton) Render(cx *Scope) Node { return systemOrNothing(cx, b.TestID, b.native) }
+func (b SystemButton) Render(cx *Scope) Node {
+	return systemBasicOrNothing(cx, b.TestID, b.native)
+}
 
 func (b SystemButton) native(cx *Scope) Node {
 	title := func() string {
@@ -96,6 +105,10 @@ func (b SystemButton) native(cx *Scope) Node {
 		}
 		return text
 	}
+	ref := b.Ref
+	if ref == nil && b.Menu != nil {
+		ref = &Ref{}
+	}
 	env := cx.Env()
 	menu := b.Menu
 	if menu != nil {
@@ -111,11 +124,12 @@ func (b SystemButton) native(cx *Scope) Node {
 		}
 	}
 	return Native{Component: driver.ButtonComponent, Style: b.Style, LabelFunc: label, TestID: b.TestID, testIDFunc: b.TestIDFunc,
-		Ref: b.Ref, LabelledBy: b.LabelledBy, Invalid: b.Invalid, role: RoleButton, control: true, menu: menu,
+		Ref: ref, LabelledBy: b.LabelledBy, Invalid: b.Invalid, role: RoleButton, control: true, menu: menu,
 		PropsFunc: func() map[string]any {
 			props := map[string]any{"title": title(), "variant": systemButtonVariants[min(b.Variant, SystemButtonPlain)],
 				"disabled": b.Disabled != nil && b.Disabled(), "busy": b.Busy != nil && b.Busy(), "popUp": b.PopUp, "alignStart": b.AlignStart, "flushEnd": b.FlushEnd,
 				"semibold": b.Size == "large" && b.Variant == SystemButtonProminent,
+				"dark":     cx.Dark(),
 				// The system's type scales with the text size, so the button is measured again as it changes.
 				"fontScale": env.FontScale()}
 			if b.Size != "" {
@@ -137,11 +151,37 @@ func (b SystemButton) native(cx *Scope) Node {
 			if b.Tint != nil {
 				tint = b.Tint()
 			}
-			props["tint"] = cx.ResolveColor(tint)
+			resolvedTint := cx.ResolveColor(tint)
+			props["tint"] = resolvedTint
+			if b.Variant == SystemButtonGlass {
+				p := cx.Palette()
+				var container, onContainer Color
+				if resolvedTint == p.Text {
+					container, _ = p.Color("systemContainer")
+					onContainer, _ = p.Color("systemOnContainer")
+				} else {
+					container = resolvedTint.Faded(0.14)
+				}
+				props["container"] = container
+				props["onContainer"] = onContainer
+			}
 			return props
 		},
 		OnEvent: func(name string, _ any) {
-			if name == "press" && b.OnPress != nil {
+			if name != "press" {
+				return
+			}
+			if b.Menu != nil && env.hostUntracked() == OSAndroid {
+				if (b.Disabled != nil && b.Disabled()) || (b.Busy != nil && b.Busy()) {
+					return
+				}
+				list := Untracked(cx, b.Menu)
+				if box, ok := ref.Bounds(); len(list) > 0 && ok {
+					cx.PopupMenuBelow(list, box, nil)
+				}
+				return
+			}
+			if b.OnPress != nil {
 				b.OnPress()
 			}
 		}}

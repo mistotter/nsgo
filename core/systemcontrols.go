@@ -16,7 +16,7 @@ type SystemSegment struct {
 	Disabled bool
 }
 
-// SystemSegmented is the platform's own segmented control: a UISegmentedControl on iOS and an NSSegmentedControl on macOS, native components the backends register; ui.Tabs shows it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemSegmentedAvailable says whether it shows. It shows the user's choice at once, as the system's does.
+// SystemSegmented is the platform's own segmented control: a UISegmentedControl on iOS, an NSSegmentedControl on macOS, or a Material 3 segmented button on Android; a native component the backend registers. ui.Tabs shows it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemSegmentedAvailable says whether it shows. It shows the user's choice at once, as the system's does.
 type SystemSegmented struct {
 	Ref *Ref
 	// Segments are the choices, tracked.
@@ -33,11 +33,13 @@ type SystemSegmented struct {
 	TestID    string
 }
 
-// SystemSegmentedAvailable reports whether the platform has a SystemSegmented: macOS, or iOS (not a watch or a TV).
-func SystemSegmentedAvailable(cx *Scope) bool { return systemControlsOn(cx) }
+// SystemSegmentedAvailable reports whether the platform has a SystemSegmented: macOS, iOS (not a watch or a TV), or Android.
+func SystemSegmentedAvailable(cx *Scope) bool { return systemBasicControlsOn(cx) }
 
 // Render implements Node.
-func (s SystemSegmented) Render(cx *Scope) Node { return systemOrNothing(cx, s.TestID, s.native) }
+func (s SystemSegmented) Render(cx *Scope) Node {
+	return systemBasicOrNothing(cx, s.TestID, s.native)
+}
 
 func (s SystemSegmented) native(cx *Scope) Node {
 	env := cx.Env()
@@ -53,7 +55,25 @@ func (s SystemSegmented) native(cx *Scope) Node {
 			if s.Selected != nil {
 				selected = s.Selected()
 			}
-			return map[string]any{"items": items, "selectedIndex": selected, "disabled": s.Disabled != nil && s.Disabled(), "fontScale": env.FontScale()}
+			p := cx.Palette()
+			selectedContainer, _ := p.Color("systemContainer")
+			if selectedContainer == 0 {
+				selectedContainer, _ = p.Color("accentContainer")
+			}
+			selectedContent, _ := p.Color("systemOnContainer")
+			outline, _ := p.Color("systemOutline")
+			return map[string]any{
+				"items":             items,
+				"selectedIndex":     selected,
+				"disabled":          s.Disabled != nil && s.Disabled(),
+				"fontScale":         env.FontScale(),
+				"dark":              cx.Dark(),
+				"accent":            p.Accent,
+				"selectedContainer": selectedContainer,
+				"selectedContent":   selectedContent,
+				"content":           p.Text,
+				"outline":           outline,
+			}
 		},
 		OnEvent: func(name string, data any) {
 			if i, ok := data.(int); ok && name == "change" && s.OnChange != nil {
@@ -79,6 +99,12 @@ func SystemSpinnerAvailable(cx *Scope) bool { return iosControlsOn(cx) }
 // Render implements Node.
 func (s SystemSpinner) Render(cx *Scope) Node { return iosOrNothing(cx, s.TestID, s.native) }
 
+// iosOrNothing shows native where iOS's own controls are, and an empty view with testID elsewhere.
+func iosOrNothing(cx *Scope, testID string, native func(*Scope) Node) Node {
+	return Show{When: func() bool { return iosControlsOn(cx) }, Then: native,
+		Else: func(*Scope) Node { return View{Style: Style{Display: DisplayNone}, TestID: testID} }}
+}
+
 func (s SystemSpinner) native(cx *Scope) Node {
 	return Native{Component: driver.SpinnerComponent, Style: s.Style, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID, role: RoleProgressBar, control: true,
 		PropsFunc: func() map[string]any {
@@ -93,7 +119,7 @@ func (s SystemSpinner) native(cx *Scope) Node {
 		}}
 }
 
-// SystemProgress is the platform's own bar of how far a task is: a UIProgressView on iOS and an NSProgressIndicator on macOS, native components the backends register; ui.Progress and ui.Meter show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemProgressAvailable says whether it shows.
+// SystemProgress is the platform's own bar of how far a task is: a UIProgressView on iOS, an NSProgressIndicator on macOS, or a Material 3 linear progress indicator on Android; a native component the backend registers. ui.Progress and ui.Meter show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemProgressAvailable says whether it shows.
 type SystemProgress struct {
 	// Value is from 0 to 1.
 	Value func() float64
@@ -105,11 +131,13 @@ type SystemProgress struct {
 	TestID    string
 }
 
-// SystemProgressAvailable reports whether the platform has a SystemProgress: macOS, or iOS (not a watch or a TV).
-func SystemProgressAvailable(cx *Scope) bool { return systemControlsOn(cx) }
+// SystemProgressAvailable reports whether the platform has a SystemProgress: macOS, iOS (not a watch or a TV), or Android.
+func SystemProgressAvailable(cx *Scope) bool { return systemBasicControlsOn(cx) }
 
 // Render implements Node.
-func (p SystemProgress) Render(cx *Scope) Node { return systemOrNothing(cx, p.TestID, p.native) }
+func (p SystemProgress) Render(cx *Scope) Node {
+	return systemBasicOrNothing(cx, p.TestID, p.native)
+}
 
 func (p SystemProgress) native(cx *Scope) Node {
 	return Native{Component: driver.ProgressComponent, Style: p.Style, Label: p.Label, LabelFunc: p.LabelFunc, TestID: p.TestID, role: RoleProgressBar, control: true,
@@ -118,10 +146,17 @@ func (p SystemProgress) native(cx *Scope) Node {
 			if p.Value != nil {
 				value = min(max(p.Value(), 0), 1)
 			}
+			var track Color
 			if p.Tint != nil {
 				tint = p.Tint()
+			} else {
+				pal := cx.Palette()
+				track, _ = pal.Color("systemContainer")
+				if track == 0 {
+					track, _ = pal.Color("accentContainer")
+				}
 			}
-			return map[string]any{"value": value, "tint": cx.ResolveColor(tint)}
+			return map[string]any{"value": value, "tint": cx.ResolveColor(tint), "track": track, "dark": cx.Dark()}
 		}}
 }
 

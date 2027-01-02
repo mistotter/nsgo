@@ -18,7 +18,7 @@ type Adapt struct {
 	// context menus and dropdowns as sheets from the bottom, and a
 	// CommandDialog of no fixed width.
 	Compact CompactMode
-	// System gives controls the platform's own: a Switch is macOS's, iOS's or Android's (core.SystemSwitch), on macOS and iOS a Button, an IconButton, a Menu, a Select, segmented Tabs, a Progress and a Meter are AppKit's or UIKit's (with Liquid Glass from macOS 26 and iOS 26), and on iOS a ContextMenu, a Spinner, a Slider, a touch NumberInput's stepper, a DatePicker and a TimeField are UIKit's, a FormList with its FormSections and FormRows is UIKit's table, and a FormSection elsewhere has the measures and type of the system's inset grouped lists. One that asks for what the platform's lacks, as each says, keeps ui's look.
+	// System gives controls the platform's own: a Switch is macOS's, iOS's or Android's (core.SystemSwitch); on macOS and iOS a Button, an IconButton, a Menu, a Select, segmented Tabs, a Progress and a Meter are AppKit's or UIKit's, and on iOS a ContextMenu, Spinner, Slider, touch NumberInput's stepper, DatePicker and TimeField are UIKit's, while a FormList with its FormSections and FormRows is UIKit's table. On Android with SystemOn, buttons, icon buttons, menus, selects, segmented Tabs, Progress and Meter are Material 3's. One that asks for what the platform's lacks, as each says, keeps ui's look.
 	System SystemMode
 }
 
