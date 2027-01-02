@@ -352,6 +352,7 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 			slot := w.bindingSlot[i]
 			switch b.Kind {
 			case shaderir.BindingUniformBuffer:
+				vec4Count := max((b.Type.StorageSizeBytes()+15)/16, 1)
 				if supportsCompute {
 					out.WriteString("layout(std140, binding = ")
 					writeInt(&out, int(slot))
@@ -360,9 +361,11 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 					out.WriteString("layout(std140) uniform UB")
 				}
 				writeInt(&out, i)
-				out.WriteString(" {\n\t")
-				w.writeDeclVarPrefix(&out, b.Type, "B", i)
-				out.WriteString(";\n};\n")
+				out.WriteString(" {\n\tuvec4 B")
+				writeInt(&out, i)
+				out.WriteByte('[')
+				writeInt(&out, vec4Count)
+				out.WriteString("];\n};\n")
 			case shaderir.BindingStorageBufferRead:
 				out.WriteString("layout(std430, binding = ")
 				writeInt(&out, int(slot))
@@ -518,6 +521,10 @@ func CompilePipelineWithOptions(p *shaderir.Program, version GLSLVersion, opts P
 			}
 		}
 		out.WriteByte('\n')
+		w.writeUniformPrimHelpers(&out)
+		if w.uniformFuncsBuf.Len() > 0 {
+			out.WriteString(w.uniformFuncsBuf.String())
+		}
 		out.WriteString(helpers.String())
 		out.WriteString(body.String())
 		return strings.TrimSpace(out.String()) + "\n"
@@ -571,20 +578,24 @@ func (w *pipeWriter) storageCoordType(texIdx int) string {
 }
 
 type pipeWriter struct {
-	p                 *shaderir.Program
-	version           GLSLVersion
-	precise           bool
-	preciseExt        string
-	computeIntImmZero bool
-	usesDrawBase      bool
-	structNames       map[string]string
-	structTypes       []shaderir.Type
-	bindingSlot       []uint32
-	uniformBlocks     []UniformBlockSlot
-	storageBuffers    []StorageBufferSlot
-	storageImages     []StorageImageSlot
-	samplerPairs      []SamplerPair
-	pairByKey         map[[2]int]string
+	p                  *shaderir.Program
+	version            GLSLVersion
+	precise            bool
+	preciseExt         string
+	computeIntImmZero  bool
+	usesDrawBase       bool
+	structNames        map[string]string
+	structTypes        []shaderir.Type
+	bindingSlot        []uint32
+	uniformBlocks      []UniformBlockSlot
+	storageBuffers     []StorageBufferSlot
+	storageImages      []StorageImageSlot
+	samplerPairs       []SamplerPair
+	pairByKey          map[[2]int]string
+	uniformWordHelpers map[int]bool
+	uniformVec2Helpers map[int]bool
+	uniformLoadHelpers map[uniformHelperKey]string
+	uniformFuncsBuf    strings.Builder
 
 	funcsByIndex map[int]*shaderir.Func
 	defs         []fnSpec
@@ -1792,6 +1803,12 @@ func (w *pipeWriter) emitExpr(e shaderir.Expr, stage string) string {
 }
 
 func (w *pipeWriter) writeExpr(out *strings.Builder, e *shaderir.Expr, stage string) {
+	if e.Type == shaderir.BindingVariable || e.Type == shaderir.FieldSelector || e.Type == shaderir.Index {
+		if r, ok := w.uniformRef(e, stage); ok {
+			w.writeUniformLoad(out, r)
+			return
+		}
+	}
 	switch e.Type {
 	case shaderir.NumberExpr:
 		writeGLSLConstLit(out, e.Const, e.Unsigned)

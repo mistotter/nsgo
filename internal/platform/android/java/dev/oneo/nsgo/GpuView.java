@@ -1798,7 +1798,7 @@ final class GpuView extends TextureView implements TextureView.SurfaceTextureLis
                 if (outOfMemory) break;
                 int target = chooseBufferTarget(usage);
                 long allocSize = size;
-                if ((usage & BUF_UNIFORM) != 0 && (usage & BUF_STORAGE) == 0 && allocSize > 0) {
+                if ((usage & BUF_UNIFORM) != 0 && allocSize > 0) {
                     allocSize = Math.max((allocSize + 15L) & ~15L, 16L);
                 }
                 int[] ids = new int[1];
@@ -3527,7 +3527,7 @@ final class GpuView extends TextureView implements TextureView.SurfaceTextureLis
                     }
                 }
                 long sz = entry.size > 0 ? entry.size : (buf.size - off);
-                if (off == 0 && sz >= buf.size) {
+                if (off == 0 && sz >= buf.size && buf.allocSize == buf.size) {
                     GLES30.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, sb.slot, buf.glId);
                 } else if (off < buf.size && sz > 0) {
                     if (off + sz > buf.size) sz = buf.size - off;
