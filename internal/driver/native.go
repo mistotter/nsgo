@@ -269,10 +269,10 @@ const SplitViewComponent = "nsgo/split-view"
 // Android's palette colors; it emits "change" with the value the user chose.
 const SwitchComponent = "nsgo/switch"
 
-// ButtonComponent is the native component iOS and Android register for core.SystemButton: a UIButton on iOS or a Material 3 button on Android. Its props are "title", "icon" (a MenuIcon), "symbol", "variant" ("glass", "prominent" or "plain"), "tint" and, for a prominent one, "onTint" (Colors), "size" ("small" or "large"), "disabled", "busy", "popUp", "alignStart", "flushEnd", "semibold" and "fontScale", whose change has it measured again, plus Android's appearance and tonal container colors; ItemViewMenu gives iOS's its menu, and Android opens a popup menu on press. It emits "press".
+// ButtonComponent is the native component iOS, macOS and Android register for core.SystemButton: a UIButton on iOS, an NSButton or NSPopUpButton on macOS, or a Material 3 button on Android. Its props are "title", "icon" (a MenuIcon), "symbol", "variant" ("glass", "prominent" or "plain"), "tint" and, for a prominent one, "onTint" (Colors), "size" ("small" or "large"), "disabled", "busy", "popUp", "alignStart", "flushEnd", "semibold" and "fontScale", whose change has it measured again, plus Android's appearance and tonal container colors; ItemViewMenu gives the Apple controls their menu, and Android opens a popup menu on press. It emits "press".
 const ButtonComponent = "nsgo/button"
 
-// SegmentedComponent is the native component iOS and Android register for core.SystemSegmented: a UISegmentedControl on iOS or a Material 3 segmented button on Android. Its props are "items" ([]SegmentItem), "selectedIndex" (negative for none), "disabled" and "fontScale", as ButtonComponent's, plus Android's appearance and palette colors; it emits "change" with the index the user chose, an int.
+// SegmentedComponent is the native component iOS, macOS and Android register for core.SystemSegmented: a UISegmentedControl on iOS, an NSSegmentedControl on macOS, or a Material 3 segmented button on Android. Its props are "items" ([]SegmentItem), "selectedIndex" (negative for none), "disabled" and "fontScale", as ButtonComponent's, plus Android's appearance and palette colors; it emits "change" with the index the user chose, an int.
 const SegmentedComponent = "nsgo/segmented"
 
 // SegmentItem is a choice of a SegmentedComponent: its Title, or without one its Icon.
@@ -282,7 +282,7 @@ type SegmentItem struct {
 	Disabled bool
 }
 
-// ProgressComponent is the native component iOS and Android register for core.SystemProgress: a UIProgressView on iOS or a Material 3 linear progress indicator on Android. Its props are "value", from 0 to 1, and "tint", a Color, plus Android's appearance and track color.
+// ProgressComponent is the native component iOS, macOS and Android register for core.SystemProgress: a UIProgressView on iOS, an NSProgressIndicator on macOS, or a Material 3 linear progress indicator on Android. Its props are "value", from 0 to 1, and "tint", a Color, plus Android's appearance and track color.
 const ProgressComponent = "nsgo/progress"
 
 // SpinnerComponent is the native component iOS registers for core.SystemSpinner: a UIActivityIndicatorView. Its props are "size" ("large", else the regular one) and "tint", a Color, the system's gray when 0.

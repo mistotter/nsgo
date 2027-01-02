@@ -14,7 +14,7 @@ const (
 	SystemButtonPlain
 )
 
-// SystemButton is the platform's own button: a UIButton on iOS or a Material 3 button on Android, a native component the backend registers; ui.Button, ui.IconButton, ui.Menu and ui.Select show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemButtonAvailable says whether it shows. Its size is the system's where the style leaves it open.
+// SystemButton is the platform's own button: a UIButton on iOS, an NSButton or NSPopUpButton on macOS, or a Material 3 button on Android; a native component the backend registers. ui.Button, ui.IconButton, ui.Menu and ui.Select show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemButtonAvailable says whether it shows. Its size is the system's where the style leaves it open.
 type SystemButton struct {
 	Ref        *Ref
 	LabelledBy []*Ref
@@ -50,23 +50,28 @@ type SystemButton struct {
 	TestIDFunc func() string
 }
 
-// SystemButtonAvailable reports whether the platform has a SystemButton: iOS (not a watch or a TV) or Android.
+// SystemButtonAvailable reports whether the platform has a SystemButton: macOS, iOS (not a watch or a TV), or Android.
 func SystemButtonAvailable(cx *Scope) bool { return systemBasicControlsOn(cx) }
 
-// systemControlsOn reports whether the backend registers the system controls iOS alone has.
-func systemControlsOn(cx *Scope) bool {
+// iosControlsOn reports whether the backend registers the system controls iOS alone has.
+func iosControlsOn(cx *Scope) bool {
 	env := cx.Env()
 	return env.host() == OSIOS && env.Idiom() != IdiomWatch && env.Idiom() != IdiomTV
 }
 
-// systemBasicControlsOn reports whether the backend registers SystemButton, SystemSegmented and SystemProgress: iOS (not a watch or a TV) or Android.
+// systemControlsOn reports whether the backend registers the system controls macOS and iOS share.
+func systemControlsOn(cx *Scope) bool {
+	return cx.Env().host() == OSMacOS || iosControlsOn(cx)
+}
+
+// systemBasicControlsOn reports whether the backend registers SystemButton, SystemSegmented and SystemProgress: macOS, iOS (not a watch or a TV), or Android.
 func systemBasicControlsOn(cx *Scope) bool {
 	env := cx.Env()
 	os := env.host()
-	return os == OSAndroid || (os == OSIOS && env.Idiom() != IdiomWatch && env.Idiom() != IdiomTV)
+	return os == OSAndroid || systemControlsOn(cx)
 }
 
-// systemOrNothing shows native where iOS system controls are available, and an empty view with testID elsewhere.
+// systemOrNothing shows native where macOS and iOS system controls are available, and an empty view with testID elsewhere.
 func systemOrNothing(cx *Scope, testID string, native func(*Scope) Node) Node {
 	return Show{When: func() bool { return systemControlsOn(cx) }, Then: native,
 		Else: func(*Scope) Node { return View{Style: Style{Display: DisplayNone}, TestID: testID} }}
@@ -105,8 +110,21 @@ func (b SystemButton) native(cx *Scope) Node {
 		ref = &Ref{}
 	}
 	env := cx.Env()
+	menu := b.Menu
+	if menu != nil {
+		raw := menu
+		menu = func() []MenuItem {
+			items := raw()
+			if hasMenuIcon(items) {
+				if t := cx.tree(); t != nil {
+					enableService(t, driver.MenuIconEnabler.EnableMenuIcons)
+				}
+			}
+			return items
+		}
+	}
 	return Native{Component: driver.ButtonComponent, Style: b.Style, LabelFunc: label, TestID: b.TestID, testIDFunc: b.TestIDFunc,
-		Ref: ref, LabelledBy: b.LabelledBy, Invalid: b.Invalid, role: RoleButton, control: true, menu: b.Menu,
+		Ref: ref, LabelledBy: b.LabelledBy, Invalid: b.Invalid, role: RoleButton, control: true, menu: menu,
 		PropsFunc: func() map[string]any {
 			props := map[string]any{"title": title(), "variant": systemButtonVariants[min(b.Variant, SystemButtonPlain)],
 				"disabled": b.Disabled != nil && b.Disabled(), "busy": b.Busy != nil && b.Busy(), "popUp": b.PopUp, "alignStart": b.AlignStart, "flushEnd": b.FlushEnd,
@@ -175,3 +193,15 @@ func (nn *nativeNode) paintsButton() bool {
 }
 
 var systemButtonVariants = [...]string{SystemButtonGlass: "glass", SystemButtonProminent: "prominent", SystemButtonPlain: "plain"}
+
+func hasMenuIcon(items []MenuItem) bool {
+	for _, it := range items {
+		if !it.Separator && !it.Icon.Empty() {
+			return true
+		}
+		if len(it.Items) > 0 && hasMenuIcon(it.Items) {
+			return true
+		}
+	}
+	return false
+}

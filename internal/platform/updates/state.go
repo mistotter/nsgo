@@ -46,6 +46,10 @@ type Config struct {
 	// package manager (UpdateActionNone), which reports the distribution
 	// channel.
 	Declined bool
+	// DeferConfirmation keeps a newly launched updated bundle unconfirmed until the app explicitly calls updater.ConfirmStartup, instead of confirming automatically on the first frame (macOS).
+	DeferConfirmation bool
+	// FailedVersion and FailedBuild name a release that crashed on launch and was rolled back (macOS), read from the marker beside the bundle at launch.
+	FailedVersion, FailedBuild string
 }
 
 // Decide keeps in as c's Origin and has decide, the app's update policy, choose its Action, taking the release's page for one the copy cannot take (driver.UpdateOrigin.Can), and turns it into c's Store, PageOnly or Declined.
@@ -138,7 +142,7 @@ func (c Config) State(appStore bool) driver.UpdaterState {
 	}
 	checks := managed == driver.UpdateManagedSelf || managed == driver.UpdateManagedPage
 	return driver.UpdaterState{Managed: managed, Store: c.Store, AutomaticChecks: c.Automatic && checks, AutomaticDownloads: c.AutomaticDownloads && managed == driver.UpdateManagedSelf,
-		CheckInterval: c.Interval, Origin: c.Origin, Mirrors: c.Mirrors}
+		CheckInterval: c.Interval, Origin: c.Origin, Mirrors: c.Mirrors, FailedVersion: c.FailedVersion, FailedBuild: c.FailedBuild}
 }
 
 // Reply is the answer to a check before it reads anything: the app, its running version and who updates it.

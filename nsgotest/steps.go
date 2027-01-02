@@ -236,7 +236,7 @@ func (a *App) pressAt(v *View, at driver.Point, index int, mods driver.Modifiers
 			a.target.prepareKeyboard()
 		}
 		a.target.press(at, 0, mods)
-		if runtime.GOOS == "ios" || a.env != nil && a.env.OS == core.OSIOS {
+		if runtime.GOOS == "ios" || a.env != nil && (a.env.OS == core.OSIOS || a.env.OS == core.OSMacOS) {
 			a.recordViewMenu(v)
 		}
 		return
@@ -1651,6 +1651,14 @@ func (a *App) press(key, code string) {
 	if a.keyDown(keyMods, name, code, identity, repeat) {
 		a.keyMatcher.Reset()
 		return
+	}
+	// Editors taking text commands can keep their bindings installed while
+	// the input method has the keys. Escape still cancels the composition below.
+	if k != "escape" && a.env != nil && (a.env.OS == driver.OSMacOS || a.env.OS == driver.OSIOS) {
+		if v := a.focusedView(); v != nil && v.Input.ReportTextCommands && v.Composing != "" {
+			a.keyMatcher.Reset()
+			return
+		}
 	}
 	if modifierKey(name) && !repeat {
 		a.modifierMove()

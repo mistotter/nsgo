@@ -42,7 +42,7 @@ func (v MeterVariant) fill() core.Color {
 }
 
 // Meter is a horizontal meter of Value, from 0 to 1, in its Variant, with a
-// Marker at a limit when it is above 0. As Adapt.System says, on iOS and
+// Marker at a limit when it is above 0. As Adapt.System says, on macOS, iOS and
 // Android one without a Marker is the system's bar (core.SystemProgress).
 type Meter struct {
 	Value   func() float64

@@ -40,7 +40,7 @@ var (
 
 // Tabs picks one of Options: a tab list whose content the app shows beside
 // it, or a segmented control. One indicator marks the selected tab and
-// slides to the next, resizing to it. As Adapt.System says, on iOS a
+// slides to the next, resizing to it. As Adapt.System says, on macOS and iOS a
 // TabsSegmented one is the system's segmented control (core.SystemSegmented),
 // which shows an option's label, or its Icon when it has none, unless it sets
 // TabStyle or IndicatorStyle or an option in Options has Content.
