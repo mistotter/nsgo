@@ -130,6 +130,7 @@ var (
 	shcore = syscall.NewLazyDLL("shcore.dll")
 
 	systemParametersInfoW = user32.NewProc("SystemParametersInfoW")
+	getSysColor           = user32.NewProc("GetSysColor")
 	getLocaleInfoEx       = kernel32.NewProc("GetLocaleInfoEx")
 	globalMemoryStatusEx  = kernel32.NewProc("GlobalMemoryStatusEx")
 	dwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
@@ -268,6 +269,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 	} else {
 		frontmostInfo = frontmostApp()
 	}
+	highContrast := highContrastEnabled()
 
 	return driver.Environment{
 		LaunchedAtLogin:         w.opts.LaunchedAtLogin,
@@ -281,7 +283,8 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 		AccentColor:             systemAccentColor(),
 		FontScale:               float32(regDWORD(`Software\Microsoft\Accessibility`, "TextScaleFactor", 100)) / 100,
 		ReduceMotion:            !systemFlag(spiGetClientAreaAnimation, true),
-		IncreaseContrast:        highContrastEnabled(),
+		IncreaseContrast:        highContrast,
+		ContrastColors:          systemContrastColors(highContrast),
 		ScreenReader:            screenReaderRunning(),
 		KeyboardCues:            keyboardCuesSetting(systemFlag(spiGetKeyboardCues, false)),
 		DoubleClickInterval:     doubleClickInterval(),
@@ -437,6 +440,15 @@ func highContrastEnabled() bool {
 	hc := highContrast{Size: uint32(unsafe.Sizeof(highContrast{}))}
 	r, _, _ := systemParametersInfoW.Call(spiGetHighContrast, uintptr(hc.Size), uintptr(unsafe.Pointer(&hc)), 0)
 	return r != 0 && hc.Flags&hcfHighContrastOn != 0
+}
+
+func systemContrastColors(highContrast bool) *driver.ContrastColors {
+	return windowsContrastColors(highContrast, sysColorRef)
+}
+
+func sysColorRef(index int32) uint32 {
+	r, _, _ := getSysColor.Call(uintptr(index))
+	return uint32(r)
 }
 
 // displays reads the monitors in the virtual desktop, in the points monitorLayout lays them out in, as WindowFrame uses.
