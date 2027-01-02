@@ -289,11 +289,11 @@ func (w *window) wheelTouchpad(v *view, dx, dy float64, now time.Time, enterOver
 		if hi <= lo {
 			return at, 0, false, false, false
 		}
-		curOver := v.overshoot.axis(horizontal).pos
+		curOver := v.overshoot.axisPos(horizontal)
 		clampedOff, over := applyOvershootDelta(float64(at), curOver, float64(delta), float64(lo), float64(hi), overshootOK)
 		off := driver.Points(clampedOff)
 		movedAxis := off != at
-		if !movedAxis && !v.overshoot.axis(horizontal).active() && !enterOvershoot {
+		if !movedAxis && !v.overshoot.axisActive(horizontal) && !enterOvershoot {
 			return at, 0, false, false, false
 		}
 		sat := overshootOK && math.Abs(over) >= touchpadMaxOvershoot && over*float64(delta) > 0
@@ -321,11 +321,11 @@ func (w *window) wheelTouchpad(v *view, dx, dy float64, now time.Time, enterOver
 	}
 
 	overChanged := false
-	if hasX {
-		overChanged = v.overshoot.setDrag(true, newOverX, w.wheelGesture, now) || overChanged
+	if hasX && (v.overshoot != nil || math.Abs(newOverX) >= touchpadOvershootStop) {
+		overChanged = v.ensureOvershoot().setDrag(true, newOverX, w.wheelGesture, now) || overChanged
 	}
-	if hasY {
-		overChanged = v.overshoot.setDrag(false, newOverY, w.wheelGesture, now) || overChanged
+	if hasY && (v.overshoot != nil || math.Abs(newOverY) >= touchpadOvershootStop) {
+		overChanged = v.ensureOvershoot().setDrag(false, newOverY, w.wheelGesture, now) || overChanged
 	}
 	if !offsetMoved && !overChanged && !saturated {
 		return 0, false
@@ -409,9 +409,9 @@ func (w *window) wheelGlide(vx, vy float32) {
 		if hi <= lo {
 			return
 		}
-		if v.overshoot.axis(horizontal).active() {
+		if v.overshoot.axisActive(horizontal) {
 			if canOvershoot {
-				overshot = v.overshoot.releaseAxis(horizontal, *vel*1000, now) || overshot
+				overshot = v.ensureOvershoot().releaseAxis(horizontal, *vel*1000, now) || overshot
 			} else if v.overshoot.clearAxis(horizontal) {
 				w.changed(v)
 			}
@@ -419,7 +419,7 @@ func (w *window) wheelGlide(vx, vy float32) {
 			return
 		}
 		if canOvershoot && (*vel < 0 && at <= lo+0.5 || *vel > 0 && at >= hi-0.5) {
-			overshot = v.overshoot.releaseAxis(horizontal, *vel*1000, now) || overshot
+			overshot = v.ensureOvershoot().releaseAxis(horizontal, *vel*1000, now) || overshot
 			*vel = 0
 		}
 	}

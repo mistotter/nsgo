@@ -140,7 +140,7 @@ func (w *window) stepGlide(v *view, now time.Time) bool {
 		c := v.scrollConfig()
 		trigger := func(axis *scrollbar.Motion, horizontal bool) {
 			if hitAt, hitVel, ok := axis.EdgeHit(); ok && !now.Before(hitAt) {
-				changed, keep := v.overshoot.hitEdge(horizontal, float64(hitVel)*1000, hitAt, now)
+				changed, keep := v.ensureOvershoot().hitEdge(horizontal, float64(hitVel)*1000, hitAt, now)
 				if changed {
 					w.changed(v)
 				}

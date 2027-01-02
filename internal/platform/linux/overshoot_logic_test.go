@@ -176,6 +176,18 @@ func TestOvershootSpringMatchesGTK4Physics(t *testing.T) {
 		if _, keep := idle.step(t0.Add(2*time.Second), false); keep || idle.active() {
 			t.Fatalf("after idle spring: keep=%v active=%v", keep, idle.active())
 		}
+
+		// releaseHeld springs only held axes without disturbing an axis already springing.
+		var mixed scrollOvershoot
+		mixed.setDrag(true, 60, true, t0)
+		mixed.releaseAxis(true, 0, t0)
+		mixed.setDrag(false, 40, true, t0.Add(50*time.Millisecond))
+		if !mixed.releaseHeld(t0.Add(50 * time.Millisecond)) {
+			t.Fatal("releaseHeld did not release held y axis while x was springing")
+		}
+		if !mixed.x.spring || !mixed.y.spring || mixed.x.start != t0 || mixed.y.start != t0.Add(50*time.Millisecond) {
+			t.Fatalf("releaseHeld state = x:(%v,%v) y:(%v,%v)", mixed.x.spring, mixed.x.start, mixed.y.spring, mixed.y.start)
+		}
 	})
 }
 

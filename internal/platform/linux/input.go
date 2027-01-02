@@ -842,6 +842,7 @@ func scrollBeginCallback(_, data uintptr) {
 // wheelBegin stops any touchpad glide in flight and forgets the previous
 // scroll's targets so the new gesture finds its view anew.
 func (w *window) wheelBegin() {
+	w.letWheelGo()
 	w.stopWheelGlide()
 	w.wheeled = nil
 	w.wheelLast = time.Time{}
@@ -873,9 +874,9 @@ func (w *window) letWheelGo() {
 		if v.wheel.Turning() {
 			w.animate(v)
 		}
-		if v.overshoot.active() && !v.overshoot.x.spring && !v.overshoot.y.spring {
+		if v.overshoot.active() {
 			if w.touchpadOvershootEnabled(v) {
-				if v.overshoot.release(0, 0, time.Now()) {
+				if v.overshoot.releaseHeld(time.Now()) {
 					w.animate(v)
 				}
 			} else {

@@ -71,10 +71,9 @@ type view struct {
 	refreshing bool
 	glideShows bool
 	presented  bool
-	// The bar: whether its fade runs on the frame clock, its opacity, and when it last showed.
-	barTicking bool
-	barAlpha   float32
-	barShown   time.Time
+	// The bar: its opacity, when it last showed, and whether its fade runs on the frame clock.
+	barAlpha float32
+	barShown time.Time
 
 	// access is what GTK was last told of the view, and parts a canvas's
 	// named parts (access.go). focusable and editorFocusable cache what
@@ -86,6 +85,7 @@ type view struct {
 	pressAction     bool // widget has the press action (syncPressAction)
 	focusable       bool
 	editorFocusable bool
+	barTicking      bool
 
 	// A scroll view's configuration, content size, offset and zoom scale.
 	scroll    *driver.ScrollConfig
@@ -93,8 +93,8 @@ type view struct {
 	offset    driver.Point
 	zoom      float64
 	zooming   *zoomAnim
-	wheel     scrollbar.Wheel // a snapping view's wheel turns
-	overshoot scrollOvershoot // GtkScrolledWindow-style touchpad edge overshoot
+	wheel     scrollbar.Wheel  // a snapping view's wheel turns
+	overshoot *scrollOvershoot // GtkScrolledWindow-style touchpad edge overshoot
 	// applied counts the core's ItemScrollTo and ItemScrollBy items,
 	// reported with each offset; sticky are a scroll view's sticky cells,
 	// and laid and shift a sticky cell's frame from the core and how far
@@ -267,6 +267,13 @@ func (v *view) scrollConfig() *driver.ScrollConfig {
 		return &zeroScrollConfig
 	}
 	return v.scroll
+}
+
+func (v *view) ensureOvershoot() *scrollOvershoot {
+	if v.overshoot == nil {
+		v.overshoot = &scrollOvershoot{}
+	}
+	return v.overshoot
 }
 
 func (v *view) inputConfig() *driver.InputConfig {

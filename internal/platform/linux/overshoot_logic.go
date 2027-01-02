@@ -90,13 +90,13 @@ func capOvershootVelocity(x0, v0 float64) float64 {
 // damped spring-back state.
 type overshootAxis struct {
 	pos      float64
-	spring   bool
 	c1, c2   float64
 	tPeak    float64
 	sign     float64
 	start    time.Time
-	idleWait bool
 	lastAt   time.Time
+	spring   bool
+	idleWait bool
 }
 
 func (a *overshootAxis) active() bool {
@@ -205,29 +205,55 @@ type scrollOvershoot struct {
 }
 
 func (s *scrollOvershoot) axis(horizontal bool) *overshootAxis {
+	if s == nil {
+		return nil
+	}
 	if horizontal {
 		return &s.x
 	}
 	return &s.y
 }
 
+func (s *scrollOvershoot) axisPos(horizontal bool) float64 {
+	if ax := s.axis(horizontal); ax != nil {
+		return ax.pos
+	}
+	return 0
+}
+
+func (s *scrollOvershoot) axisActive(horizontal bool) bool {
+	if ax := s.axis(horizontal); ax != nil {
+		return ax.active()
+	}
+	return false
+}
+
 func (s *scrollOvershoot) offset() driver.Point {
+	if s == nil {
+		return driver.Point{}
+	}
 	return driver.Point{X: driver.Points(s.x.pos), Y: driver.Points(s.y.pos)}
 }
 
 func (s *scrollOvershoot) active() bool {
-	return s.x.active() || s.y.active()
+	return s != nil && (s.x.active() || s.y.active())
 }
 
 func (s *scrollOvershoot) animating() bool {
-	return s.x.animating() || s.y.animating()
+	return s != nil && (s.x.animating() || s.y.animating())
 }
 
 func (s *scrollOvershoot) resetGlideHits() {
+	if s == nil {
+		return
+	}
 	s.hitX, s.hitY = false, false
 }
 
 func (s *scrollOvershoot) clear() bool {
+	if s == nil {
+		return false
+	}
 	s.resetGlideHits()
 	cx := s.x.clear()
 	cy := s.y.clear()
@@ -235,6 +261,9 @@ func (s *scrollOvershoot) clear() bool {
 }
 
 func (s *scrollOvershoot) clearAxis(horizontal bool) bool {
+	if s == nil {
+		return false
+	}
 	if horizontal {
 		s.hitX = false
 		return s.x.clear()
@@ -253,12 +282,31 @@ func (s *scrollOvershoot) releaseAxis(horizontal bool, velSec float64, now time.
 }
 
 func (s *scrollOvershoot) release(vxSec, vySec float64, now time.Time) bool {
+	if s == nil {
+		return false
+	}
 	started := false
 	if s.x.active() {
 		started = s.x.startSpring(s.x.pos, vxSec, now) || started
 	}
 	if s.y.active() {
 		started = s.y.startSpring(s.y.pos, vySec, now) || started
+	}
+	return started
+}
+
+// releaseHeld starts a zero-velocity spring-back on any axis currently held in
+// drag overshoot without disrupting an axis that is already springing.
+func (s *scrollOvershoot) releaseHeld(now time.Time) bool {
+	if s == nil {
+		return false
+	}
+	started := false
+	if s.x.active() && !s.x.spring {
+		started = s.x.startSpring(s.x.pos, 0, now) || started
+	}
+	if s.y.active() && !s.y.spring {
+		started = s.y.startSpring(s.y.pos, 0, now) || started
 	}
 	return started
 }
@@ -286,6 +334,9 @@ func (s *scrollOvershoot) hitEdge(horizontal bool, velSec float64, hitAt, now ti
 }
 
 func (s *scrollOvershoot) step(now time.Time, holding bool) (changed, keep bool) {
+	if s == nil {
+		return false, false
+	}
 	cx, kx := s.x.step(now, holding)
 	cy, ky := s.y.step(now, holding)
 	return cx || cy, kx || ky

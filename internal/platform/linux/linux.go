@@ -3248,7 +3248,7 @@ func (w *window) wheel(at driver.Point, dx, dy float64, notches bool) {
 	}
 	w.stopWheelGlide()
 	if notches {
-		w.wheelGesture = false
+		w.letWheelGo()
 	}
 	under := scrollsAt(root, at, nil)
 	now := time.Now()
