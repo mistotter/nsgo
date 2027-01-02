@@ -1,34 +1,5 @@
 package driver
 
-import "sync"
-
-var boundNFC sync.Map // map[any]any
-
-// BindNFC binds a per-root synthetic NFC host for nsgotest to key
-// (a root *core.Scope) and returns a function that removes the binding.
-func BindNFC[B any](key any, host B) func() {
-	if key == nil {
-		return func() {}
-	}
-	boundNFC.Store(key, host)
-	return func() { boundNFC.Delete(key) }
-}
-
-// NFCFor returns the NFC host bound to key, or the zero value of B when none
-// is bound.
-func NFCFor[B any](key any) B {
-	var zero B
-	if key == nil {
-		return zero
-	}
-	v, ok := boundNFC.Load(key)
-	if !ok {
-		return zero
-	}
-	b, _ := v.(B)
-	return b
-}
-
 // nfcStream bridges package nfc to the Android Java runtime's NfcAdapter /
 // HostApduService outside any single view.
 var nfcStream serviceBridge

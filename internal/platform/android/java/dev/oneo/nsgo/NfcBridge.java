@@ -1,6 +1,7 @@
 package dev.oneo.nsgo;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
@@ -100,9 +101,15 @@ final class NfcBridge {
     private int activeReaderFlags = DEFAULT_READER_FLAGS;
     private int activeHceSessionID = 0;
     private List<String> activeHceAIDs = null;
+    private boolean closed = false;
+
+    // On the main thread.
     private boolean discoveryTechOverridden = false;
     private boolean foregroundDispatchActive = false;
-    private boolean closed = false;
+    /** The activity the sessions were last applied to, until it pauses. */
+    private Activity applied;
+    /** The class of the activity that hosts the app, which tells its next instance apart before a view attaches to it. */
+    private Class<?> hostClass;
 
     NfcBridge(Context context, Supplier<Activity> activitySupplier, Writer out) {
         this.appContext = context.getApplicationContext();
@@ -113,6 +120,33 @@ final class NfcBridge {
         this.ioThread.start();
         this.ioHandler = new Handler(ioThread.getLooper());
         NfcHceService.activeBridge = this;
+        if (appContext instanceof Application) ((Application) appContext).registerActivityLifecycleCallbacks(lifecycle);
+    }
+
+    /** Reader mode and the preferred HCE service belong to a resumed activity, so each one that hosts the app gets them anew. */
+    private final Application.ActivityLifecycleCallbacks lifecycle = new Application.ActivityLifecycleCallbacks() {
+        @Override public void onActivityResumed(Activity activity) {
+            if (activity == activitySupplier.get() || activity.getClass() == hostClass) resume(activity);
+        }
+
+        @Override public void onActivityPaused(Activity activity) {
+            if (activity != applied) return;
+            disableReaderModeOnUI();
+            unsetHcePreferredOnUI();
+            applied = null;
+        }
+
+        @Override public void onActivityCreated(Activity activity, Bundle state) {}
+        @Override public void onActivityStarted(Activity activity) {}
+        @Override public void onActivityStopped(Activity activity) {}
+        @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) {}
+        @Override public void onActivityDestroyed(Activity activity) {}
+    };
+
+    /** Remembers act as the activity the sessions are applied to. */
+    private void applyTo(Activity act) {
+        applied = act;
+        hostClass = act.getClass();
     }
 
     /** Dispatches one Protocol.EXT_NFC command without blocking the pipe reader thread. */
@@ -250,10 +284,13 @@ final class NfcBridge {
             activeReaderSessionID = sessionID;
             activeReaderFlags = effectiveFlags;
         }
-        mainHandler.post(() -> applyReaderMode(sessionID, effectiveFlags));
+        mainHandler.post(() -> applyReaderMode(activitySupplier.get(), sessionID, effectiveFlags));
     }
 
-    private void applyReaderMode(int sessionID, int flags) {
+    private void applyReaderMode(Activity act, int sessionID, int flags) {
+        synchronized (stateLock) {
+            if (closed || activeReaderSessionID != sessionID) return;
+        }
         NfcAdapter adapter = NfcAdapter.getDefaultAdapter(appContext);
         if (adapter == null) {
             sendError(REP_READER_ERROR, sessionID, ERR_UNSUPPORTED, "NFC is not supported on this device");
@@ -263,11 +300,11 @@ final class NfcBridge {
             sendError(REP_READER_ERROR, sessionID, ERR_DISABLED, "NFC is disabled");
             return;
         }
-        Activity act = activitySupplier.get();
         if (act == null || act.isFinishing() || act.isDestroyed()) {
             sendError(REP_READER_ERROR, sessionID, ERR_FAILED, "no active Android activity for NFC reader mode");
             return;
         }
+        applyTo(act);
         Bundle extras = new Bundle();
         extras.putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 250);
         try {
@@ -306,6 +343,12 @@ final class NfcBridge {
                 dos.writeInt(tagID);
                 dos.writeInt(maxLen);
                 out.write(Protocol.NFC_REPORT, bos.toByteArray());
+                synchronized (stateLock) {
+                    if (!closed) return;
+                }
+                // closeAll has already closed the tags it knew of.
+                openTags.remove(tagID);
+                isoDep.close();
             } catch (Throwable t) {
                 Log.w(TAG, "IsoDep connect failed", t);
                 try {
@@ -331,7 +374,7 @@ final class NfcBridge {
 
     private void disableReaderModeOnUI() {
         NfcAdapter adapter = NfcAdapter.getDefaultAdapter(appContext);
-        Activity act = activitySupplier.get();
+        Activity act = applied;
         if (adapter != null && act != null && !act.isDestroyed()) {
             try {
                 adapter.disableReaderMode(act);
@@ -382,10 +425,13 @@ final class NfcBridge {
             activeHceSessionID = sessionID;
             activeHceAIDs = aids;
         }
-        mainHandler.post(() -> applyHcePreferred(sessionID, aids));
+        mainHandler.post(() -> applyHcePreferred(activitySupplier.get(), sessionID, aids));
     }
 
-    private void applyHcePreferred(int sessionID, List<String> aids) {
+    private void applyHcePreferred(Activity act, int sessionID, List<String> aids) {
+        synchronized (stateLock) {
+            if (closed || activeHceSessionID != sessionID) return;
+        }
         NfcAdapter adapter = NfcAdapter.getDefaultAdapter(appContext);
         if (adapter == null || !appContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION)) {
             sendError(REP_HCE_ERROR, sessionID, ERR_UNSUPPORTED, "NFC HCE is not supported on this device");
@@ -395,11 +441,11 @@ final class NfcBridge {
             sendError(REP_HCE_ERROR, sessionID, ERR_DISABLED, "NFC is disabled");
             return;
         }
-        Activity act = activitySupplier.get();
         if (act == null || act.isFinishing() || act.isDestroyed()) {
             sendError(REP_HCE_ERROR, sessionID, ERR_FAILED, "no active Android activity for HCE");
             return;
         }
+        applyTo(act);
         try {
             CardEmulation ce = CardEmulation.getInstance(adapter);
             ComponentName svc = new ComponentName(appContext, NfcHceService.class);
@@ -479,7 +525,7 @@ final class NfcBridge {
 
     private void unsetHcePreferredOnUI() {
         NfcAdapter adapter = NfcAdapter.getDefaultAdapter(appContext);
-        Activity act = activitySupplier.get();
+        Activity act = applied;
         if (adapter != null && act != null && !act.isDestroyed()) {
             clearHceDispatchSuppressionOnUI(adapter, act);
             try {
@@ -552,7 +598,7 @@ final class NfcBridge {
         out.write(Protocol.NFC_REPORT, bos.toByteArray());
     }
 
-    void onActivityResume() {
+    private void resume(Activity act) {
         int readerID, readerFlags, hceID;
         List<String> hceAIDs;
         synchronized (stateLock) {
@@ -563,16 +609,11 @@ final class NfcBridge {
             hceAIDs = activeHceAIDs;
         }
         if (hceID != 0) {
-            applyHcePreferred(hceID, hceAIDs);
+            applyHcePreferred(act, hceID, hceAIDs);
         }
         if (readerID != 0) {
-            applyReaderMode(readerID, readerFlags);
+            applyReaderMode(act, readerID, readerFlags);
         }
-    }
-
-    void onActivityPause() {
-        disableReaderModeOnUI();
-        unsetHcePreferredOnUI();
     }
 
     void closeAll() {
@@ -588,8 +629,10 @@ final class NfcBridge {
         }
         pendingHceReplies.clear();
         mainHandler.post(() -> {
+            if (appContext instanceof Application) ((Application) appContext).unregisterActivityLifecycleCallbacks(lifecycle);
             disableReaderModeOnUI();
             unsetHcePreferredOnUI();
+            applied = null;
         });
         ioHandler.post(() -> {
             for (Map.Entry<Integer, IsoDep> entry : openTags.entrySet()) {

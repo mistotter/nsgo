@@ -167,7 +167,7 @@ func (r *androidNFCReader) u32() (uint32, bool) {
 
 func (r *androidNFCReader) bytes() ([]byte, bool) {
 	n, ok := r.u32()
-	if !ok || int(n) > len(r.b) {
+	if !ok || uint64(n) > uint64(len(r.b)) {
 		return nil, false
 	}
 	out := make([]byte, n)

@@ -15,7 +15,7 @@ Apps import public packages; `internal/` is module-private ([boundaries](#bounda
 | `gpu`, `gpu/headless` | 3D rendering, WGSL compute and ray queries on native GPUs, WebGPU/WebGL 2 and software |
 | `i18n`, `icons/lucide`, `image/svg` | Locale catalogs, CLDR formatting/collation, Lucide icons and static SVG rasterizer |
 | `audio/*`, `microphone`, `camera`, `screencapture` | Sounds, players, `stream`, `sequence`, experimental `voice` 3A, input recording, camera frames and display/window capture |
-| `cloud`, `ble`, `gamepad`, `gameservices`, `attest` | Cloud KV/files, BlueZ LE/Classic, W3C gamepads, Game Center / Play Games (`verify`) and App Attest / Play Integrity (`appattest`) |
+| `cloud`, `ble`, `nfc`, `gamepad`, `gameservices`, `attest` | Cloud KV/files, BlueZ LE/Classic, Android ISO-DEP/HCE, W3C gamepads, Game Center / Play Games (`verify`) and App Attest / Play Integrity (`appattest`) |
 | `updater`, `updater/*` | Signed `nsgo-update.yaml` self-updater, `updatekey`, `updatehttp` and `component` staging |
 | `systemproxy` | The proxy of the system's settings for an app's `net/http` transports |
 | `widget`, `keyboard`, `miniprogram`, `apple`, `nativeext` | Widgets/Live Activities, custom keyboards, mini-program host APIs, GC-safe ObjC blocks/pools and desktop C-ABI extensions |

@@ -184,6 +184,7 @@ build:
 # android: { background_downloads: true }  # dataSync foreground service for cx.Download
 # android: { data_sync: true }  # generic dataSync foreground service for mobile.StartDataSync
 # android: { media_playback: true }  # mediaPlayback foreground service for cx.SetNowPlaying and background playback
+# android: { nfc_hce_aids: [F0010203040506] }  # the application identifiers package nfc's card emulation answers for (networking.md#nfc)
 # android: { push: unifiedpush }  # messages from the app's server through the UnifiedPush distributor the user installs, such as ntfy, for mobile.OnPush (push.md)
 # android: { fcm: { vapid: B..., endpoint: https://fcm.googleapis.com/fcm/send/ } }  # Google Play services or microG as one more distributor, over FCM Web Push directly or through a gateway (push.md)
 # android: { background_motion: true }  # explicit finite motion shortService; streams also need a notification title

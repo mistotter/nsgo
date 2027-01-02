@@ -71,7 +71,7 @@ const (
 // ReaderOptions configures an ISO-DEP reader session.
 type ReaderOptions struct {
 	// Flags selects NFC reader technologies. Zero uses
-	// FlagNFC_A | FlagSkipNDEFCheck | FlagNoPlatformSounds.
+	// FlagNFC_A | FlagNFC_B | FlagSkipNDEFCheck | FlagNoPlatformSounds.
 	Flags uint32
 	// OnTag is called on the engine goroutine when an ISO-DEP tag connects.
 	OnTag func(tag *IsoDepTag)
@@ -81,8 +81,9 @@ type ReaderOptions struct {
 
 // HostOptions configures an Android HCE session.
 type HostOptions struct {
-	// AIDs lists uppercase hex ISO 7816-4 Application Identifiers to serve
-	// (matching android.nfc_hce_aids in nsgo.yaml).
+	// AIDs lists the ISO 7816-4 Application Identifiers to serve, 5 to 16
+	// bytes each in hex. Empty serves android.nfc_hce_aids of nsgo.yaml, which
+	// must name at least one for the app to have a card emulation service.
 	AIDs []string
 	// OnAPDU is called on the engine goroutine for each incoming command APDU.
 	// Call reply with the response APDU bytes (including trailing SW1 SW2).
@@ -133,11 +134,19 @@ func (t *IsoDepTag) MaxTransceiveLength() int {
 	return t.maxLen
 }
 
-// Transceive sends one command APDU and waits for the response APDU.
+// Transceive sends one command APDU, of at most MaxTransceiveLength bytes, and
+// waits for the response APDU.
 // Safe to call from any goroutine.
 func (t *IsoDepTag) Transceive(ctx context.Context, apdu []byte) ([]byte, error) {
 	if t == nil || t.transceive == nil {
 		return nil, ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Android drops the link over a command that is too long.
+	if t.maxLen > 0 && len(apdu) > t.maxLen {
+		return nil, fmt.Errorf("nfc: APDU of %d bytes exceeds the tag's %d", len(apdu), t.maxLen)
 	}
 	return t.transceive(ctx, apdu)
 }
@@ -185,18 +194,36 @@ func StartReader(cx *core.Scope, opts ReaderOptions) (*ReaderSession, error) {
 
 // StartHostEmulation starts an HCE session bound to cx.
 func StartHostEmulation(cx *core.Scope, opts HostOptions) (*HostSession, error) {
+	aids := make([]string, len(opts.AIDs))
+	for i, aid := range opts.AIDs {
+		raw, err := decodeAID(aid)
+		if err != nil {
+			return nil, err
+		}
+		aids[i] = strings.ToUpper(hex.EncodeToString(raw))
+	}
+	opts.AIDs = aids
 	return startHostEmulation(cx, opts)
+}
+
+// decodeAID reads an AID of 5 to 16 bytes in hex.
+func decodeAID(aid string) ([]byte, error) {
+	raw, err := hex.DecodeString(strings.TrimSpace(aid))
+	if err != nil {
+		return nil, fmt.Errorf("nfc: invalid AID hex %q: %w", aid, err)
+	}
+	if len(raw) < 5 || len(raw) > 16 {
+		return nil, fmt.Errorf("nfc: AID %q must be 5 to 16 bytes", aid)
+	}
+	return raw, nil
 }
 
 // SelectAIDAPDU builds an ISO 7816-4 SELECT by DF Name (AID) command APDU:
 // 00 A4 04 00 <Lc> <AID> 00.
 func SelectAIDAPDU(aidHex string) ([]byte, error) {
-	raw, err := hex.DecodeString(strings.TrimSpace(aidHex))
+	raw, err := decodeAID(aidHex)
 	if err != nil {
-		return nil, fmt.Errorf("nfc: invalid AID hex %q: %w", aidHex, err)
-	}
-	if len(raw) < 5 || len(raw) > 16 {
-		return nil, fmt.Errorf("nfc: AID %q must be 5 to 16 bytes", aidHex)
+		return nil, err
 	}
 	apdu := make([]byte, 0, 6+len(raw))
 	apdu = append(apdu, 0x00, 0xA4, 0x04, 0x00, byte(len(raw)))

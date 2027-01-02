@@ -330,7 +330,11 @@ func handleAndroidNFCReport(payload []byte) {
 		if entry != nil && !entry.closed.Load() && entry.onError != nil {
 			err := mapAndroidNFCError(errCode, errMsg)
 			if entry.cx != nil {
-				entry.cx.Post(func() { entry.onError(err) })
+				entry.cx.Post(func() {
+					if !entry.closed.Load() {
+						entry.onError(err)
+					}
+				})
 			} else {
 				entry.onError(err)
 			}
@@ -349,7 +353,11 @@ func handleAndroidNFCReport(payload []byte) {
 		if entry != nil && !entry.closed.Load() && entry.onError != nil {
 			err := mapAndroidNFCError(errCode, errMsg)
 			if entry.cx != nil {
-				entry.cx.Post(func() { entry.onError(err) })
+				entry.cx.Post(func() {
+					if !entry.closed.Load() {
+						entry.onError(err)
+					}
+				})
 			} else {
 				entry.onError(err)
 			}

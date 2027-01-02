@@ -3,6 +3,7 @@ package nfc
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"testing"
 )
 
@@ -28,5 +29,20 @@ func TestAndroidWireCodecs(t *testing.T) {
 	tr := encodeAndroidTransceiveCmd(7, 9, []byte{0x00, 0xA4})
 	if tr[0] != androidNFCCmdTransceive || len(tr) != 15 {
 		t.Fatalf("transceive len = %d, want 15", len(tr))
+	}
+}
+
+func TestHostEmulationRefusesBadAIDs(t *testing.T) {
+	for _, aid := range []string{"", "1234", "F00102030405060", "not hex at all", "F0010203040506070809101112131415FF"} {
+		if s, err := StartHostEmulation(nil, HostOptions{AIDs: []string{aid}}); s != nil || err == nil || errors.Is(err, ErrUnsupported) {
+			t.Errorf("StartHostEmulation(%q) = %v, %v", aid, s, err)
+		}
+	}
+}
+
+func TestReportLengthsAreBounded(t *testing.T) {
+	r := androidNFCReader{b: []byte{0xFF, 0xFF, 0xFF, 0xFF, 1}}
+	if b, ok := r.bytes(); ok {
+		t.Errorf("read %d bytes of a report that holds one", len(b))
 	}
 }

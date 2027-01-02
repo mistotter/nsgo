@@ -132,6 +132,28 @@ apple:
       - _example._tcp
 ```
 
+## NFC
+
+The experimental `nfc` package talks to ISO-DEP (ISO 14443-4) cards and emulates one on Android. Every other target returns `nfc.ErrUnsupported`.
+
+```go
+session, err := nfc.StartReader(cx, nfc.ReaderOptions{
+	OnTag: func(tag *nfc.IsoDepTag) {
+		go func() {
+			defer tag.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			apdu, _ := nfc.SelectAIDAPDU("F0010203040506")
+			reply, err := tag.Transceive(ctx, apdu)
+			cx.Post(func() { show(reply, err) })
+		}()
+	},
+	OnError: func(err error) { failed.Set(err.Error()) }, // such as nfc.ErrDisabled
+})
+```
+
+`nfc.QueryState` says whether NFC is on and `nfc.OpenSettings` opens its settings. To act as a card, name the application identifiers in `android.nfc_hce_aids`, call `nfc.StartHostEmulation` and answer each command in `OnAPDU` with `reply`. Sessions end with the scope that started them, and pause while the app is in the background. Reading needs the `NFC` permission: add it to `android.permissions`, or set `android.nfc_hce_aids`, which brings it.
+
 ## Background downloads
 
 `cx.Download` keeps downloading while the app is in the background, on iOS, macOS and Android. Start it from a user action; Android also needs `android.background_downloads: true`.

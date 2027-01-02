@@ -3,6 +3,7 @@ package apk
 import (
 	"encoding/xml"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -23,18 +24,8 @@ func (m Manifest) hasNFCHCE() bool {
 }
 
 func (m Manifest) nfcXMLResourceID() uint32 {
-	id := xmlResourceID(m)
-	if m.networkPolicy() {
-		id++
-	}
-	if m.Game {
-		id++
-	}
-	id += uint32(len(m.Widgets))
-	if len(m.Shortcuts) > 0 {
-		id++
-	}
-	return id
+	at := slices.IndexFunc(m.xmlResources(), func(r xmlResource) bool { return r.name == nfcXMLName })
+	return xmlResourceID(m) + uint32(at)
 }
 
 func (m Manifest) nfcXMLResources() []xmlResource {
