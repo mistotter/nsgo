@@ -86,3 +86,37 @@ func TestEnvironmentLazyDefersFrontmostHooksAndCachesDisplays(t *testing.T) {
 		t.Fatal("unwatchFrontmost left EnvLazyFrontmost marked probed")
 	}
 }
+
+func TestReleaseFrontmostPosterSwitchesToRemainingWindow(t *testing.T) {
+	savedWindows := windows
+	windows = map[uintptr]*window{}
+	unwatchFrontmost()
+	t.Cleanup(func() {
+		unwatchFrontmost()
+		windows = savedWindows
+	})
+
+	w1 := &window{hwnd: 101}
+	w2 := &window{hwnd: 202}
+	windows[w1.hwnd] = w1
+	windows[w2.hwnd] = w2
+
+	registerFrontmostPoster(w1)
+	if frontmostPostWin != w1 {
+		t.Fatalf("frontmostPostWin = %p, want w1 (%p)", frontmostPostWin, w1)
+	}
+
+	delete(windows, w1.hwnd)
+	w1.hwnd = 0
+	releaseFrontmostPoster(w1)
+	if frontmostPostWin != w2 {
+		t.Fatalf("after releasing w1, frontmostPostWin = %p, want w2 (%p)", frontmostPostWin, w2)
+	}
+
+	delete(windows, w2.hwnd)
+	w2.hwnd = 0
+	releaseFrontmostPoster(w2)
+	if frontmostPostWin != nil || frontmostPost != nil {
+		t.Fatalf("after releasing last window, frontmostPostWin = %p, frontmostPost set = %v, want nil", frontmostPostWin, frontmostPost != nil)
+	}
+}

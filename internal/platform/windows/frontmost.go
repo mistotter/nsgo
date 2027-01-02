@@ -51,8 +51,9 @@ var (
 	// frontmostGen invalidates in-flight async lookups across unwatchFrontmost.
 	frontmostGen atomic.Uint64
 	// frontmostPost posts async name refinements back to the Win32 UI thread.
-	frontmostPostMu sync.Mutex
-	frontmostPost   func(func())
+	frontmostPostMu  sync.Mutex
+	frontmostPostWin *window
+	frontmostPost    func(func())
 )
 
 // frontmostApp returns the application in front, following it from the first call on.
@@ -99,14 +100,38 @@ func registerFrontmostPoster(w *window) {
 	frontmostPostMu.Lock()
 	defer frontmostPostMu.Unlock()
 	if w != nil && w.hwnd != 0 && !w.destroying && !w.destroyed {
+		frontmostPostWin = w
 		frontmostPost = w.post
 		return
 	}
-	if frontmostPost != nil {
+	if frontmostPost != nil && frontmostPostWin != nil && frontmostPostWin.hwnd != 0 && !frontmostPostWin.destroying && !frontmostPostWin.destroyed {
 		return
 	}
+	frontmostPostWin = nil
+	frontmostPost = nil
 	for _, candidate := range windows {
 		if candidate != nil && candidate.hwnd != 0 && !candidate.destroying && !candidate.destroyed {
+			frontmostPostWin = candidate
+			frontmostPost = candidate.post
+			return
+		}
+	}
+}
+
+// releaseFrontmostPoster moves async name posting off a closing window onto
+// another live window so multi-window sessions do not drop lookups when the
+// first window closes.
+func releaseFrontmostPoster(w *window) {
+	frontmostPostMu.Lock()
+	defer frontmostPostMu.Unlock()
+	if frontmostPostWin != w {
+		return
+	}
+	frontmostPostWin = nil
+	frontmostPost = nil
+	for _, candidate := range windows {
+		if candidate != nil && candidate != w && candidate.hwnd != 0 && !candidate.destroying && !candidate.destroyed {
+			frontmostPostWin = candidate
 			frontmostPost = candidate.post
 			return
 		}
@@ -126,6 +151,7 @@ func postFrontmostTask(fn func()) {
 func unwatchFrontmost() {
 	frontmostGen.Add(1)
 	frontmostPostMu.Lock()
+	frontmostPostWin = nil
 	frontmostPost = nil
 	frontmostPostMu.Unlock()
 	winProbed.And(^uint32(driver.EnvLazyFrontmost))

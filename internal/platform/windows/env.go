@@ -763,6 +763,7 @@ func (w *window) updateLifecycleEnvironment(updateHost bool) {
 	if !patchLifecycleEnv(&w.env, w.lifecycle()) {
 		return
 	}
+	w.followCursorPlay()
 	w.engine.SetEnvironment(w.env)
 	if shouldUpdateAppSurface(updateHost, true) {
 		w.updateAppSurface()
@@ -812,6 +813,9 @@ func (w *window) updateWindowStateEnvironment() {
 		return
 	}
 	w.devFrame.changed(w)
+	if lifecycleChanged {
+		w.followCursorPlay()
+	}
 	redock := w.dock.Edge != driver.WindowPlaceDefault && w.visible && displaysChanged
 	w.engine.SetEnvironment(w.env)
 	if shouldUpdateAppSurface(true, lifecycleChanged) {
@@ -820,6 +824,7 @@ func (w *window) updateWindowStateEnvironment() {
 	if redock {
 		w.placeDockedPanel()
 	}
+	w.updateSDRWhite()
 }
 
 func settingChangeSection(lParam uintptr) string {

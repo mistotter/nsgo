@@ -4784,6 +4784,8 @@ func (w *window) onDestroy(hwnd uintptr) {
 		}
 		resetDeviceLostRecovery()
 		releaseMainGfx()
+	} else {
+		releaseFrontmostPoster(w)
 	}
 	w.uninitOLE()
 	if w.primary {
