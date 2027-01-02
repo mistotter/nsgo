@@ -956,6 +956,9 @@ func (w *window) openSurface(cfg driver.SurfaceConfig) {
 			opts.Width, opts.Height = cfg.Frame.Width, cfg.Frame.Height
 		}
 	}
+	if normalWindow && child.parentWindow != nil && !cfg.Frame.Move {
+		child.armCenterOverParent()
+	}
 	child.devFrame.start(child)
 	child.setPointerEvents(cfg.PointerEvents)
 	child.env = child.environmentLazy()
