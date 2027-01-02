@@ -42,6 +42,9 @@ type picture struct {
 	// shared, when set, owns native and frames for every view showing
 	// this decode (picturecache.go).
 	shared *sharedPicture
+	// gainMap, when present, holds an Ultra HDR / ISO 21496-1 / Adobe XMP
+	// gain map decoded alongside a JPEG primary image.
+	gainMap *pictureGainMap
 }
 
 // animated reports whether the picture has frames to play.
@@ -204,17 +207,26 @@ func decodeCompressedPicture(c *driver.CompressedImage) (*picture, error) {
 // events are known.
 func (w *window) setImage(v *view, c *driver.ImageConfig) bool {
 	stillChanged := v.imageConfig().Still != c.Still
+	hdrChanged := v.imageConfig().HDR != c.HDR
 	v.image = c
 	changed := false
 	switch {
-	case sameSource(v.source.src, c.Source) && (!stillChanged || c.Source.Pixels != nil || c.Source.Offscreen != nil || c.Source.Compressed != nil):
+	case sameSource(v.source.src, c.Source) && (!stillChanged || c.Source.Pixels != nil || c.Source.Offscreen != nil || c.Source.Compressed != nil) &&
+		(!hdrChanged || !c.HDR || v.source.pic.hasGainMap() || c.Source.Pixels != nil || c.Source.Offscreen != nil || c.Source.Compressed != nil):
+		if hdrChanged {
+			w.syncImageHDRView(v)
+			w.redrawView(v)
+		}
 	case c.Source.Pixels != nil:
+		w.releaseImageHDR(v)
 		v.source.showPixels(c.Source)
 		w.redrawView(v)
 	case c.Source.Offscreen != nil:
+		w.releaseImageHDR(v)
 		v.source.reset(c.Source)
 		w.redrawView(v)
 	default:
+		w.releaseImageHDR(v)
 		v.source.reset(c.Source)
 		changed = true
 	}
@@ -262,6 +274,9 @@ func (w *window) load(v *view, s *imageSlot, report bool) {
 			s.load = nil
 			cancel()
 			s.pic = pic
+			if s == &v.source {
+				w.syncImageHDRView(v)
+			}
 			w.play(v, s)
 			if report {
 				size := driver.Size{Width: driver.Points(math.Round(float64(pic.size.Width))),
@@ -314,6 +329,9 @@ func (w *window) load(v *view, s *imageSlot, report bool) {
 			s.pic.free()
 			s.pic = pic
 			s.asked = max(pic.width, pic.height)
+			if s == &v.source {
+				w.syncImageHDRView(v)
+			}
 			w.play(v, s)
 			if report {
 				// An SVG's size is its intrinsic one in whole points.
@@ -364,23 +382,34 @@ func decodeImageGo(data []byte, still bool) (*picture, error) {
 // installed codec may read, such as TIFF, AVIF and HEIF, imagedecode
 // otherwise.
 func decodeRequestedImage(ctx context.Context, data []byte, request imageDecodeRequest) (*picture, error) {
+	var (
+		pic *picture
+		err error
+	)
 	if wicDisabled() {
-		return decodeWithImagedecode(data, request)
-	}
-	format := imagedecode.Sniff(data)
-	if format == imagedecode.Unknown {
-		return decodeWIC(ctx, data, request)
-	}
-	if wicStill(data) || format == imagedecode.GIF || (format == imagedecode.WebP && wicMayDecodeWebP()) {
-		pic, err := decodeWIC(ctx, data, request)
-		if err == nil {
-			return pic, nil
+		pic, err = decodeWithImagedecode(data, request)
+	} else {
+		format := imagedecode.Sniff(data)
+		if format == imagedecode.Unknown {
+			return decodeWIC(ctx, data, request)
 		}
-		if errors.Is(err, imagedecode.ErrTooLarge) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+		if wicStill(data) || format == imagedecode.GIF || (format == imagedecode.WebP && wicMayDecodeWebP()) {
+			pic, err = decodeWIC(ctx, data, request)
+			if err != nil && (errors.Is(err, imagedecode.ErrTooLarge) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				return nil, err
+			}
+		}
+		if pic == nil {
+			pic, err = decodeWithImagedecode(data, request)
 		}
 	}
-	return decodeWithImagedecode(data, request)
+	if err != nil || pic == nil {
+		return pic, err
+	}
+	if request.hdr && !pic.svg && len(pic.frames) == 1 && imagedecode.Sniff(data) == imagedecode.JPEG {
+		attachGainMap(ctx, pic, data)
+	}
+	return pic, nil
 }
 
 func decodeWithImagedecode(data []byte, request imageDecodeRequest) (*picture, error) {
@@ -422,7 +451,7 @@ func decodeImageFileRequest(ctx context.Context, lf imageload.LocalFile, request
 		return nil, imagedecode.ErrFormat
 	}
 	format := imagedecode.Sniff(head)
-	tryWIC := !wicDisabled() && format != imagedecode.SVG && format != imagedecode.KTX2
+	tryWIC := !wicDisabled() && format != imagedecode.SVG && format != imagedecode.KTX2 && !(request.hdr && format == imagedecode.JPEG)
 	if tryWIC && !request.still {
 		switch format {
 		case imagedecode.GIF, imagedecode.WebP:

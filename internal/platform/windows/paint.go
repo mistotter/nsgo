@@ -234,11 +234,12 @@ func (p *painter) snapTextMatrix(refX, refY float32) (matrix, bool) {
 	return m, true
 }
 
-// composed is a web view or HDR GPU view a pass reached.
+// composed is a web view, HDR GPU view, or HDR image view a pass reached.
 type composed struct {
-	web *webView
-	gpu *gpuView
-	at  placement
+	web    *webView
+	gpu    *gpuView
+	hdrImg *view
+	at     placement
 }
 
 // split is the layers a window's pass draws into (realize).
@@ -488,6 +489,29 @@ func (p *painter) placeGPU(gv *gpuView, world matrix, width, height, radius floa
 	}
 }
 
+// placeHDRImage records where an HDR image view's DirectComposition scRGB
+// portal sits in paint order so later siblings and overlays draw above it.
+func (p *painter) placeHDRImage(v *view, world matrix, width, height, radius float32) {
+	s := float64(p.scale)
+	m := world
+	m.e, m.f = m.e*s, m.f*s
+	if world.a == 1 && world.d == 1 && world.b == 0 && world.c == 0 {
+		m.e, m.f = math.Round(m.e), math.Round(m.f)
+	}
+	c := p.clipBounds()
+	sc := float32(s)
+	clip := rectF{max(c.left*sc, 0), max(c.top*sc, 0), min(c.right*sc, 1e7), min(c.bottom*sc, 1e7)}
+	w, h := int32(math.Round(float64(width)*s)), int32(math.Round(float64(height)*s))
+	if w <= 0 || h <= 0 || mapBounds(m, rectF{0, 0, float32(w), float32(h)}).intersect(clip).empty() {
+		return
+	}
+	p.composed = append(p.composed, composed{hdrImg: v, at: placement{m: m, width: w, height: h, clip: clip,
+		radius: radius * sc, alpha: p.alpha}})
+	if p.split != nil {
+		p.split.pending = true
+	}
+}
+
 // realize is called before something is drawn: after a web view, the pass
 // goes on in the next layer, made as needed, with its clips and layers
 // pushed again there.
@@ -724,12 +748,15 @@ func (w *window) frame() {
 		deviceLostSucceeded()
 		w.markPresented(w.appliedSeq)
 	}
+	if syncHDR, ok := winImageHDRPlace.Get(); ok {
+		syncHDR(w, g, p.composed)
+	}
 	if wh := webViews.Load(); wh != nil {
 		wh.composedPlaced(w, p.composed, layers)
 	} else if g := gpus.Load(); g != nil && w.composition != nil {
 		g.composedPlaced(w, p.composed, layers)
 	} else if w.composition != nil {
-		w.composition.arrange(nil, layers)
+		w.composedHDRPlaced(p.composed, layers)
 	}
 	if nh := natives.Load(); nh != nil {
 		nh.placeComponents(w, p.components)
@@ -774,6 +801,8 @@ func (w *window) composedPlaced(drawn []composed, layers []int) {
 					visuals = append(visuals, c.gpu.portal.outer)
 				}
 			}
+		} else if c.hdrImg != nil && c.hdrImg.hdrImage != nil && c.hdrImg.hdrImage.portal != nil {
+			visuals = append(visuals, c.hdrImg.hdrImage.portal.outer)
 		}
 	}
 	if w.composition != nil {
@@ -789,6 +818,20 @@ func (w *window) composedGPUPlaced(drawn []composed, layers []int) {
 			if c.gpu.portal != nil {
 				visuals = append(visuals, c.gpu.portal.outer)
 			}
+		} else if c.hdrImg != nil && c.hdrImg.hdrImage != nil && c.hdrImg.hdrImage.portal != nil {
+			visuals = append(visuals, c.hdrImg.hdrImage.portal.outer)
+		}
+	}
+	if w.composition != nil {
+		w.composition.arrange(visuals, layers)
+	}
+}
+
+func (w *window) composedHDRPlaced(drawn []composed, layers []int) {
+	visuals := make([]*comObject, 0, len(drawn))
+	for _, c := range drawn {
+		if c.hdrImg != nil && c.hdrImg.hdrImage != nil && c.hdrImg.hdrImage.portal != nil {
+			visuals = append(visuals, c.hdrImg.hdrImage.portal.outer)
 		}
 	}
 	if w.composition != nil {
@@ -888,6 +931,9 @@ func (w *window) lostHR(hr uint32) {
 		}
 	}
 	for _, other := range all {
+		if onLost, ok := winImageHDRDeviceLost.Get(); ok {
+			onLost(other)
+		}
 		if other.composition != nil {
 			other.composition.deviceLost()
 		}
@@ -1298,7 +1344,7 @@ func (p *painter) drawContent(v *view, s *driver.ViewStyle, world matrix) {
 	case driver.KindImage:
 		if own {
 			if draw, ok := winImageDraw.Get(); ok {
-				draw(p, v, s.TintColor, bounds)
+				draw(p, v, world, width, height, radius, s.TintColor, bounds)
 			}
 		}
 	case driver.KindCanvas:

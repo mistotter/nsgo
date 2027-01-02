@@ -332,6 +332,7 @@ type view struct {
 	// An image view's configuration, source and placeholder.
 	image               *driver.ImageConfig
 	source, placeholder imageSlot
+	hdrImage            *hdrImageSurface
 
 	// A canvas's drawing, and the command lists it plays into.
 	drawing     *driver.Drawing
@@ -581,8 +582,10 @@ type window struct {
 	gpuClosed  bool
 
 	// The main thread's.
-	views    []*view // index is NodeID
-	gpuViews map[driver.NodeID]*view
+	views             []*view // index is NodeID
+	gpuViews          map[driver.NodeID]*view
+	hdrImages         map[*view]bool
+	composedHDRImages []*view
 	// gpuPresent is the present mode the window's swap chain presents with, the least synchronized one its GPU views' latest presenting frames ask for (updateGPUPresent).
 	gpuPresent driver.GPUPresentMode
 	// watchingSDRWhite is whether sdrWhiteTimer runs (watchSDRWhite).
@@ -2884,6 +2887,9 @@ func (w *window) destroy(v *view) {
 	v.drawing.Release()
 	v.retired, v.moving, v.fading, v.drawing = false, nil, nil, nil
 	v.entering = time.Time{}
+	if closeHDR, ok := winImageHDRClose.Get(); ok {
+		closeHDR(w, v)
+	}
 	v.source.reset(driver.ImageSource{})
 	v.placeholder.reset(driver.ImageSource{})
 	v.deleted = true

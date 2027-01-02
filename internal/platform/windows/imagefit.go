@@ -24,6 +24,7 @@ type imageDecodeRequest struct {
 	density, scale float64
 	limit          int
 	nearest, still bool
+	hdr            bool
 }
 
 // asStored returns r for a picture decoded before it is turned upright from
@@ -140,7 +141,8 @@ func (w *window) imageDecodeRequest(v *view, s *imageSlot) imageDecodeRequest {
 	return imageDecodeRequest{mode: v.imageConfig().ResizeMode,
 		view:    v.frame.Size,
 		natural: s.src.Size, density: density(s.src.URI), scale: w.scale, limit: v.imageConfig().MaxPixels,
-		nearest: v.imageConfig().Sampling == driver.ImageSamplingNearest, still: v.imageConfig().Still}
+		nearest: v.imageConfig().Sampling == driver.ImageSamplingNearest, still: v.imageConfig().Still,
+		hdr: s == &v.source && v.imageConfig().HDR}
 }
 
 // refitPicture keeps the displayed picture while a size change of over a
@@ -209,6 +211,9 @@ func (w *window) refitPicture(v *view, s *imageSlot) {
 				return
 			}
 			s.refit(replacement)
+			if s == &v.source {
+				w.syncImageHDRView(v)
+			}
 			w.redrawView(v)
 		})
 	}()

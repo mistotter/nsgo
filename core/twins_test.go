@@ -46,6 +46,13 @@ func TestImageAndInputConfigTwinsSetTwicePanic(t *testing.T) {
 			want: "core.Image sets both Still and StillFunc",
 		},
 		{
+			name: "Image.HDR",
+			node: func() Node {
+				return Image{HDR: true, HDRFunc: func() bool { return false }}
+			},
+			want: "core.Image sets both HDR and HDRFunc",
+		},
+		{
 			name: "Input.Masked",
 			node: func() Node {
 				return Input{Masked: true, MaskedFunc: func() bool { return false }}

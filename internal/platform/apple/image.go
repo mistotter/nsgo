@@ -55,6 +55,12 @@ var (
 	keyWidth, keyHeight, keyTurn  uintptr
 	keyAlways, keyUpright, keyMax uintptr
 	keyDecodeNow                  uintptr
+	// HDR ImageIO decode options (macOS 14+ / iOS 17+ / tvOS 17+), 0 when unavailable.
+	keyDecodeRequest uintptr
+	valDecodeToHDR   uintptr
+	valDecodeToSDR   uintptr
+	// CGImageGetContentHeadroom (macOS 15+ / iOS 18+), nil when unavailable.
+	cgImageGetContentHeadroom func(uintptr) float32
 
 	ciOnce    sync.Once
 	ciContext objc.ID
@@ -125,6 +131,18 @@ func ensureImageIO() {
 		keyUpright = constant(io, "kCGImageSourceCreateThumbnailWithTransform")
 		keyMax = constant(io, "kCGImageSourceThumbnailMaxPixelSize")
 		keyDecodeNow = constant(io, "kCGImageSourceShouldCacheImmediately")
+		optConst := func(lib uintptr, name string) uintptr {
+			if sym, err := purego.Dlsym(lib, name); err == nil && sym != 0 {
+				return **(**uintptr)(unsafe.Pointer(&sym))
+			}
+			return 0
+		}
+		keyDecodeRequest = optConst(io, "kCGImageSourceDecodeRequest")
+		valDecodeToHDR = optConst(io, "kCGImageSourceDecodeToHDR")
+		valDecodeToSDR = optConst(io, "kCGImageSourceDecodeToSDR")
+		if sym, err := purego.Dlsym(cgLib, "CGImageGetContentHeadroom"); err == nil && sym != 0 {
+			purego.RegisterFunc(&cgImageGetContentHeadroom, sym)
+		}
 	})
 }
 
@@ -158,6 +176,7 @@ type request struct {
 	sampling driver.ImageSampling
 	limit    int  // the longest side to decode at, in pixels; 0 for none
 	still    bool // decode only the first frame
+	hdr      bool // decode HDR / gain-map images to high dynamic range
 	// space is the CGColorSpace of the view's screen, which an 8-bit decode
 	// is converted to (inSpace); 0 for none. A fetch holds it retained.
 	space uintptr
@@ -488,7 +507,7 @@ func decodeImageSource(src uintptr, r request) (decoded, error) {
 			return decoded{}, err
 		}
 	}
-	opts := thumbnailOptions(m)
+	opts := thumbnailOptions(m, r.hdr)
 	defer Release(opts)
 	img := cgImageSourceCreateThumbnail(src, 0, opts)
 	if img == 0 {
@@ -869,13 +888,20 @@ func imageSourceDimensions(src uintptr) (float64, float64, error) {
 	return w, h, nil
 }
 
-func thumbnailOptions(m float64) uintptr {
+func thumbnailOptions(m float64, hdr bool) uintptr {
 	keys := []uintptr{keyAlways, keyUpright, keyDecodeNow}
 	values := []uintptr{cfTrue, cfTrue, cfTrue}
 	if m > 0 {
 		n := float64Number(m)
 		defer Release(n)
 		keys, values = append(keys, keyMax), append(values, n)
+	}
+	if keyDecodeRequest != 0 {
+		if hdr && valDecodeToHDR != 0 {
+			keys, values = append(keys, keyDecodeRequest), append(values, valDecodeToHDR)
+		} else if !hdr && valDecodeToSDR != 0 {
+			keys, values = append(keys, keyDecodeRequest), append(values, valDecodeToSDR)
+		}
 	}
 	return dictionary(keys, values)
 }
@@ -924,6 +950,14 @@ func sameSource(a, b driver.ImageSource) bool {
 		a.Compressed.Same(b.Compressed) && a.Pixels == b.Pixels && a.Offscreen.Same(b.Offscreen) && a.Version == b.Version
 }
 
+// HDRImagePresenter displays an opt-in HDR image in a platform-native image
+// view (NSImageView on macOS 14+, UIImageView on iOS/tvOS 17+) whose
+// preferredImageDynamicRange toggles between standard (default) and high.
+type HDRImagePresenter interface {
+	Sync(hdr, active bool, img uintptr, bounds, fit CGRect, corners driver.ViewStyle, scale float64)
+	Close()
+}
+
 // ImageView shows an image view's source, and its placeholder until the
 // source arrives, in a picture layer framed at the fitted rectangle
 // inside a clipping layer it adds to the view's own, as NSH's does (the
@@ -939,6 +973,9 @@ type ImageView struct {
 	// AlphaChanged enables picture hit testing and invalidates a cached hit
 	// when the view shows a different image.
 	AlphaChanged func()
+	// HDR, when set by the macOS or iOS backend, presents opt-in HDR images
+	// through NSImageView / UIImageView with preferredImageDynamicRange.
+	HDR HDRImagePresenter
 
 	layer, picture, mask objc.ID
 	config               driver.ImageConfig
@@ -1019,6 +1056,8 @@ func (iv *ImageView) Configure(c *driver.ImageConfig) {
 		iv.pending, iv.quiet = true, true
 	} else if old.Still != c.Still && c.Source.Pixels == nil && c.Source.Offscreen == nil && c.Source.Compressed == nil {
 		iv.pending, iv.quiet = true, iv.source
+	} else if old.HDR != c.HDR && c.Source.Pixels == nil && c.Source.Offscreen == nil && c.Source.Compressed == nil {
+		iv.pending, iv.quiet = true, iv.source
 	}
 	iv.render(0)
 }
@@ -1028,7 +1067,7 @@ func (iv *ImageView) Configure(c *driver.ImageConfig) {
 func (iv *ImageView) SetStyle(vs *driver.ViewStyle) {
 	iv.corners = driver.ViewStyle{CornerRadius: vs.CornerRadius, Corners: vs.Corners, ContinuousCorners: vs.ContinuousCorners}
 	iv.setCorners()
-	if vs.TintColor != iv.tint {
+	if vs.TintColor != iv.tint || (iv.HDR != nil && iv.config.HDR) {
 		iv.tint = vs.TintColor
 		iv.render(0)
 	}
@@ -1092,7 +1131,7 @@ func redecode(reduced, shrinks bool, m, have float64) bool {
 
 func (iv *ImageView) request(ratio float64) request {
 	return request{mode: iv.config.ResizeMode, view: iv.bounds, ratio: ratio,
-		scale: uriScale(iv.config.Source.URI), blur: float64(iv.config.BlurRadius), sampling: iv.config.Sampling, limit: iv.config.MaxPixels, still: iv.config.Still,
+		scale: uriScale(iv.config.Source.URI), blur: float64(iv.config.BlurRadius), sampling: iv.config.Sampling, limit: iv.config.MaxPixels, still: iv.config.Still, hdr: iv.config.HDR,
 		space: iv.space}
 }
 
@@ -1216,6 +1255,7 @@ func (iv *ImageView) Start(ratio float64) {
 		iv.show(decoded{}, false, 0)
 		if hasSource(c.Placeholder) {
 			pr := r
+			pr.hdr = false
 			pr.scale = uriScale(c.Placeholder.URI)
 			Retain(pr.space)
 			go iv.fetch(ctx, n, c.Placeholder, pr, false, decodedCacheKey{}, false, true, alpha)
@@ -1368,9 +1408,28 @@ func (iv *ImageView) render(fade time.Duration) {
 		return
 	}
 	WithoutAnimation(func() {
-		iv.layer.Send(selSetFrame, Rect(0, 0, iv.bounds.Width, iv.bounds.Height))
+		boundsRect := Rect(0, 0, iv.bounds.Width, iv.bounds.Height)
+		iv.layer.Send(selSetFrame, boundsRect)
 		fit := iv.fitted()
 		iv.picture.Send(selSetFrame, fit)
+		scale := iv.shown.scale
+		if scale <= 0 {
+			scale = 1
+		}
+		useHDRView := iv.HDR != nil && iv.config.HDR && iv.source && iv.image != 0 &&
+			iv.tint == 0 && len(iv.shown.frames) <= 1 && iv.config.Sampling != driver.ImageSamplingNearest
+		if iv.HDR != nil {
+			iv.HDR.Sync(iv.config.HDR, useHDRView, iv.image, boundsRect, fit, iv.corners, scale)
+			iv.picture.Send(selSetHidden, useHDRView)
+		} else if objc.Send[bool](iv.picture, sel("respondsToSelector:"), sel("setWantsExtendedDynamicRangeContent:")) {
+			iv.picture.Send(sel("setWantsExtendedDynamicRangeContent:"), iv.config.HDR && iv.source && iv.tint == 0)
+		}
+		if useHDRView {
+			if removeFrom, _ := iv.frameAnim.sync(0, 0, false); removeFrom != 0 {
+				removeFrom.Send(selRemoveAnimationForKey, NSString(frameAnimationKey))
+			}
+			return
+		}
 		target := iv.picture
 		if iv.tint == 0 {
 			iv.picture.Send(selSetBackgroundColor, uintptr(0))
@@ -1410,10 +1469,6 @@ func (iv *ImageView) render(fade time.Duration) {
 			}
 		}
 		target.Send(selSetContentsGravity, NSString("resize"))
-		scale := iv.shown.scale
-		if scale <= 0 {
-			scale = 1
-		}
 		target.Send(selSetContentsScale, scale)
 	})
 }
@@ -1464,6 +1519,10 @@ func setImageSampling(ctx uintptr, sampling driver.ImageSampling) {
 
 // Close stops loading and lets the image go; the view is being deleted.
 func (iv *ImageView) Close() {
+	if iv.HDR != nil {
+		iv.HDR.Close()
+		iv.HDR = nil
+	}
 	ForgetHolder(iv.layer)
 	if iv.cancel != nil {
 		iv.cancel()

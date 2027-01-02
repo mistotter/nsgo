@@ -230,6 +230,7 @@ const (
 	epFadeDuration
 	epMaxPixels
 	epStill
+	epHDR
 	epHitTestAlpha
 	epOnLoadStart
 	epOnProgress
@@ -679,6 +680,7 @@ func PropFadeDuration(d time.Duration) ElementProp {
 }
 func PropMaxPixels(n int) ElementProp { return ElementProp{kind: epMaxPixels, num: uint64(n)} }
 func PropStill(v bool) ElementProp    { return ElementProp{kind: epStill, num: boolNum(v)} }
+func PropHDR(v bool) ElementProp      { return ElementProp{kind: epHDR, num: boolNum(v)} }
 func PropHitTestAlpha(a float32) ElementProp {
 	return ElementProp{kind: epHitTestAlpha, num: uint64(math.Float32bits(a))}
 }
@@ -2621,6 +2623,16 @@ func (t *Tree) applyElementProp(cx *Scope, n *node, prop ElementProp) elemDirty 
 			return 0
 		}
 		n.image.config.Still = v
+		return edTouch
+	case epHDR:
+		if n.kind != driver.KindImage {
+			return 0
+		}
+		v := prop.num != 0
+		if n.image.config.HDR == v {
+			return 0
+		}
+		n.image.config.HDR = v
 		return edTouch
 	case epHitTestAlpha:
 		if n.kind != driver.KindImage {

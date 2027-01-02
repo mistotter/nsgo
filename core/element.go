@@ -1456,6 +1456,14 @@ type Image struct {
 	// StillFunc, when set, is read instead of Still and followed as it
 	// changes, so an image reused for another picture switches in place.
 	StillFunc func() bool
+	// HDR enables high dynamic range display for HDR pictures (such as Ultra
+	// HDR / ISO 21496-1 gain-map JPEGs) up to the display's HDR headroom when
+	// the display is in HDR mode. SDR displays and non-HDR pictures remain
+	// unchanged. Default (false) displays pictures in standard dynamic range.
+	HDR bool
+	// HDRFunc, when set, is read instead of HDR and followed as it changes,
+	// so an image view toggles HDR display in place.
+	HDRFunc func() bool
 	// HitTestAlpha is the minimum picture opacity, from 0 to 1, at which
 	// a painted window takes the pointer on macOS, Windows and Linux.
 	// Zero counts the whole image view.

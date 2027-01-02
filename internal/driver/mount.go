@@ -1273,7 +1273,10 @@ type ImageConfig struct {
 	FadeDuration time.Duration
 	MaxPixels    int
 	// Still decodes only the first frame of animated images and plays no frame animation.
-	Still        bool
+	Still bool
+	// HDR enables high dynamic range display (such as Ultra HDR / ISO 21496-1
+	// gain-map pictures) up to the display's headroom when the display is in HDR.
+	HDR          bool
 	HitTestAlpha float32
 	// Position is the style's ObjectPosition: where the fitted image sits
 	// (ResizeMode.Fit). It travels with the image, not the ViewStyle.
@@ -2452,7 +2455,7 @@ func (a ModalAnimation) Duration() time.Duration {
 // Same reports whether a and b show the same image the same way.
 func (a ImageConfig) Same(b ImageConfig) bool {
 	return a.Source.Same(b.Source) && a.Placeholder.Same(b.Placeholder) && a.ResizeMode == b.ResizeMode && a.Sampling == b.Sampling &&
-		a.BlurRadius == b.BlurRadius && a.FadeDuration == b.FadeDuration && a.MaxPixels == b.MaxPixels && a.Still == b.Still && a.HitTestAlpha == b.HitTestAlpha && a.Position == b.Position
+		a.BlurRadius == b.BlurRadius && a.FadeDuration == b.FadeDuration && a.MaxPixels == b.MaxPixels && a.Still == b.Still && a.HDR == b.HDR && a.HitTestAlpha == b.HitTestAlpha && a.Position == b.Position
 }
 
 // ObjectPosition is where an image sits in its view once its ResizeMode

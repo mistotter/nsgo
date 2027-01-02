@@ -54,6 +54,9 @@ func inSpace(img, space uintptr) uintptr {
 	if cs == 0 || cs == space || cfEqual(cs, space) || cgImageGetBitsPerComponent(img) != 8 {
 		return img
 	}
+	if cgImageGetContentHeadroom != nil && cgImageGetContentHeadroom(img) > 1.0 {
+		return img
+	}
 	if cgColorSpaceModel(space) != 1 { // target bitmap context is RGB
 		return img
 	}

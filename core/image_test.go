@@ -713,6 +713,53 @@ func TestImageStillOptionPropagatesAndToggles(t *testing.T) {
 	}
 }
 
+func TestImageHDROptionPropagatesAndToggles(t *testing.T) {
+	var hdrSig *Signal[bool]
+	h := newHost(t, Size{Width: 200, Height: 200}, func(cx *Scope) Node {
+		hdrSig = NewSignal(cx, true)
+		return View{Children: []Node{
+			Image{TestID: "default", Source: Src("https://x/photo.jpg"), Style: Style{Width: Pt(50), Height: Pt(50)}},
+			Image{TestID: "hdr", Source: Src("https://x/photo.jpg"), HDR: true, Style: Style{Width: Pt(50), Height: Pt(50)}},
+			Image{TestID: "reactive", Source: Src("https://x/photo.jpg"), HDRFunc: hdrSig.Get, Style: Style{Width: Pt(50), Height: Pt(50)}},
+		}}
+	})
+	b := h.commit()
+	defID := h.find("default").id
+	hdrID := h.find("hdr").id
+	reactiveID := h.find("reactive").id
+	defCfg := pixelsItem(b, defID)
+	hdrCfg := pixelsItem(b, hdrID)
+	reactiveCfg := pixelsItem(b, reactiveID)
+	if defCfg == nil || defCfg.HDR {
+		t.Fatalf("default ImageConfig.HDR = %+v, want false", defCfg)
+	}
+	if hdrCfg == nil || !hdrCfg.HDR {
+		t.Fatalf("hdr ImageConfig.HDR = %+v, want true", hdrCfg)
+	}
+	if reactiveCfg == nil || !reactiveCfg.HDR {
+		t.Fatalf("reactive ImageConfig.HDR = %+v, want true", reactiveCfg)
+	}
+	if defCfg.Same(*hdrCfg) {
+		t.Fatal("ImageConfig.Same ignored HDR difference")
+	}
+
+	// Reactive HDRFunc toggle emits a fresh ItemImage with HDR=false.
+	hdrSig.Set(false)
+	if toggled := pixelsItem(h.commit(), reactiveID); toggled == nil || toggled.HDR {
+		t.Fatalf("toggled reactive ImageConfig = %+v, want HDR=false", toggled)
+	}
+	// Redundant commit with unchanged HDR emits no ItemImage.
+	if redundant := pixelsItem(h.commit(), reactiveID); redundant != nil {
+		t.Fatalf("unexpected redundant ItemImage: %+v", redundant)
+	}
+	// Direct setImage update toggles HDR=false on the static HDR node.
+	n := h.find("hdr")
+	h.tree.setImage(n, Image{TestID: "hdr", Source: Src("https://x/photo.jpg"), HDR: false, Style: Style{Width: Pt(50), Height: Pt(50)}})
+	if updated := pixelsItem(h.commit(), hdrID); updated == nil || updated.HDR {
+		t.Fatalf("updated ImageConfig = %+v, want HDR=false", updated)
+	}
+}
+
 func TestImageSourceHeadersSnapshotNormalizationAndKeep(t *testing.T) {
 	srcHdr := map[string]string{
 		"authorization": "Bearer secret-1",

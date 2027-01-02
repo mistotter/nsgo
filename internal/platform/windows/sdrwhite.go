@@ -51,7 +51,7 @@ func (w *window) sdrWhiteScale() float32 {
 	return sdrWhiteScale(w.env.Displays, w.env.DisplayID)
 }
 
-// updateSDRWhite gives w's GPU views the SDR white scale of the display w is on.
+// updateSDRWhite gives w's GPU views and HDR images the SDR white scale of the display w is on.
 func (w *window) updateSDRWhite() {
 	scale := w.sdrWhiteScale()
 	for _, v := range w.gpuViews {
@@ -59,12 +59,18 @@ func (w *window) updateSDRWhite() {
 			v.gpuView.ctrl.SetSDRWhiteScale(scale)
 		}
 	}
+	if syncHDR, ok := winImageHDRSync.Get(); ok {
+		syncHDR(w)
+	}
 }
 
 // watchSDRWhite runs sdrWhiteTimer while w has a view whose swapchain is in extended linear sRGB, and checks at once as it starts, as the level may have changed since w.env was read.
 func (w *window) watchSDRWhite() {
-	need := false
+	need := len(w.hdrImages) > 0
 	for _, v := range w.gpuViews {
+		if need {
+			break
+		}
 		if v != nil && !v.deleted && v.gpuView != nil && v.gpuView.ctrl != nil && v.gpuView.ctrl.swapColorSpace() == driver.GPUColorSpaceExtendedLinearSRGB {
 			need = true
 			break

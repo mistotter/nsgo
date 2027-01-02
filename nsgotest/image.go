@@ -17,6 +17,7 @@ type ImageConfig struct {
 	BlurRadius   core.Points
 	FadeDuration time.Duration
 	Still        bool
+	HDR          bool
 	HitTestAlpha float32
 	// Position locates the fitted image within its view.
 	Position core.ObjectPosition
@@ -35,6 +36,7 @@ func imageConfig(c driver.ImageConfig) ImageConfig {
 		BlurRadius:   c.BlurRadius,
 		FadeDuration: c.FadeDuration,
 		Still:        c.Still,
+		HDR:          c.HDR,
 		HitTestAlpha: c.HitTestAlpha,
 		Position:     c.Position,
 	}
@@ -55,6 +57,7 @@ func (c ImageConfig) imageConfig() driver.ImageConfig {
 		BlurRadius:   c.BlurRadius,
 		FadeDuration: c.FadeDuration,
 		Still:        c.Still,
+		HDR:          c.HDR,
 		HitTestAlpha: c.HitTestAlpha,
 		Position:     c.Position,
 	}

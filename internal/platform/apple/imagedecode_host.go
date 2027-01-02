@@ -55,7 +55,7 @@ func readImageIO(ctx context.Context, r raster.Request) (driver.DecodedImage, er
 	if r.Probe || ctx.Err() != nil {
 		return d, ctx.Err()
 	}
-	opts := thumbnailOptions(request{limit: r.MaxEdge}.maxPixels(w, h))
+	opts := thumbnailOptions(request{limit: r.MaxEdge}.maxPixels(w, h), false)
 	defer Release(opts)
 	img := cgImageSourceCreateThumbnail(src, 0, opts)
 	if img == 0 {

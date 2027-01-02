@@ -24,6 +24,7 @@ type decodedCacheKey struct {
 	mode     driver.ResizeMode
 	sampling driver.ImageSampling
 	still    bool
+	hdr      bool
 	limit    int
 	viewW    int
 	viewH    int
@@ -107,6 +108,7 @@ func makeDecodedKeyHashed(src driver.ImageSource, r request, sum *[32]byte) (dec
 		version:  src.Version,
 		sampling: r.sampling,
 		still:    r.still,
+		hdr:      r.hdr,
 		scale:    int(math.Round(scale * 100)),
 		space:    r.space,
 	}

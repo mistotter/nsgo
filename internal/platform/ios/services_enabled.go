@@ -87,6 +87,7 @@ func (*surface) EnableImages() {
 	apple.EnableHTTP(iosCacheDir)
 	images.Enable(func(s *surface, v *view) imageView {
 		iv := apple.NewImageView(v.native.Send(selLayer))
+		iv.HDR = newIOSHDRImagePresenter(v.native)
 		iv.Dispatch = v.report
 		iv.Changed = s.dirtyPictureInPictures
 		return iv

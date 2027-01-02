@@ -765,6 +765,10 @@ func (t *Tree) setImage(n *node, v Image) {
 	if v.StillFunc != nil {
 		still = v.StillFunc()
 	}
+	hdr := v.HDR
+	if v.HDRFunc != nil {
+		hdr = v.HDRFunc()
+	}
 	if n.image == nil {
 		n.ownExtra().image = &imageNode{}
 	}
@@ -773,7 +777,7 @@ func (t *Tree) setImage(n *node, v Image) {
 		t.markLayout(n)
 	}
 	n.image.config = driver.ImageConfig{Source: src, Placeholder: cloneImageSource(v.Placeholder), ResizeMode: v.ResizeMode,
-		Sampling: v.Sampling, BlurRadius: v.BlurRadius, FadeDuration: v.FadeDuration, MaxPixels: v.MaxPixels, Still: still, HitTestAlpha: alphaThreshold(v.HitTestAlpha)}
+		Sampling: v.Sampling, BlurRadius: v.BlurRadius, FadeDuration: v.FadeDuration, MaxPixels: v.MaxPixels, Still: still, HDR: hdr, HitTestAlpha: alphaThreshold(v.HitTestAlpha)}
 	t.restyled(n)
 }
 

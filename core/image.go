@@ -134,7 +134,7 @@ func (t *Tree) mountImage(cx *Scope, parent *node, v Image) {
 	}
 	n.ownExtra().image = &imageNode{config: driver.ImageConfig{Source: cloneImageSource(v.Source), Placeholder: cloneImageSource(v.Placeholder),
 		ResizeMode: v.ResizeMode, Sampling: v.Sampling, BlurRadius: v.BlurRadius, FadeDuration: v.FadeDuration,
-		MaxPixels: v.MaxPixels, Still: v.Still, HitTestAlpha: alphaThreshold(v.HitTestAlpha)}}
+		MaxPixels: v.MaxPixels, Still: v.Still, HDR: v.HDR, HitTestAlpha: alphaThreshold(v.HitTestAlpha)}}
 	if v.SourceFunc != nil {
 		cx.renderEffect(func() {
 			src := cloneImageSource(v.SourceFunc())
@@ -151,6 +151,14 @@ func (t *Tree) mountImage(cx *Scope, parent *node, v Image) {
 		cx.renderEffect(func() {
 			if still := v.StillFunc(); still != n.image.config.Still {
 				n.image.config.Still = still
+				t.mark(n)
+			}
+		})
+	}
+	if v.HDRFunc != nil {
+		cx.renderEffect(func() {
+			if hdr := v.HDRFunc(); hdr != n.image.config.HDR {
+				n.image.config.HDR = hdr
 				t.mark(n)
 			}
 		})

@@ -109,6 +109,7 @@ func (*surface) EnableImages() {
 	apple.EnableHTTP(macCacheDir)
 	images.Enable(func(v *view) imageView {
 		iv := apple.NewImageView(v.native.Send(selLayer))
+		iv.HDR = newMacHDRImagePresenter(v.native)
 		iv.Dispatch = v.report
 		iv.AlphaChanged = func() { v.surface.pointer.tested = false }
 		return iv

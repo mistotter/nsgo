@@ -147,6 +147,7 @@ var layers = []struct {
 	// Animated custom cursors' frames and their timing, which every desktop backend and the web share, link only with custom cursors.
 	{"internal/platform/customcursor", []string{"internal/exif", "internal/imageframes"}},
 	{"internal/platform/imagedecode", []string{"internal/colorspace", "internal/driver", "internal/exif", "internal/imageframes", "internal/platform/svgdecode"}},
+	{"internal/platform/hdrgainmap", nil},
 	{"internal/platform/svgdecode", []string{"internal/driver"}},
 	{"internal/platform/imageload", []string{"internal/driver", "internal/exif"}},
 	{"internal/platform/raster", []string{"internal/driver", "internal/platform/imageload", "internal/platform/svgdecode"}},
@@ -271,7 +272,7 @@ var platformShared = []string{
 	"internal/platform/authscheme",
 	"internal/platform/bgdownload",
 	"internal/audiosession", "internal/platform/appextension", "internal/platform/apple", "internal/platform/canvas2d", "internal/platform/canvasdither", "internal/platform/canvaslang", "internal/platform/canvasmesh", "internal/platform/canvasshade", "internal/platform/canvastest", "internal/platform/caption", "internal/platform/codescan", "internal/platform/cuda", "internal/platform/cursortest", "internal/platform/qrpayload", "internal/platform/field", "internal/platform/finger",
-	"internal/platform/appimage", "internal/platform/customcursor", "internal/platform/fontfile", "internal/platform/hover", "internal/platform/icu", "internal/platform/imagedecode", "internal/platform/svgdecode", "internal/platform/imageload", "internal/platform/knownfolder", "internal/platform/loopback", "internal/platform/menuspeech", "internal/platform/menutext", "internal/platform/objcblock", "internal/platform/perfhud", "internal/platform/picked", "internal/platform/privacy", "internal/platform/queue", "internal/platform/raster", "internal/platform/raster/gofallback", "internal/platform/scrollbar", "internal/platform/shareinbox", "internal/platform/speechd",
+	"internal/platform/appimage", "internal/platform/customcursor", "internal/platform/fontfile", "internal/platform/hdrgainmap", "internal/platform/hover", "internal/platform/icu", "internal/platform/imagedecode", "internal/platform/svgdecode", "internal/platform/imageload", "internal/platform/knownfolder", "internal/platform/loopback", "internal/platform/menuspeech", "internal/platform/menutext", "internal/platform/objcblock", "internal/platform/perfhud", "internal/platform/picked", "internal/platform/privacy", "internal/platform/queue", "internal/platform/raster", "internal/platform/raster/gofallback", "internal/platform/scrollbar", "internal/platform/shareinbox", "internal/platform/speechd",
 	"internal/platform/mp3tag", "internal/platform/ops", "internal/platform/pcmoutput", "internal/platform/textruns", "internal/platform/textselect", "internal/platform/unixinstance", "internal/platform/updatedownload", "internal/platform/updatefeed", "internal/platform/updates", "internal/platform/videoalpha", "internal/platform/videoplay", "internal/platform/viewtree", "internal/platform/vkgpu", "internal/platform/wasmhost", "internal/platform/glgpu", "internal/platform/webgl", "internal/platform/webpcm", "internal/platform/webstorage", "internal/platform/webstyle", "internal/shaderir/",
 }
 

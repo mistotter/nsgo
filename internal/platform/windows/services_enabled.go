@@ -12,7 +12,11 @@ var winDownloadDir string
 // Optional services linked only when core calls their enablers.
 var (
 	winImages              driver.Service[func(*window, *view, *driver.ImageConfig) bool]
-	winImageDraw           driver.Service[func(*painter, *view, driver.Color, rectF)]
+	winImageDraw           driver.Service[func(*painter, *view, matrix, float32, float32, float32, driver.Color, rectF)]
+	winImageHDRPlace       driver.Service[func(*window, *gfx, []composed)]
+	winImageHDRSync        driver.Service[func(*window)]
+	winImageHDRClose       driver.Service[func(*window, *view)]
+	winImageHDRDeviceLost  driver.Service[func(*window)]
 	winImageSizes          driver.Service[func(*window, *driver.MountItem)]
 	winCanvasImageOp       driver.Service[func(*canvasPlayer, *driver.DrawOp)]
 	winCanvasAtlasOp       driver.Service[func(*canvasPlayer, *driver.DrawOp)]
@@ -73,7 +77,11 @@ var (
 func (*window) EnableImages() {
 	enableHTTP()
 	winImages.Enable((*window).setImage)
-	winImageDraw.Enable((*painter).drawImage)
+	winImageDraw.Enable((*painter).drawImageView)
+	winImageHDRPlace.Enable((*window).placeHDRImages)
+	winImageHDRSync.Enable((*window).syncAllHDRImages)
+	winImageHDRClose.Enable((*window).closeImageHDR)
+	winImageHDRDeviceLost.Enable((*window).hdrImagesDeviceLost)
 }
 
 // EnableImageSizes implements driver.ImageSizeEnabler.

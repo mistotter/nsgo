@@ -156,7 +156,7 @@ func (p *picture) view() *picture {
 	return &v
 }
 
-// pictureBytes is how many bytes pic's frames take.
+// pictureBytes is how many bytes pic's frames and any attached gain map take.
 func pictureBytes(p *picture) int64 {
-	return int64(p.width) * int64(p.height) * 4 * int64(max(len(p.frames), 1))
+	return int64(p.width)*int64(p.height)*4*int64(max(len(p.frames), 1)) + p.gainMapBytes()
 }
