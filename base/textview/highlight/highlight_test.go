@@ -1,7 +1,11 @@
 package highlight
 
 import (
+	"context"
 	"iter"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,5 +246,300 @@ func TestLexRecoversFromLexerPanic(t *testing.T) {
 	}
 	if len(last) != 0 {
 		t.Fatalf("highlights after panicking lexer = %+v, want empty (plain text)", last)
+	}
+}
+
+func clearHighlightState(langs ...string) {
+	for _, lang := range langs {
+		speeds.Delete(lowerASCII(lang))
+	}
+	cache.Lock()
+	clear(cache.entries)
+	cache.order = nil
+	cache.Unlock()
+}
+
+func TestNewBoundsSyncLexForSlowJungleAfterFast(t *testing.T) {
+	const lang = "jungle"
+	fastCode := strings.Repeat("round.resourcePath = $(round.resourcePath);res\n", 200)
+	slowCode := strings.Repeat("?", 1000)
+
+	clearHighlightState(lang)
+	t.Cleanup(func() { clearHighlightState(lang) })
+
+	// Warm regex compilation once, then measure the fast 200-line Jungle block.
+	_ = lex(lang, "round.resourcePath = $(round.resourcePath);res")
+	tokensEntry(lang, fastCode)
+	measured, _ := speeds.Load(lang)
+	t.Logf("jungle fast speed = %v/byte, cheap(1000) = %v", measured, cheap(lang, len(slowCode)))
+	if !cheap(lang, len(slowCode)) {
+		// Under heavy CI load or -race, the 200-line measurement may exceed
+		// budget/1000; ensure the engine goroutine still enters the sync path.
+		speeds.Store(lang, time.Nanosecond)
+	}
+
+	var longest atomic.Int64
+	var calls atomic.Int32
+	var slowAfterFirst atomic.Bool
+	var firstPlain atomic.Bool
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		h := New(cx)
+		return textview.TextView{
+			Markdown: "```" + lang + "\n" + slowCode + "\n```",
+			Highlighter: func(c textview.CodeBlock) []textview.Highlight {
+				start := time.Now()
+				got := h(c)
+				d := time.Since(start)
+				for {
+					prev := longest.Load()
+					if int64(d) <= prev || longest.CompareAndSwap(prev, int64(d)) {
+						break
+					}
+				}
+				if calls.Add(1) == 1 {
+					firstPlain.Store(len(got) == 0)
+					slowAfterFirst.Store(!cheap(lang, 1))
+				}
+				return got
+			},
+		}
+	})
+	t.Logf("longest highlighter call = %v, calls = %d", time.Duration(longest.Load()), calls.Load())
+	if got := time.Duration(longest.Load()); got > 250*time.Millisecond {
+		t.Fatalf("highlighter held the engine goroutine for %v, want <= 250ms", got)
+	}
+	if !firstPlain.Load() {
+		t.Error("first call after timeout did not fall back to plain text")
+	}
+	if !slowAfterFirst.Load() {
+		t.Error("language was not recorded as slow after synchronous lex exceeded its budget")
+	}
+}
+
+func TestNewColorsSlowJungleBlockAsyncAfterSyncTimeout(t *testing.T) {
+	const lang = "jungle"
+	fastCode := strings.Repeat("round.resourcePath = $(round.resourcePath);res\n", 200)
+	// Long enough to exceed syncLimit on the engine goroutine, short enough to
+	// finish promptly in the background even under -race, followed by valid
+	// Jungle syntax so the completed block produces colored highlights.
+	slowCode := strings.Repeat("?", 50) + "\nround.resourcePath = $(round.resourcePath);res"
+
+	clearHighlightState(lang)
+	t.Cleanup(func() { clearHighlightState(lang) })
+
+	_ = lex(lang, "round.resourcePath = $(round.resourcePath);res")
+	tokensEntry(lang, fastCode)
+	if !cheap(lang, len(slowCode)) {
+		speeds.Store(lang, time.Nanosecond)
+	}
+
+	var (
+		mu             sync.Mutex
+		longest        time.Duration
+		first, last    []textview.Highlight
+		calls          int
+		slowAfterFirst bool
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		h := New(cx)
+		return textview.TextView{
+			Markdown: "```" + lang + "\n" + slowCode + "\n```",
+			Highlighter: func(c textview.CodeBlock) []textview.Highlight {
+				start := time.Now()
+				got := h(c)
+				d := time.Since(start)
+				mu.Lock()
+				if d > longest {
+					longest = d
+				}
+				calls++
+				last = got
+				if calls == 1 {
+					first = got
+					slowAfterFirst = !cheap(lang, 1)
+				}
+				mu.Unlock()
+				return got
+			},
+		}
+	})
+	app.WaitUntil(10*time.Second, func() bool {
+		_, ok := cachedEntry(lang, slowCode)
+		return ok
+	})
+	app.Settle()
+	mu.Lock()
+	gotLongest, gotFirst, gotLast, gotCalls, gotSlow := longest, first, last, calls, slowAfterFirst
+	mu.Unlock()
+	if gotLongest > 250*time.Millisecond {
+		t.Fatalf("highlighter held the engine goroutine for %v, want <= 250ms", gotLongest)
+	}
+	if len(gotFirst) != 0 {
+		t.Fatalf("first call after timeout returned %+v, want plain while background lex runs", gotFirst)
+	}
+	if !gotSlow {
+		t.Error("language was not recorded as slow after synchronous timeout")
+	}
+	if len(gotLast) == 0 || gotCalls < 2 {
+		t.Fatalf("slow Jungle block was not colored after background lex finished (calls=%d, highlights=%d)", gotCalls, len(gotLast))
+	}
+}
+
+type slowTraceLexer struct {
+	steps int
+	delay time.Duration
+}
+
+func (s slowTraceLexer) Config() *chroma.Config                         { return &chroma.Config{Name: "slow-trace"} }
+func (s slowTraceLexer) SetRegistry(*chroma.LexerRegistry) chroma.Lexer { return s }
+func (s slowTraceLexer) SetAnalyser(func(string) float32) chroma.Lexer  { return s }
+func (s slowTraceLexer) AnalyseText(string) float32                     { return 0 }
+func (s slowTraceLexer) Tokenise(text string, options ...chroma.TokeniseOption) (iter.Seq[chroma.Token], error) {
+	var opts chroma.TokeniseOptions
+	for _, opt := range options {
+		opt(&opts)
+	}
+	return func(yield func(chroma.Token) bool) {
+		for i := range s.steps {
+			time.Sleep(s.delay)
+			if opts.Trace != nil {
+				opts.Trace(chroma.Trace{Lexer: "slow-trace", Pos: i})
+			}
+		}
+		yield(chroma.Token{Type: chroma.Keyword, Value: text})
+	}, nil
+}
+
+func TestNewFallsBackToAsyncAndColorsAfterSyncTimeout(t *testing.T) {
+	const lang = "nsgo-test-slow-trace-lexer"
+	const code = "func"
+	coalescedLexers.Store(lang, slowTraceLexer{steps: 60, delay: 2 * time.Millisecond})
+	clearHighlightState(lang)
+	speeds.Store(lang, time.Nanosecond)
+	t.Cleanup(func() {
+		coalescedLexers.Delete(lang)
+		clearHighlightState(lang)
+	})
+
+	var (
+		mu             sync.Mutex
+		first, last    []textview.Highlight
+		firstDur       time.Duration
+		calls          int
+		slowAfterFirst bool
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		h := New(cx)
+		return textview.TextView{
+			Markdown: "```" + lang + "\n" + code + "\n```",
+			Highlighter: func(c textview.CodeBlock) []textview.Highlight {
+				start := time.Now()
+				got := h(c)
+				d := time.Since(start)
+				mu.Lock()
+				calls++
+				last = got
+				if calls == 1 {
+					first = got
+					firstDur = d
+					slowAfterFirst = !cheap(lang, 1)
+				}
+				mu.Unlock()
+				return got
+			},
+		}
+	})
+	mu.Lock()
+	gotCalls, gotFirst, gotFirstDur, gotSlow := calls, first, firstDur, slowAfterFirst
+	mu.Unlock()
+	if gotCalls == 0 {
+		t.Fatal("highlighter was never called")
+	}
+	if gotFirstDur > 80*time.Millisecond {
+		t.Fatalf("first synchronous call took %v, want bounded timeout well below full 120ms lex", gotFirstDur)
+	}
+	if len(gotFirst) != 0 {
+		t.Fatalf("first call after timeout returned %+v, want plain while background lex runs", gotFirst)
+	}
+	if !gotSlow {
+		t.Error("language was not marked slow after synchronous timeout")
+	}
+	app.WaitUntil(5*time.Second, func() bool {
+		_, ok := cachedEntry(lang, code)
+		return ok
+	})
+	app.Settle()
+	mu.Lock()
+	gotLast, finalCalls := last, calls
+	mu.Unlock()
+	if len(gotLast) == 0 {
+		t.Fatalf("block was not colored after background goroutine finished (calls=%d)", finalCalls)
+	}
+}
+
+func TestNewColorsFastBlockSynchronouslyOnFirstFrame(t *testing.T) {
+	const lang = "go"
+	const warmup = "package p\nfunc a() int { return 1 }\n"
+	const code = "func fast() { x := 42 }"
+	clearHighlightState(lang)
+	t.Cleanup(func() { clearHighlightState(lang) })
+
+	// Measure Go as fast without caching code itself.
+	tokensEntry(lang, warmup)
+	if !cheap(lang, len(code)) {
+		speeds.Store(lang, time.Nanosecond)
+	}
+
+	var (
+		mu    sync.Mutex
+		first []textview.Highlight
+		calls int
+	)
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		h := New(cx)
+		return textview.TextView{
+			Markdown: "```" + lang + "\n" + code + "\n```",
+			Highlighter: func(c textview.CodeBlock) []textview.Highlight {
+				got := h(c)
+				mu.Lock()
+				calls++
+				if calls == 1 {
+					first = got
+				}
+				mu.Unlock()
+				return got
+			},
+		}
+	})
+	mu.Lock()
+	gotCalls, gotFirst := calls, first
+	mu.Unlock()
+	if gotCalls == 0 || len(gotFirst) == 0 {
+		t.Fatalf("fast block was not colored synchronously on the first frame (calls=%d, first=%v)", gotCalls, gotFirst)
+	}
+}
+
+type cancelOnPanicLexer struct {
+	cancel context.CancelFunc
+}
+
+func (c cancelOnPanicLexer) Config() *chroma.Config                         { return &chroma.Config{Name: "cancel-panic"} }
+func (c cancelOnPanicLexer) SetRegistry(*chroma.LexerRegistry) chroma.Lexer { return c }
+func (c cancelOnPanicLexer) SetAnalyser(func(string) float32) chroma.Lexer  { return c }
+func (c cancelOnPanicLexer) AnalyseText(string) float32                     { return 0 }
+func (c cancelOnPanicLexer) Tokenise(text string, options ...chroma.TokeniseOption) (iter.Seq[chroma.Token], error) {
+	return func(yield func(chroma.Token) bool) {
+		c.cancel()
+		panic(context.Canceled)
+	}, nil
+}
+
+func TestLexWithContextCancelsDelegatingLexer(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	delegating := chroma.DelegatingLexer(coalescedLexer("html"), cancelOnPanicLexer{cancel: cancel})
+	toks, ok := lexWithContext(ctx, delegating, "func main()")
+	if ok || toks != nil {
+		t.Fatalf("lexWithContext(delegating cancelled) = (%v, %v), want (nil, false)", toks, ok)
 	}
 }

@@ -6,6 +6,8 @@
 package highlight
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -25,30 +27,37 @@ import (
 //
 // Lexing stays off the engine goroutine unless it is cheap: a block
 // lexed before is colored from the cache, and one whose language lexes
-// fast enough to take under 2 ms is lexed on the spot. Others show at
-// once, plain or with the colors of a block they grew from (code that
-// streams in), and are lexed on a goroutine of their own; the result
-// colors them again.
+// fast enough to take under 2 ms is lexed on the spot within a short
+// deadline. Others — and any synchronous lex that hits that deadline —
+// show at once, plain or with the colors of a block they grew from
+// (code that streams in), and are lexed on a goroutine of their own;
+// the result colors them again.
 func New(cx *core.Scope) textview.Highlighter {
 	ready := core.NewSignal(cx, 0)
+	scopeCtx := cx.Context()
 	var pending sync.Map
 	return func(c textview.CodeBlock) []textview.Highlight {
 		palette := syntax.Palette(cx)
 		ready.Get()
 		entry, ok := cachedEntry(c.Language, c.Code)
-		switch {
-		case ok:
-		case cheap(c.Language, len(c.Code)):
-			entry = tokensEntry(c.Language, c.Code)
-		default:
+		if !ok && cheap(c.Language, len(c.Code)) {
+			ctx, cancel := context.WithTimeout(scopeCtx, syncLimit)
+			entry, ok = tokensEntryContext(ctx, c.Language, c.Code)
+			cancel()
+		}
+		if !ok {
 			entry = grownFromEntry(c.Language, c.Code)
-			key := [2]string{c.Language, c.Code}
-			if _, running := pending.LoadOrStore(key, true); !running {
-				go func() {
-					tokensEntry(c.Language, c.Code)
-					pending.Delete(key)
-					cx.Post(func() { ready.Update(func(n int) int { return n + 1 }) })
-				}()
+			if scopeCtx.Err() == nil {
+				key := [2]string{c.Language, c.Code}
+				if _, running := pending.LoadOrStore(key, true); !running {
+					go func() {
+						_, done := tokensEntryContext(scopeCtx, c.Language, c.Code)
+						pending.Delete(key)
+						if done {
+							cx.Post(func() { ready.Update(func(n int) int { return n + 1 }) })
+						}
+					}()
+				}
 			}
 		}
 		if entry == nil {
@@ -60,6 +69,10 @@ func New(cx *core.Scope) textview.Highlighter {
 
 // budget is how long a block may take to lex on the engine goroutine.
 const budget = 2 * time.Millisecond
+
+// syncLimit caps how long a synchronous engine-goroutine lex may run before
+// cancelling between matches and falling back to a background goroutine.
+const syncLimit = 4 * budget
 
 // speeds are each language's lexing speed as measured, in time per byte.
 var speeds sync.Map
@@ -103,7 +116,7 @@ func cheap(language string, size int) bool {
 		return true
 	}
 	v, ok := speeds.Load(lowerASCII(language))
-	return ok && time.Duration(float64(v.(time.Duration))*float64(size)) < budget
+	return ok && float64(v.(time.Duration))*float64(size) < float64(budget)
 }
 
 // token is a run of code of one kind, in bytes.
@@ -193,18 +206,31 @@ func tokens(language, code string) []token {
 }
 
 func tokensEntry(language, code string) *cacheEntry {
+	e, _ := tokensEntryContext(context.Background(), language, code)
+	return e
+}
+
+func tokensEntryContext(ctx context.Context, language, code string) (*cacheEntry, bool) {
 	if e, ok := cachedEntry(language, code); ok {
-		return e
+		return e, true
 	}
 	key := [2]string{language, code}
 	start := time.Now()
-	toks := lex(language, code)
+	toks, ok := lexContext(ctx, language, code)
+	if !ok {
+		// Record the language as slow only when synchronous lexing hit its
+		// deadline, not when the owning scope was disposed.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			speeds.Store(lowerASCII(language), budget)
+		}
+		return nil, false
+	}
 	speeds.Store(lowerASCII(language), time.Since(start)/time.Duration(max(len(code), 1)))
 	entry := &cacheEntry{toks: toks}
 	cache.Lock()
 	defer cache.Unlock()
 	if existing, ok := cache.entries[key]; ok {
-		return existing
+		return existing, true
 	}
 	if len(cache.order) == cacheSize {
 		delete(cache.entries, cache.order[0])
@@ -214,29 +240,69 @@ func tokensEntry(language, code string) *cacheEntry {
 	}
 	cache.order = append(cache.order, key)
 	cache.entries[key] = entry
-	return entry
+	return entry, true
 }
 
 func lex(language, code string) []token {
-	return lexWith(coalescedLexer(language), code)
+	toks, _ := lexContext(context.Background(), language, code)
+	return toks
 }
 
-func lexWith(lexer chroma.Lexer, code string) (toks []token) {
+func lexContext(ctx context.Context, language, code string) ([]token, bool) {
+	return lexWithContext(ctx, coalescedLexer(language), code)
+}
+
+func lexWith(lexer chroma.Lexer, code string) []token {
+	toks, _ := lexWithContext(context.Background(), lexer, code)
+	return toks
+}
+
+func lexWithContext(ctx context.Context, lexer chroma.Lexer, code string) (toks []token, ok bool) {
 	if lexer == nil {
-		return nil
+		return nil, true
+	}
+	if ctx.Err() != nil {
+		return nil, false
 	}
 	defer func() {
 		if recover() != nil {
-			toks = nil
+			if ctx.Err() != nil {
+				toks, ok = nil, false
+				return
+			}
+			toks, ok = nil, true
 		}
 	}()
-	it, err := lexer.Tokenise(code, chroma.WithState("root"), chroma.WithEnsureLF(false))
+	var optsBuf [3]chroma.TokeniseOption
+	optsBuf[0] = chroma.WithState("root")
+	optsBuf[1] = chroma.WithEnsureLF(false)
+	opts := optsBuf[:2]
+	checkCtx := ctx.Done() != nil
+	if checkCtx {
+		// A lexer can try rules for seconds without yielding a token (as
+		// Jungle does on repeated '?'), so cancel between match attempts via
+		// chroma's trace hook; the recover above turns the panic into ok=false.
+		optsBuf[2] = chroma.WithTrace(func(chroma.Trace) {
+			if err := ctx.Err(); err != nil {
+				panic(err)
+			}
+		})
+		opts = optsBuf[:3]
+	}
+	it, err := lexer.Tokenise(code, opts...)
 	if err != nil {
-		return nil
+		// A delegating lexer recovers the cancellation panic and returns it as err.
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		return nil, true
 	}
 	out := make([]token, 0, max(len(code)/16, 8))
 	at := 0
 	for t := range it {
+		if checkCtx && ctx.Err() != nil {
+			return nil, false
+		}
 		end := at + len(t.Value)
 		if k := syntax.KindOf(t.Type); k != syntax.Plain && end <= len(code) {
 			if n := len(out); n > 0 && out[n-1].kind == k && out[n-1].end == at {
@@ -247,8 +313,11 @@ func lexWith(lexer chroma.Lexer, code string) (toks []token) {
 		}
 		at = end
 	}
-	if len(out) == 0 {
-		return nil
+	if checkCtx && ctx.Err() != nil {
+		return nil, false
 	}
-	return out
+	if len(out) == 0 {
+		return nil, true
+	}
+	return out, true
 }
