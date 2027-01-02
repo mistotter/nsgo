@@ -11,7 +11,7 @@ import (
 // Indeterminate one under way, a segment sweeping across it. Axis and
 // Inverted are base.Progress's: a vertical bar fills from the bottom, or
 // inverted from the top, and takes its height from Style. As Adapt.System
-// says, on iOS it is the system's (core.SystemProgress), unless it is vertical,
+// says, on macOS and iOS it is the system's (core.SystemProgress), unless it is vertical,
 // inverted or sets Indeterminate.
 type Progress struct {
 	Value         func() float32

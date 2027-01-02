@@ -1902,7 +1902,8 @@ func (in *textInput) afterEdit(changed bool) {
 // reportSelection reports the selection in UTF-16 units, if it moved.
 func (in *textInput) reportSelection() {
 	in.uiaSelectionMoved()
-	if in.fs.Events.Has(driver.EventSelectionChange) {
+	// UIA sees RichEdit's inline preedit. The field knows only the committed text.
+	if !in.re.isComposing() && in.fs.Events.Has(driver.EventSelectionChange) {
 		in.fs.Selected(in.selectionUnits())
 	}
 }
@@ -2255,6 +2256,8 @@ func (in *textInput) setValue(text string, count uint32) {
 
 // setText replaces the text, which empties the undo history except in the field the user types in, where undo takes the app's change back and then what was typed before.
 func (in *textInput) setText(text string) {
+	// Replacing the value can move the caret without a selection notification.
+	defer func() { in.fs.SetSelection(in.selectionUnits()) }()
 	keep := in.focused && in.editable() && !in.config.Masked && in.model.composition == nil
 	if in.re != nil {
 		if in.model.text == text && in.re.getText() == text {

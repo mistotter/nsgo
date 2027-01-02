@@ -482,6 +482,12 @@ final class Protocol {
     static final long FEAT_VERTICAL_TEXT = 1L << 49;
     /** Reads bit 1 of ITEM_NATIVE's flags byte for Go NativeFocuser components, reports focus and blur in NATIVE_FOCUS, and reads EXT_NATIVE_FOCUS for replies, FocusNext and FocusPrevious (NsgoView, nativefocus.go; featNativeFocus in handshake.go). */
     static final long FEAT_NATIVE_FOCUS = 1L << 50;
+    /** Reads DRAW_DITHER ops emitted before painting ops whose DrawOp.Dither flag changed (CanvasNode, CanvasSplit, CanvasDamage; featCanvasDither in handshake.go). */
+    static final long FEAT_CANVAS_DITHER = 1L << 51;
+    /** Reads ViewProps.Position (RowIndex, RowCount, PosInSet, SetSize) at the end of ViewProps and exposes CollectionInfo and CollectionItemInfo to TalkBack (NsgoView.props, Accessibility; featAccessibilityPosition in handshake.go). */
+    static final long FEAT_ACCESSIBILITY_POSITION = 1L << 52;
+    /** A runtime that reads a trailing 64-bit batch sequence in the batch footer and answers with BATCH_APPLIED once the UI thread mounts the batch (NsgoView.mount, #7788). */
+    static final long FEAT_BATCH_ACK = 1L << 53;
     static final long SUPPORTED_FEATURES = FEAT_EXTENDED_MESSAGES | FEAT_BULK_TRANSFER | FEAT_MULTI_SURFACE
             | FEAT_GENERATION_FENCING | FEAT_PROCESS_CHANNEL | FEAT_NATIVE_CHECKPOINT | FEAT_TEXT_BATCH | FEAT_CLIPBOARD
             | FEAT_APP_SHORTCUTS | FEAT_VIDEO_FRAMES | FEAT_INSERT_TEXT | FEAT_EDIT_COMMAND | FEAT_ASSET_PACKS
@@ -493,7 +499,9 @@ final class Protocol {
             | FEAT_LINE_BREAK | FEAT_LAYOUT_CONTINUE | FEAT_ITEM_MOTION | FEAT_MENU_ICONS | FEAT_SELECTION_DETAIL
             | FEAT_SELECTION_ACTIONS | FEAT_REMOVABLE_STORAGE | FEAT_SHOWN_TEXT | FEAT_SECURE_ALERT_INPUT | FEAT_IMAGE_SIZE
             | FEAT_VIEW_DRAG_REPLY | FEAT_DRAG_FILES | FEAT_PROCESS_SERVICES | FEAT_PROCESS_REQUESTS
-            | FEAT_VERTICAL_TEXT | FEAT_NATIVE_FOCUS;
+            | FEAT_VERTICAL_TEXT | FEAT_NATIVE_FOCUS | FEAT_CANVAS_DITHER
+            | FEAT_ACCESSIBILITY_POSITION
+            | FEAT_BATCH_ACK;
 
     /** Decoded Go reply to ENGINE_HANDSHAKE (EXT_ENGINE_HANDSHAKE payload after the sub-kind byte). */
     static final class HandshakeReply {
@@ -786,7 +794,7 @@ final class Protocol {
     static final int ASSET_PACKS = 55;
     /** Answers EXT_IMAGE_DECODE: request ID, error ("" for none), upright width and height, then the pixels' width, height and row stride and their premultiplied RGBA rows, none for a probe (ImageDecode, imagedecode.go); in bulk fragments when longer than one. */
     static final int IMAGE_DECODE_REPLY = 56;
-    /** Answers EXT_DECODERS: request ID, error ("" for none), then MediaCodecList's decoders, each a name and the MediaCodec types it decodes, then the types ImageDecoder reads (Decoders, mediasupport.go). */
+    /** Answers EXT_DECODERS: request ID, error ("" for none), then MediaCodecList's decoders, each a name and the MediaCodec types it decodes, then the types ImageDecoder reads, then optional UI/sans-serif/serif/monospace families (Decoders, mediasupport.go). */
     static final int DECODERS_REPLY = 57;
     /** Answers an EXT_GPU_FRAME's done token, a long, once the GPU has finished the frame or the frame was dropped (GpuView, gpu_runtime.go). */
     static final int GPU_FRAME_DONE = 58;
@@ -804,6 +812,26 @@ final class Protocol {
     static final int GOOGLE_SIGN_IN_REPLY = 64;
     /** Reports focus and blur of a Go NativeFocuser component's view: surface, node ID, op (NATIVE_FOCUS_FOCUS or NATIVE_FOCUS_BLUR), request and direction for focus, and attachment generation (NsgoView, nativefocus.go). */
     static final int NATIVE_FOCUS = 65;
+    /** Confirms that the UI thread mounted the batch numbered by its trailing footer sequence: surface ID (int) and batch sequence (long). */
+    static final int BATCH_APPLIED = 66;
+
+    /** Encodes a BATCH_APPLIED payload: big-endian surface ID followed by 64-bit batch sequence. */
+    static byte[] encodeBatchApplied(int surface, long sequence) {
+        byte[] payload = new byte[12];
+        payload[0] = (byte) (surface >>> 24);
+        payload[1] = (byte) (surface >>> 16);
+        payload[2] = (byte) (surface >>> 8);
+        payload[3] = (byte) surface;
+        payload[4] = (byte) (sequence >>> 56);
+        payload[5] = (byte) (sequence >>> 48);
+        payload[6] = (byte) (sequence >>> 40);
+        payload[7] = (byte) (sequence >>> 32);
+        payload[8] = (byte) (sequence >>> 24);
+        payload[9] = (byte) (sequence >>> 16);
+        payload[10] = (byte) (sequence >>> 8);
+        payload[11] = (byte) sequence;
+        return payload;
+    }
     static final int DRAG_FILE_BEGIN = 0;
     static final int DRAG_FILE_LOAD = 1;
     static final int DRAG_FILE_CANCEL = 2;
@@ -1385,6 +1413,7 @@ final class Protocol {
     static final int ROLE_SEARCH_FIELD = 39;
     static final int ROLE_TREE_GRID = 40;
     static final int ROLE_ROW_HEADER = 41;
+    static final int ROLE_LIST = 43;
 
     // The keys a focused view uses itself, as driver.KeyUse: a keymap binding's flags carry the ones it yields from bit 2 on.
     static final int KEY_USE_PRESS = 1;
@@ -1522,6 +1551,8 @@ final class Protocol {
     static final int DRAW_IMAGE = 37;
     static final int DRAW_VERTICES = 40;
     static final int DRAW_ATLAS = 41;
+    /** Android wire-only op setting State.dither before painting ops when FEAT_CANVAS_DITHER is negotiated (drawDither in drawing.go). */
+    static final int DRAW_DITHER = 127;
     /** The flags of DRAW_IMAGE, DRAW_VERTICES and DRAW_ATLAS; with DRAW_IMAGE_SIZED the image's size in points follows them (writeDrawImageFlags in drawing.go). */
     static final int DRAW_IMAGE_NEAREST = 1;
     static final int DRAW_IMAGE_TINTED = 2;

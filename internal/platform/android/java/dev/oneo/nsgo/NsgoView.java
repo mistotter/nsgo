@@ -5449,6 +5449,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         }
         Node typing = focusedInput;
         blurredInput = false;
+        long appliedBatch = 0;
         DataInputStream in = new DataInputStream(new ByteArrayInputStream(batch));
         try {
             in.readInt();
@@ -5511,8 +5512,15 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                     if (n != null) setBackdrop(n, spec);
                 }
             }
+            // Then the batch sequence Go waits for before forgetting a mixed batch's one-time items (FEAT_BATCH_ACK).
+            if (in.available() >= 8) {
+                appliedBatch = in.readLong();
+            }
         } catch (IOException e) {
             Log.e(TAG, "bad batch", e);
+        }
+        if (appliedBatch != 0) {
+            write(Protocol.BATCH_APPLIED, Protocol.encodeBatchApplied(surface, appliedBatch));
         }
         for (int i = 0; i < batchScrolls.size(); i++) {
             batchScrolls.get(i).run();
@@ -8246,17 +8254,11 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         event(Protocol.EVENT_OPEN_FILES, 0, 0, 0, 0, path);
     }
 
-    /** The input modality last reported (modality). */
-    private int modality;
-
     /**
      * Reports what the user gives input with, a key or a finger, before
-     * the focus moves it causes, as it changes: the engine shows the
-     * focus by it.
+     * the focus moves it causes: the engine shows the focus by it.
      */
     private void modality(int m) {
-        if (modality == m) return;
-        modality = m;
         event(Protocol.EVENT_INPUT_MODALITY, 0, m, 0, 0, "");
     }
 
@@ -10072,7 +10074,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         field.setLetterSpacing(style.letterSpacingEm());
         field.setFontFeatureSettings(style.features);
         if (Build.VERSION.SDK_INT >= 26) field.setFontVariationSettings(style.variations);
-        field.setPaintFlags(style.paintFlags(field.getPaintFlags()));
+        field.setPaintFlags(style.fieldPaintFlags(field.getPaintFlags()));
         if (Build.VERSION.SDK_INT >= 33) {
             field.setLineBreakWordStyle(style.keepAll
                     ? LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
@@ -10408,6 +10410,12 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             }
             n.loadsDragFiles = files != 0 && in.readUnsignedByte() != 0;
         }
+        if (engine != null && engine.hasFeature(Protocol.FEAT_ACCESSIBILITY_POSITION)) {
+            n.rowIndex = Math.max(in.readInt(), 0);
+            n.rowCount = Math.max(in.readInt(), 0);
+            n.posInSet = Math.max(in.readInt(), 0);
+            n.setSize = Math.max(in.readInt(), 0);
+        }
         if (n.activeDescendant != prevActiveDescendant && n.activeDescendant != 0) {
             batchActiveChanged.add(n);
         }
@@ -10689,6 +10697,16 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(
                     AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, n.min, n.max, n.now));
         }
+        Accessibility.Collection collection = collectionFor(n);
+        if (collection != null) {
+            info.setCollectionInfo(AccessibilityNodeInfo.CollectionInfo.obtain(
+                    collection.rowCount, collection.columnCount, collection.hierarchical));
+        }
+        Accessibility.CollectionItem item = collectionItemFor(n);
+        if (item != null) {
+            info.setCollectionItemInfo(AccessibilityNodeInfo.CollectionItemInfo.obtain(
+                    item.rowIndex, item.rowSpan, item.columnIndex, item.columnSpan, item.heading, item.selected));
+        }
         if (d.stateDescription != null) {
             if (Build.VERSION.SDK_INT >= 30) {
                 info.setStateDescription(d.stateDescription);
@@ -10713,6 +10731,98 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             info.addAction(new AccessibilityNodeInfo.AccessibilityAction(n.actionIDs[i], label));
         }
         if (n.field != null && n.document != null) describeDocument(n, info);
+    }
+
+    /** Returns the child nodes of parent in logical tree order when treeOrder is valid. */
+    private static ArrayList<Node> logicalChildren(Node parent) {
+        if (parent.treeOrder == null || parent.treeOrder.length == 0 || parent.treeOrder.length != parent.kids.size()) {
+            return parent.kids;
+        }
+        int[] childIds = new int[parent.kids.size()];
+        for (int i = 0; i < childIds.length; i++) childIds[i] = parent.kids.get(i).id;
+        java.util.HashMap<Integer, Integer> ranks = Accessibility.treeOrderRanks(childIds, parent.treeOrder);
+        if (ranks == null) return parent.kids;
+        Node[] ordered = new Node[childIds.length];
+        for (Node c : parent.kids) ordered[ranks.get(c.id)] = c;
+        ArrayList<Node> out = new ArrayList<>(ordered.length);
+        for (Node c : ordered) out.add(c);
+        return out;
+    }
+
+    private static Node enclosingRow(Node n) {
+        for (Node p = n.up; p != null; p = p.up) {
+            if (p.role == Protocol.ROLE_ROW) return p;
+            if (Accessibility.isTableRole(p.role)) return null;
+        }
+        return null;
+    }
+
+    private static void collectRowCells(Node c, ArrayList<Node> out) {
+        for (Node k : logicalChildren(c)) {
+            if (k.hidden || k.gone) continue;
+            if (Accessibility.isCellRole(k.role)) {
+                out.add(k);
+                continue;
+            }
+            if (k.role == Protocol.ROLE_ROW || Accessibility.isTableRole(k.role)) continue;
+            collectRowCells(k, out);
+        }
+    }
+
+    private static int maxRowColumns(Node c) {
+        int cols = 0;
+        for (Node k : logicalChildren(c)) {
+            if (k.hidden || k.gone || Accessibility.isTableRole(k.role)) continue;
+            if (k.role == Protocol.ROLE_ROW) {
+                ArrayList<Node> cells = new ArrayList<>();
+                collectRowCells(k, cells);
+                if (cells.size() > cols) cols = cells.size();
+                continue;
+            }
+            int nested = maxRowColumns(k);
+            if (nested > cols) cols = nested;
+        }
+        return cols;
+    }
+
+    private static int maxChildSetSize(Node c) {
+        int max = 0;
+        for (Node k : logicalChildren(c)) {
+            if (k.hidden || k.gone || Accessibility.isCollectionRole(k.role)) continue;
+            if (k.setSize > max) max = k.setSize;
+            int nested = maxChildSetSize(k);
+            if (nested > max) max = nested;
+        }
+        return max;
+    }
+
+    private static Accessibility.Collection collectionFor(Node n) {
+        int setSize = n.setSize;
+        if (n.rowCount <= 0 && Accessibility.isCollectionRole(n.role)) {
+            setSize = Math.max(setSize, maxChildSetSize(n));
+        }
+        int cols = Accessibility.isTableRole(n.role) ? maxRowColumns(n) : 1;
+        return Accessibility.collection(n.role, n.rowCount, setSize, cols);
+    }
+
+    private static Accessibility.CollectionItem collectionItemFor(Node n) {
+        int inheritedRow = 0;
+        int colIndex = 0;
+        if (Accessibility.isCellRole(n.role)) {
+            Node row = enclosingRow(n);
+            if (row != null) {
+                inheritedRow = row.rowIndex;
+                ArrayList<Node> cells = new ArrayList<>();
+                collectRowCells(row, cells);
+                for (int i = 0; i < cells.size(); i++) {
+                    if (cells.get(i) == n) {
+                        colIndex = i;
+                        break;
+                    }
+                }
+            }
+        }
+        return Accessibility.collectionItem(n.role, n.rowIndex, inheritedRow, colIndex, n.posInSet, n.selected);
     }
 
     /**
@@ -12932,6 +13042,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         boolean presented;
         long events;
         int role, level, current;
+        int rowIndex, rowCount, posInSet, setSize;
         boolean disabled, selected, checked, mixed, focusable, noFocus, pressed, busy;
         boolean invalid, labelPress;
         /** Legacy bit 2 fallback for WheelNotches before FEAT_WHEEL_ACTIVATION. */

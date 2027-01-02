@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -37,14 +38,15 @@ type UpdaterState struct {
 	AutomaticChecks, AutomaticDownloads bool
 	Channel                             string
 	// Releases are those the last check found since the running version, newest first, the one it offers first; none when it found none.
-	Releases      []UpdateRelease
-	LastCheck     time.Time
-	CheckInterval time.Duration
-	Checking      bool
-	Phase         UpdatePhase
-	Loaded, Total int64
-	Origin        UpdaterOrigin
-	Legacy        *UpdaterPreferences
+	Releases                   []UpdateRelease
+	LastCheck                  time.Time
+	CheckInterval              time.Duration
+	Checking                   bool
+	Phase                      UpdatePhase
+	Loaded, Total              int64
+	Origin                     UpdaterOrigin
+	Legacy                     *UpdaterPreferences
+	FailedVersion, FailedBuild string
 }
 
 // UpdaterPreferences are the choices an earlier build's updater kept (UpdaterState.Legacy): each nil when it kept none. Its fields match driver.UpdatePreference's, which a backend reports them in.
@@ -73,10 +75,11 @@ func UpdaterStatus(cx *Scope) UpdaterState { return cx.rt.updater.Get() }
 func updaterState(s driver.UpdaterState) UpdaterState {
 	return UpdaterState{Managed: UpdaterManaged(s.Managed), Store: s.Store, NativePreferences: s.NativePreferences, ReadsManifest: s.ReadsManifest,
 		AutomaticChecks: s.AutomaticChecks, AutomaticDownloads: s.AutomaticDownloads, Channel: s.Channel,
-		Releases: updateReleasesOf(s.Releases), LastCheck: s.LastCheck, CheckInterval: s.CheckInterval, Origin: s.Origin, Legacy: (*UpdaterPreferences)(s.Legacy)}
+		Releases: updateReleasesOf(s.Releases), LastCheck: s.LastCheck, CheckInterval: s.CheckInterval, Origin: s.Origin, Legacy: (*UpdaterPreferences)(s.Legacy),
+		FailedVersion: s.FailedVersion, FailedBuild: s.FailedBuild}
 }
 
-// reportedUpdaterState is the state after the platform's report s, which leaves cur's running check and download progress, which the core tracks itself, as they are, and the copy's origin and an earlier updater's choices, found as the app started, when it names none.
+// reportedUpdaterState is the state after the platform's report s, which leaves cur's running check and download progress, which the core tracks itself, as they are, and the copy's origin, earlier updater's choices and rolled-back build, found as the app started, when it names none.
 func reportedUpdaterState(s driver.UpdaterState, cur UpdaterState) UpdaterState {
 	next := updaterState(s)
 	next.Checking, next.Phase, next.Loaded, next.Total = cur.Checking, cur.Phase, cur.Loaded, cur.Total
@@ -85,6 +88,9 @@ func reportedUpdaterState(s driver.UpdaterState, cur UpdaterState) UpdaterState 
 	}
 	if next.Legacy == nil {
 		next.Legacy = cur.Legacy
+	}
+	if next.FailedVersion == "" && next.FailedBuild == "" {
+		next.FailedVersion, next.FailedBuild = cur.FailedVersion, cur.FailedBuild
 	}
 	return next
 }
@@ -194,14 +200,15 @@ func UpdaterMirrors(cx *Scope) []string { return slices.Clone(cx.rt.updaterMirro
 
 // UpdaterConfig is the core's part of updater.Config: how the app updates, as it set before it runs, over what nsgo build built in, which the backends read as the app starts. Keys are the public keys in updatekey's text form; Schedule, nil for the build's, the automatic checks and downloads the app has by default and how long checks leave between them.
 type UpdaterConfig struct {
-	Version, Build string
-	Feed           string
-	Feeds          map[string]string
-	Keys           []string
-	Mirrors        []string
-	Channels       map[string][]string
-	Target         string
-	Schedule       *UpdaterSchedule
+	Version, Build    string
+	Feed              string
+	Feeds             map[string]string
+	Keys              []string
+	Mirrors           []string
+	Channels          map[string][]string
+	Target            string
+	Schedule          *UpdaterSchedule
+	DeferConfirmation bool
 }
 
 // UpdaterSchedule is the core's part of updater.Schedule.
@@ -226,7 +233,7 @@ func SetUpdaterConfig(c UpdaterConfig) {
 	}
 	updaterConfigMu.Lock()
 	updaterConfig, updaterConfigSet = c, c.Version != "" || c.Build != "" || c.Feed != "" || c.Feeds != nil || c.Keys != nil ||
-		c.Mirrors != nil || c.Channels != nil || c.Target != "" || c.Schedule != nil
+		c.Mirrors != nil || c.Channels != nil || c.Target != "" || c.Schedule != nil || c.DeferConfirmation
 	updaterConfigMu.Unlock()
 }
 
@@ -235,4 +242,22 @@ func UpdaterConfigured() (UpdaterConfig, bool) {
 	updaterConfigMu.Lock()
 	defer updaterConfigMu.Unlock()
 	return updaterConfig, updaterConfigSet
+}
+
+var updateStartupConfirmer atomic.Pointer[func()]
+
+// SetUpdateStartupConfirmer registers the backend hook ConfirmUpdateStartup calls for package updater. Passing nil clears it.
+func SetUpdateStartupConfirmer(fn func()) {
+	if fn == nil {
+		updateStartupConfirmer.Store(nil)
+		return
+	}
+	updateStartupConfirmer.Store(&fn)
+}
+
+// ConfirmUpdateStartup is the core's part of updater.ConfirmStartup: it invokes the backend startup confirmation hook, if any, removing any kept previous bundle and rollback marker on macOS.
+func ConfirmUpdateStartup() {
+	if fn := updateStartupConfirmer.Load(); fn != nil && *fn != nil {
+		(*fn)()
+	}
 }

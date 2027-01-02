@@ -255,6 +255,7 @@ updater.Find(cx, false, func(u updater.Update) {
 - Each release's `Notes` are Markdown in the language the app shows, else the default ones. Notes kept in a file beside the manifest have an empty `Markdown` until `updater.LoadNotes(cx, r.Notes, func(markdown string, err error) {…})` reads them. Show them with `ui.TextView{Markdown: markdown}`.
 - `updater.Status(cx)` follows the download (`Phase`, `Loaded`, `Total`) until the update is ready (`PhaseReady`). `Download` fails with `updater.ErrGone` when every source answers 404 or 410, as when a newer release replaced the package: call `Find` again.
 - `Install` installs now and restarts. `InstallOnQuit` installs once the app quits, on Linux, Windows and macOS; Android's installer asks the user, so use `Install` there.
+- On macOS, the updater keeps the previous app bundle until the new version's first frame mounts (or until the app calls `updater.ConfirmStartup()` when `Config.DeferConfirmation` is set). If the new build crashes on launch before confirming, NSGo restores and opens the previous bundle and skips offering that failed build automatically until a newer build is released; an early normal quit does not trigger rollback.
 
 ### Configuring at run time
 

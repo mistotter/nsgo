@@ -38,6 +38,10 @@ import (
 // - Views with KeyShortcuts expose AXKeyShortcutsValue, which WebKit gives
 //   aria-keyshortcuts, with the names Apple's keyboards have; AppKit has no
 //   attribute of its own for a control's shortcut.
+// - Views with Position expose AXIndex (accessibilityIndex, 0-based) for
+//   RowIndex, AXRowCount (accessibilityRowCount) for RowCount, and WebKit's
+//   AXARIAPosInSet / AXARIASetSize (1-based NSNumber) for PosInSet / SetSize,
+//   as AppKit's modern protocol has no selector for item set position.
 // - An input's editor is its element and answers for the input (editorAccessMethods); one with RoleCombobox is an editable combobox, AXComboBox, where a view with RoleCombobox is a select's pop-up button, and one with RoleSpinButton an editable AXIncrementor with the input's actions, where a view with RoleSpinButton is an incrementor of its own.
 
 const (
@@ -46,6 +50,10 @@ const (
 	axAttrChildrenInNavigationOrder = "AXChildrenInNavigationOrder"
 	axAttrInvalid                   = "AXInvalid"
 	axAttrARIACurrent               = "AXARIACurrent"
+	axAttrIndex                     = "AXIndex"
+	axAttrRowCount                  = "AXRowCount"
+	axAttrARIAPosInSet              = "AXARIAPosInSet"
+	axAttrARIASetSize               = "AXARIASetSize"
 	axAttrKeyShortcuts              = "AXKeyShortcutsValue"
 	axAttrActiveElement             = "AXActiveElement"
 	axAttrLinkedUIElements          = "AXLinkedUIElements"
@@ -190,6 +198,18 @@ func accessMethods() []objc.MethodDef {
 				if v.viewProps().Current.String() != "" {
 					names = axAddAttr(names, axAttrARIACurrent)
 				}
+				if pos := v.viewProps().Position; pos.RowIndex > 0 {
+					names = axAddAttr(names, axAttrIndex)
+				}
+				if pos := v.viewProps().Position; pos.RowCount > 0 {
+					names = axAddAttr(names, axAttrRowCount)
+				}
+				if pos := v.viewProps().Position; pos.PosInSet > 0 {
+					names = axAddAttr(names, axAttrARIAPosInSet)
+				}
+				if pos := v.viewProps().Position; pos.SetSize > 0 {
+					names = axAddAttr(names, axAttrARIASetSize)
+				}
 				if v.viewProps().KeyShortcuts != "" {
 					names = axAddAttr(names, axAttrKeyShortcuts)
 				}
@@ -215,6 +235,26 @@ func accessMethods() []objc.MethodDef {
 						return axInvalidValue(v.viewProps().Invalid)
 					case axAttrARIACurrent:
 						return axCurrentValue(v.viewProps().Current)
+					case axAttrIndex:
+						if n := v.viewProps().Position.RowIndex; n > 0 {
+							return nsInt(n - 1)
+						}
+						return 0
+					case axAttrRowCount:
+						if n := v.viewProps().Position.RowCount; n > 0 {
+							return nsInt(n)
+						}
+						return 0
+					case axAttrARIAPosInSet:
+						if n := v.viewProps().Position.PosInSet; n > 0 {
+							return nsInt(n)
+						}
+						return 0
+					case axAttrARIASetSize:
+						if n := v.viewProps().Position.SetSize; n > 0 {
+							return nsInt(n)
+						}
+						return 0
 					case axAttrKeyShortcuts:
 						return nsOrNil(driver.SpellKeyShortcuts(v.viewProps().KeyShortcuts, axKeyNames))
 					case axAttrActiveElement:
@@ -230,7 +270,7 @@ func accessMethods() []objc.MethodDef {
 			return accessOnMain(func() bool {
 				if v := views[self]; v != nil && v.axElement {
 					switch apple.GoString(name) {
-					case axAttrInvalid, axAttrARIACurrent, axAttrKeyShortcuts, axAttrActiveElement, axAttrLinkedUIElements:
+					case axAttrInvalid, axAttrARIACurrent, axAttrIndex, axAttrRowCount, axAttrARIAPosInSet, axAttrARIASetSize, axAttrKeyShortcuts, axAttrActiveElement, axAttrLinkedUIElements:
 						return false
 					}
 				}
@@ -407,6 +447,10 @@ func nsNumber(f float64) objc.ID {
 	return objc.ID(apple.Class("NSNumber")).Send(sel("numberWithDouble:"), f)
 }
 
+func nsInt(n int) objc.ID {
+	return objc.ID(apple.Class("NSNumber")).Send(sel("numberWithInteger:"), n)
+}
+
 func nsOrNil(s string) objc.ID { return apple.OptionalNSString(s) }
 
 func axInvalidValue(invalid bool) objc.ID {
@@ -435,8 +479,8 @@ func axAddAttr(names objc.ID, name string) objc.ID {
 
 // accessElement is the control's exposed element, an input's cell or text editor rather than its container.
 func (v *view) accessElement() objc.ID {
-	if sw := switchViewOf(v.component); sw != 0 {
-		return sw
+	if ctl := controlViewOf(v.component); ctl != 0 {
+		return ctl
 	}
 	if in := v.input; in != nil {
 		if in.multiline {
@@ -452,8 +496,8 @@ func (v *view) invalidElement() objc.ID {
 	if v.viewProps().ElementsHidden {
 		return 0
 	}
-	if s, ok := v.component.(*nsSwitch); ok {
-		return s.view
+	if ctl := invalidControlViewOf(v.component); ctl != 0 {
+		return ctl
 	}
 	if in := v.input; in != nil && !v.axElement {
 		if in.field == 0 {
@@ -648,7 +692,7 @@ func (v *view) setLabel(label string) {
 	cp := *p
 	cp.Label = label
 	v.props = &cp
-	if switchViewOf(v.component) != 0 {
+	if controlViewOf(v.component) != 0 {
 		v.updateAccessibility()
 	}
 	v.announceLive(label)
@@ -1234,7 +1278,7 @@ var axOrientations = [...]uintptr{driver.AccessibilityHorizontal: 2, driver.Acce
 // sending AppKit only those that changed since the last call (axSet).
 func (v *view) updateAccessibility() {
 	native, p := v.native, v.viewProps()
-	if sw := switchViewOf(v.component); sw != 0 {
+	if ctl := controlViewOf(v.component); ctl != 0 {
 		hidden := p.ElementsHidden || v.axCovered
 		if !v.axSet || v.axElement {
 			apple.Msg(native, selSetAccessibilityElement, 0)
@@ -1242,10 +1286,12 @@ func (v *view) updateAccessibility() {
 			v.axSet = true
 		}
 		v.axHidden, v.axGrouped = hidden, hidden
-		apple.Msg(sw, selSetAccessibilityHidden, boolArg(hidden))
-		setSwitchInvalid(v.component, p.Invalid)
-		apple.Msg(sw, sel("setAccessibilityLabel:"), uintptr(nsOrNil(p.Label)))
-		apple.Msg(sw, sel("setAccessibilityTitleUIElement:"), uintptr(v.titleUIElement()))
+		apple.Msg(ctl, selSetAccessibilityHidden, boolArg(hidden))
+		setControlInvalid(v.component, p.Invalid)
+		apple.Msg(ctl, sel("setAccessibilityLabel:"), uintptr(nsOrNil(p.Label)))
+		apple.Msg(ctl, selSetAccessibilityHelp, uintptr(nsOrNil(p.HelpText())))
+		apple.Msg(ctl, selSetAccessibilityIdentifier, uintptr(nsOrNil(p.TestID)))
+		apple.Msg(ctl, sel("setAccessibilityTitleUIElement:"), uintptr(v.titleUIElement()))
 		return
 	}
 	role := v.axRole()

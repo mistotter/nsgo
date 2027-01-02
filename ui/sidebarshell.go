@@ -40,6 +40,21 @@ const (
 	insetFade        core.Points = 0.25
 )
 
+// Floating sidebar peek geometry and timing.
+const (
+	peekEdgeWidth  core.Points = 10
+	peekMargin     core.Points = 8
+	peekOpenDelay              = 180 * time.Millisecond
+	peekCloseDelay             = 300 * time.Millisecond
+	peekFirstFrame             = 50 * time.Millisecond
+)
+
+var peekTransition = core.Transition{
+	Duration:   sidebarSlide,
+	Easing:     core.EaseOut,
+	Properties: core.TransitionOpacity | core.TransitionTransform,
+}
+
 // SidebarShell is a window of a sidebar beside the content, each under a
 // header: the sidebar's toggle stays after the window controls, the
 // app's SidebarActions end the sidebar's header, and its Header and
@@ -76,6 +91,15 @@ type SidebarShell struct {
 	Content         []core.Node
 	Open            func() bool
 	OnOpenChange    func(open bool)
+	// Peek floats the collapsed sidebar as a card over the content while it
+	// reports true, without changing the content's layout or scroll position.
+	// OnPeekChange opts into revealing the peek on hover near the window's
+	// leading edge when a fine pointer is present, and receives each request
+	// to show or hide it (on hover, Escape, a press outside, or when the
+	// sidebar opens). When Peek is nil and OnPeekChange is set, the shell
+	// manages its own peek state and notifies OnPeekChange.
+	Peek         func() bool
+	OnPeekChange func(peek bool)
 	// ToggleLabel names the toggle, which shows while OnOpenChange is set.
 	ToggleLabel     string
 	ToggleLabelFunc func() string
@@ -162,6 +186,11 @@ func (s SidebarShell) Render(cx *core.Scope) core.Node {
 	// costs the app one layout however much the content holds.
 	shell := new(core.Ref)
 	shown, reveal := slideFrames(cx, shell, open, inset)
+	var peek *sidebarPeek
+	if s.Peek != nil || s.OnPeekChange != nil {
+		peek = newSidebarPeek(cx, open, shown, width, s.Peek, s.OnPeekChange)
+	}
+	floating := func() bool { return peek != nil && peek.overlay.Get() }
 	// margin is the inset variant's around the sidebar and the content,
 	// by which the window controls and the toggle move too.
 	margin := func() core.Points {
@@ -189,33 +218,93 @@ func (s SidebarShell) Render(cx *core.Scope) core.Node {
 	var toggle core.Node
 	if s.OnOpenChange != nil {
 		toggleLabel, toggleLabelFunc := textPair(s.ToggleLabel, s.ToggleLabelFunc)
-		toggle = core.View{StyleFunc: func() core.Style {
+		toggleView := core.View{StyleFunc: func() core.Style {
 			return core.Style{Position: core.Absolute, Top: core.Pt(core.Insets(cx).Top + margin()), Left: core.Pt(toggleStart()),
 				Height: core.Pt(ShellHeaderHeight(cx)), Direction: core.Row, AlignItems: core.AlignCenter, ZIndex: 2}
 		}, Children: []core.Node{IconButton{Icon: lucide.PanelLeft, Label: toggleLabel, LabelFunc: toggleLabelFunc, Size: toggleSize, IconSize: toggleIcon,
 			OnPress: func() { s.OnOpenChange(!open()) }}}}
+		if peek != nil && s.OnPeekChange != nil {
+			toggleView.OnMouseEnter = func(core.MouseEvent) {
+				peek.onToggle = true
+				if core.Untracked(cx, peek.active) {
+					peek.stop()
+				}
+			}
+			toggleView.OnMouseLeave = func(core.MouseEvent) {
+				peek.onToggle = false
+				if core.Untracked(cx, peek.active) {
+					peek.leave()
+				}
+			}
+		}
+		toggle = toggleView
 		reserve = func() core.Points { return toggleStart() - 12 + toggleSize + 8 }
 	}
 
+	sidebarHeader := shellHeader(cx, "sidebar-header", func() core.Points { return reserve() - margin() }, false, func() core.Color { return 0 },
+		append([]core.Node{core.Spacer()}, s.SidebarActions...))
+	sidebarBody := core.View{Style: FillRest, Children: s.Sidebar}
+	sidebarEdges := func() core.EnvEdges { return core.EnvEdges{Left: core.EnvSafeArea} }
+	sidebarDisabled := closed
+	if peek != nil {
+		sidebarHeader = core.View{TestID: "sidebar-header", Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+			Children: append([]core.Node{core.Spacer()}, s.SidebarActions...), StyleFunc: func() core.Style {
+				if floating() {
+					if len(s.SidebarActions) == 0 {
+						return core.Style{Display: core.DisplayNone}
+					}
+					return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: core.NoShrink,
+						Height: core.Pt(HeaderHeight), Padding: core.Edges{Left: 12, Right: 12}}
+				}
+				safe := core.Insets(cx)
+				return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: core.NoShrink,
+					Height: core.Pt(ShellHeaderHeight(cx) + safe.Top), Padding: core.Edges{Top: safe.Top, Left: 12 + reserve() - margin(), Right: 12}}
+			}}
+		if len(s.SidebarActions) == 0 {
+			sidebarBody.StyleFunc = func() core.Style {
+				if floating() {
+					return core.Style{Padding: core.Edges{Top: 8}}
+				}
+				return core.Style{}
+			}
+		}
+		sidebarEdges = func() core.EnvEdges {
+			if floating() {
+				return core.EnvEdges{}
+			}
+			return core.EnvEdges{Left: core.EnvSafeArea}
+		}
+		sidebarDisabled = func() bool { return !open() && !peek.active() }
+	}
 	sidebar := []core.Node{
-		shellHeader(cx, "sidebar-header", func() core.Points { return reserve() - margin() }, false, func() core.Color { return 0 },
-			append([]core.Node{core.Spacer()}, s.SidebarActions...)),
-		clearOfSides(FillRest, func() core.EnvEdges { return core.EnvEdges{Left: core.EnvSafeArea} }, core.View{Style: FillRest, Children: s.Sidebar}),
+		sidebarHeader,
+		clearOfSides(FillRest, sidebarEdges, sidebarBody),
 	}
 	if s.SidebarFooter != nil {
-		sidebar = append(sidebar, clearOfSides(core.Style{FlexShrink: core.NoShrink}, func() core.EnvEdges { return core.EnvEdges{Left: core.EnvSafeArea} },
+		sidebar = append(sidebar, clearOfSides(core.Style{FlexShrink: core.NoShrink}, sidebarEdges,
 			core.View{TestID: "sidebar-footer", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Padding: core.All(8)}, Children: s.SidebarFooter}))
+	}
+	sidebarPanel := core.View{TestID: "sidebar-panel", Disabled: sidebarDisabled, Children: sidebar, StyleFunc: func() core.Style {
+		st := core.Style{Width: core.Pt(width()), Height: core.Pct(100), MinHeight: core.Pt(0)}
+		if floating() {
+			st.Width = core.Pct(100)
+		} else if !shown.Get() {
+			st.Visibility = core.VisibilityHidden
+		}
+		return st
+	}}
+	var slotChild core.Node = sidebarPanel
+	var peekEdge, peekCard core.Node
+	if peek != nil {
+		held := core.NewHolder(cx, func(*core.Scope) core.Node { return sidebarPanel })
+		slotChild = held.Place()
+		peekEdge = peek.edge()
+		peekCard = peek.card(held)
 	}
 	// The slot narrows over the sidebar, which keeps its width.
 	slot := core.View{TestID: "sidebar-slot", StyleFunc: func() core.Style {
 		return core.Style{Width: core.Pt(width() * reveal()), FlexShrink: core.NoShrink, Overflow: core.Hidden}
-	}, Children: []core.Node{core.View{TestID: "sidebar-panel", Disabled: closed, Children: sidebar, StyleFunc: func() core.Style {
-		st := core.Style{Width: core.Pt(width()), Height: core.Pct(100), MinHeight: core.Pt(0)}
-		if !shown.Get() {
-			st.Visibility = core.VisibilityHidden
-		}
-		return st
-	}}}}
+	}, Children: []core.Node{slotChild}}
 
 	var right, rightHandle core.Node
 	if s.Right != nil {
@@ -304,6 +393,12 @@ func (s SidebarShell) Render(cx *core.Scope) core.Node {
 	}, Children: row}, handle)
 	if toggle != nil {
 		children = append(children, toggle)
+	}
+	if peekEdge != nil {
+		children = append(children, peekEdge)
+	}
+	if peekCard != nil {
+		children = append(children, peekCard)
 	}
 	return core.View{Ref: shell, TestID: s.TestID, Style: FillRest.Merge(core.Style{Color: core.ColorText}), StyleFunc: func() core.Style {
 		if s.ChromeStyle != nil {
@@ -570,4 +665,349 @@ func (s SidebarShell) rightPanel(cx *core.Scope, shell *core.Ref) (panel, handle
 		OnDoublePress: func() { resize(def) },
 		Style:         core.Style{Background: core.ColorBorder}, ThumbStyle: handleThumbStyled(cx)}}}
 	return panel, handle
+}
+
+// sidebarPeek manages the floating peek state, leading-edge hover trigger,
+// entry/exit animation and focus restoration of a collapsed SidebarShell.
+type sidebarPeek struct {
+	cx     *core.Scope
+	env    *core.Env
+	open   func() bool
+	shown  *core.Signal[bool]
+	width  func() core.Points
+	peek   func() bool
+	change func(bool)
+
+	own        *core.Signal[bool]
+	active     func() bool
+	overlay    *core.Signal[bool]
+	entered    *core.Signal[bool]
+	closing    *core.Signal[bool]
+	overlayRef *core.Ref
+
+	onEdge, onCard, onToggle, focused bool
+	pending                           func() bool
+	prevFocus                         *core.Ref
+	dismissedOutside                  bool
+}
+
+func newSidebarPeek(cx *core.Scope, open func() bool, shown *core.Signal[bool], width func() core.Points, peek func() bool, onChange func(bool)) *sidebarPeek {
+	p := &sidebarPeek{
+		cx:         cx,
+		env:        cx.Env(),
+		open:       open,
+		shown:      shown,
+		width:      width,
+		peek:       peek,
+		change:     onChange,
+		overlayRef: new(core.Ref),
+	}
+	if peek == nil {
+		p.own = core.NewSignal(cx, false)
+	}
+	p.active = func() bool { return !p.open() && p.raw() }
+	initial := core.Untracked(cx, p.active)
+	p.overlay = core.NewSignal(cx, initial)
+	p.entered = core.NewSignal(cx, initial)
+	p.closing = core.NewSignal(cx, false)
+	cx.Cleanup(p.stop)
+
+	// Clear any active or pending peek as soon as the sidebar docks open.
+	wasOpen := core.Untracked(cx, open)
+	cx.Effect(func() {
+		o := open()
+		if o == wasOpen {
+			return
+		}
+		wasOpen = o
+		if o {
+			cx.Untrack(func() {
+				p.stop()
+				p.onEdge = false
+				p.dismissedOutside = false
+				p.closing.Set(false)
+				p.overlay.Set(false)
+				p.set(false)
+			})
+		}
+	})
+
+	// Follow active peek state for entry/exit motion and focus restoration.
+	wasActive := initial
+	cx.Effect(func() {
+		a := p.active()
+		cx.Untrack(func() {
+			if a && !wasActive {
+				p.prevFocus = core.FocusedRef(cx)
+			}
+			if !a && wasActive {
+				if !core.Untracked(cx, p.open) && !p.dismissedOutside && p.prevFocus != nil && p.overlayRef.HoldsFocus() {
+					p.prevFocus.Focus()
+				}
+				p.prevFocus = nil
+				p.dismissedOutside = false
+			}
+			wasActive = a
+			p.follow(a)
+		})
+	})
+	return p
+}
+
+func (p *sidebarPeek) raw() bool {
+	if p.peek != nil {
+		return p.peek()
+	}
+	return p.own.Get()
+}
+
+func (p *sidebarPeek) set(v bool) {
+	if core.Untracked(p.cx, p.raw) == v {
+		return
+	}
+	if p.own != nil {
+		p.own.Set(v)
+	}
+	if p.change != nil {
+		p.change(v)
+	}
+}
+
+func (p *sidebarPeek) holds() bool {
+	return p.onEdge || p.onCard || p.focused || (core.Untracked(p.cx, p.active) && p.onToggle)
+}
+
+func (p *sidebarPeek) stop() {
+	if p.pending != nil {
+		p.pending()
+		p.pending = nil
+	}
+}
+
+func (p *sidebarPeek) after(want bool) {
+	p.stop()
+	if core.Untracked(p.cx, p.active) == want {
+		return
+	}
+	delay := peekCloseDelay
+	if want {
+		if core.Untracked(p.cx, p.open) {
+			return
+		}
+		delay = peekOpenDelay
+	}
+	p.pending = p.cx.AfterFunc(delay, func() {
+		p.pending = nil
+		if want {
+			if !core.Untracked(p.cx, p.open) && p.onEdge {
+				p.set(true)
+			}
+			return
+		}
+		if !p.holds() {
+			p.set(false)
+		}
+	})
+}
+
+func (p *sidebarPeek) leave() {
+	if !p.holds() {
+		p.after(false)
+	}
+}
+
+func (p *sidebarPeek) dismiss(outside bool) {
+	p.stop()
+	if !core.Untracked(p.cx, p.active) {
+		return
+	}
+	p.dismissedOutside = outside
+	p.set(false)
+}
+
+func (p *sidebarPeek) follow(active bool) {
+	still := core.Untracked(p.cx, p.env.ReduceMotion)
+	if active {
+		p.closing.Set(false)
+		if !p.overlay.GetUntracked() {
+			p.entered.Set(still)
+			p.overlay.Set(true)
+		}
+		if !p.entered.GetUntracked() {
+			enter := func() { p.entered.Set(true) }
+			p.cx.RequestAnimationFrame(func(time.Time) { enter() })
+			p.cx.AfterFunc(peekFirstFrame, enter)
+		}
+		return
+	}
+	if !p.overlay.GetUntracked() {
+		return
+	}
+	if core.Untracked(p.cx, p.open) || still || !p.entered.GetUntracked() {
+		p.closing.Set(false)
+		p.overlay.Set(false)
+		return
+	}
+	if !p.closing.GetUntracked() {
+		p.closing.Set(true)
+	}
+}
+
+func (p *sidebarPeek) edge() core.Node {
+	if p.change == nil {
+		return nil
+	}
+	edgeShown := func() bool {
+		return !p.open() && !p.shown.Get() && p.env.Pointer() == core.PointerFine
+	}
+	return core.Show{When: edgeShown, Then: func(cx *core.Scope) core.Node {
+		cx.Cleanup(func() { p.onEdge = false })
+		return core.View{
+			TestID:                    "sidebar-peek-edge",
+			NoFocus:                   true,
+			ImportantForAccessibility: core.ImportantNoHideDescendants,
+			StyleFunc: func() core.Style {
+				safe := core.Insets(cx)
+				leadSafe := safe.Left
+				if p.env.RTL() {
+					leadSafe = safe.Right
+				}
+				return core.Style{
+					Position: core.Absolute,
+					Top:      core.Pt(ShellHeaderHeight(cx) + safe.Top),
+					Bottom:   core.Pt(0),
+					Left:     core.Pt(0),
+					Width:    core.Pt(leadSafe + peekEdgeWidth),
+					ZIndex:   1,
+				}
+			},
+			OnMouseEnter: func(core.MouseEvent) {
+				p.onEdge = true
+				if core.Untracked(cx, p.active) {
+					p.stop()
+				} else {
+					p.after(true)
+				}
+			},
+			OnMouseLeave: func(core.MouseEvent) {
+				p.onEdge = false
+				if core.Untracked(cx, p.active) {
+					p.leave()
+				} else {
+					p.stop()
+				}
+			},
+		}
+	}}
+}
+
+func (p *sidebarPeek) card(held *core.Holder) core.Node {
+	return core.Show{When: p.overlay.Get, Then: func(cx *core.Scope) core.Node {
+		cx.Cleanup(func() {
+			p.onCard = false
+			p.focused = false
+		})
+		o := core.Overlay{
+			Ref:     p.overlayRef,
+			TestID:  "sidebar-peek",
+			Role:    core.RoleRegion,
+			Closing: p.closing.Get,
+			OnPressOutside: func(core.Point) {
+				p.dismiss(true)
+			},
+			OnFocusIn: func() {
+				p.focused = true
+				if core.Untracked(cx, p.active) {
+					p.stop()
+				}
+			},
+			OnFocusOut: func() {
+				p.focused = false
+				if core.Untracked(cx, p.active) {
+					p.leave()
+				}
+			},
+			OnTransitionEnd: func() {
+				if p.closing.GetUntracked() {
+					p.closing.Set(false)
+					p.overlay.Set(false)
+				}
+			},
+			StyleFunc: func() core.Style {
+				safe := core.Insets(cx)
+				leadSafe, trailSafe := safe.Left, safe.Right
+				if p.env.RTL() {
+					leadSafe, trailSafe = safe.Right, safe.Left
+				}
+				win := p.env.Window()
+				top := ShellHeaderHeight(cx) + safe.Top + peekMargin
+				bottom := safe.Bottom + peekMargin
+				left := leadSafe + peekMargin
+				w := min(p.width(), max(win.Width-left-trailSafe-peekMargin, 0))
+				h := max(win.Height-top-bottom, 0)
+				fin := FinOf(cx).Menu()
+				st := fin.Over(core.Style{
+					Top:          core.Pt(top),
+					Left:         core.Pt(left),
+					Width:        core.Pt(w),
+					Height:       core.Pt(h),
+					CornerRadius: shellInsetRadius,
+					BorderCurve:  core.BorderCurveContinuous,
+					Color:        core.ColorText,
+				})
+				st.BorderColor = 0
+				st.OutlineWidth, st.OutlineColor = 1, fin.Border
+				if !p.env.ReduceMotion() {
+					st.Transition = peekTransition
+				}
+				if p.closing.Get() || !p.entered.Get() {
+					off := -(w + left)
+					if p.env.RTL() {
+						off = w + left
+					}
+					st.Opacity = core.Alpha(0)
+					st.Transform = core.Transform{TranslateX: off}
+				}
+				return st
+			},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{
+						Width:        core.Pct(100),
+						Height:       core.Pct(100),
+						CornerRadius: shellInsetRadius,
+						BorderCurve:  core.BorderCurveContinuous,
+						Overflow:     core.Hidden,
+					},
+					Children: []core.Node{held.Place()},
+				},
+			},
+		}
+		if p.change != nil {
+			o.OnMouseEnter = func(core.MouseEvent) {
+				p.onCard = true
+				if core.Untracked(cx, p.active) {
+					p.stop()
+				}
+			}
+			o.OnMouseLeave = func(core.MouseEvent) {
+				p.onCard = false
+				if core.Untracked(cx, p.active) {
+					p.leave()
+				}
+			}
+		}
+		// Hear Escape and back on a sibling overlay before the card so a
+		// menu or popover opened from inside the floating sidebar takes
+		// Escape first even while focus stays on a sidebar control.
+		cancel := core.Overlay{
+			Style:         core.Style{Width: core.Pt(0), Height: core.Pt(0)},
+			PointerEvents: core.PointerEventsNone,
+			Closing:       p.closing.Get,
+			OnCancel: func() {
+				p.dismiss(false)
+			},
+		}
+		return core.Group{cancel, o}
+	}}
 }

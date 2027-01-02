@@ -269,10 +269,10 @@ const SplitViewComponent = "nsgo/split-view"
 // emits "change" with the value the user chose.
 const SwitchComponent = "nsgo/switch"
 
-// ButtonComponent is the native component iOS registers for core.SystemButton: a UIButton. Its props are "title", "icon" (a MenuIcon), "variant" ("glass", "prominent" or "plain"), "tint" and, for a prominent one, "onTint" (Colors), "size" ("small" or "large"), "disabled", "busy", "popUp", "alignStart" and "fontScale", whose change has it measured again; ItemViewMenu gives it its menu. It emits "press".
+// ButtonComponent is the native component iOS and macOS register for core.SystemButton: a UIButton on iOS and an NSButton or NSPopUpButton on macOS. Its props are "title", "icon" (a MenuIcon), "symbol", "variant" ("glass", "prominent" or "plain"), "tint" and, for a prominent one, "onTint" (Colors), "size" ("small" or "large"), "disabled", "busy", "popUp", "alignStart", "flushEnd", "semibold" and "fontScale", whose change has it measured again; ItemViewMenu gives it its menu. It emits "press".
 const ButtonComponent = "nsgo/button"
 
-// SegmentedComponent is the native component iOS registers for core.SystemSegmented: a UISegmentedControl. Its props are "items" ([]SegmentItem), "selectedIndex" (negative for none), "disabled" and "fontScale", as ButtonComponent's; it emits "change" with the index the user chose, an int.
+// SegmentedComponent is the native component iOS and macOS register for core.SystemSegmented: a UISegmentedControl on iOS and an NSSegmentedControl on macOS. Its props are "items" ([]SegmentItem), "selectedIndex" (negative for none), "disabled" and "fontScale", as ButtonComponent's; it emits "change" with the index the user chose, an int.
 const SegmentedComponent = "nsgo/segmented"
 
 // SegmentItem is a choice of a SegmentedComponent: its Title, or without one its Icon.
@@ -282,7 +282,7 @@ type SegmentItem struct {
 	Disabled bool
 }
 
-// ProgressComponent is the native component iOS registers for core.SystemProgress: a UIProgressView. Its props are "value", from 0 to 1, and "tint", a Color.
+// ProgressComponent is the native component iOS and macOS register for core.SystemProgress: a UIProgressView on iOS and an NSProgressIndicator on macOS. Its props are "value", from 0 to 1, and "tint", a Color.
 const ProgressComponent = "nsgo/progress"
 
 // SpinnerComponent is the native component iOS registers for core.SystemSpinner: a UIActivityIndicatorView. Its props are "size" ("large", else the regular one) and "tint", a Color, the system's gray when 0.

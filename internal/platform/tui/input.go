@@ -221,12 +221,21 @@ func (t *tree) report(v *view, ev driver.Event) {
 }
 
 func (t *tree) selection(v *view, from, to int) {
+	before := v.selection
 	v.selection = driver.TextRange{Start: from, End: to}
+	t.reportSelection(v, before)
+}
+
+func (t *tree) reportSelection(v *view, before driver.TextRange) {
 	shown := v.value
-	t.report(v, driver.Event{Kind: driver.EventSelectionChange, ID: v.id, Index: from, Count: uint32(to), Shown: &shown})
+	t.report(v, driver.Event{Kind: driver.EventSelectionChange, ID: v.id, Index: v.selection.Start, Count: uint32(v.selection.End), Shown: &shown, ShownSelection: &before})
 }
 
 func (t *tree) replace(v *view, text string) {
+	t.replaceRange(v, v.selection, text)
+}
+
+func (t *tree) replaceRange(v *view, r driver.TextRange, text string) {
 	if v.inputConfig().Readonly || v.inputConfig().Disabled || v.viewProps().Disabled {
 		return
 	}
@@ -234,17 +243,19 @@ func (t *tree) replace(v *view, text string) {
 		text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", " "), "\n", " ")
 		text = strings.ReplaceAll(text, "\r", " ")
 	}
-	start, end := min(v.selection.Start, v.selection.End), max(v.selection.Start, v.selection.End)
+	start, end := min(r.Start, r.End), max(r.Start, r.End)
 	insert, ok := driver.LimitEdit(v.value, end-start, text, v.inputConfig().MaxLength)
 	if !ok {
 		return
 	}
 	from, to := driver.UTF16Offset(v.value, start), driver.UTF16Offset(v.value, end)
-	shown := v.value
+	shown, before := v.value, v.selection
 	v.value = v.value[:from] + insert + v.value[to:]
 	v.edits++
-	t.report(v, driver.Event{Kind: driver.EventChangeText, ID: v.id, Text: v.value, Count: v.edits, Shown: &shown})
-	t.selection(v, start+driver.UTF16Len(insert), start+driver.UTF16Len(insert))
+	t.report(v, driver.Event{Kind: driver.EventChangeText, ID: v.id, Text: v.value, Count: v.edits, Shown: &shown, ShownSelection: &before})
+	at := start + driver.UTF16Len(insert)
+	v.selection = driver.TextRange{Start: at, End: at}
+	t.reportSelection(v, v.selection)
 }
 
 // adjacent moves by grapheme, keeping combining characters and joined emoji
@@ -339,11 +350,11 @@ func (t *tree) editKey(v *view, name, text string, mods driver.Modifiers) bool {
 		if v.inputConfig().Readonly {
 			return true
 		}
-		if v.selection.Start == v.selection.End {
-			at := adjacent(v.value, v.selection.End, name == "backspace")
-			v.selection.Start = at
+		r := v.selection
+		if r.Start == r.End {
+			r.Start = adjacent(v.value, r.End, name == "backspace")
 		}
-		t.replace(v, "")
+		t.replaceRange(v, r, "")
 		return true
 	case "enter":
 		if !v.inputConfig().Readonly {
