@@ -95,7 +95,7 @@ func TestKeyboardInsetFollowsViewportWithoutAnotherNotification(t *testing.T) {
 	app.Press("id:field")
 	for end := time.Now().Add(5 * time.Second); height() == 0; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
-			t.Skip("the simulator shows no software keyboard")
+			noSoftwareKeyboard(t)
 		}
 	}
 	// Past the keyboard's own animation, which holds its height.
@@ -123,7 +123,8 @@ func TestKeyboardInsetStaysWithinTheSurface(t *testing.T) {
 		inset core.Points
 	}{
 		{"a docked frame", core.Bounds{Origin: core.Point{Y: 500}, Size: core.Size{Width: 360, Height: 200}}, 200},
-		{"a frame beside the surface", core.Bounds{Origin: core.Point{X: 370, Y: 500}, Size: core.Size{Width: 30, Height: 200}}, 0},
+		// Within the narrowest screen, 375 points: one past the edge is the next turn's, which the height waits for.
+		{"a frame beside the surface", core.Bounds{Origin: core.Point{X: 362, Y: 500}, Size: core.Size{Width: 12, Height: 200}}, 0},
 		{"a frame larger than the surface", core.Bounds{Origin: core.Point{Y: -100}, Size: core.Size{Width: 360, Height: 900}}, 700},
 		{"no frame", core.Bounds{}, 0},
 	} {

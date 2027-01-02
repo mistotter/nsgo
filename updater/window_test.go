@@ -101,6 +101,24 @@ func TestUpdateWindowOffersInstallWithNotes(t *testing.T) {
 	}
 }
 
+// Only a background check downloads by itself, so an app that checks only when asked offers no automatic downloads (#7617).
+func TestUpdateWindowOffersAutomaticDownloadsOnlyWithAutomaticChecks(t *testing.T) {
+	for _, checks := range []bool{true, false} {
+		state := windowManifest()
+		state.AutomaticChecks = checks
+		app, root := startWindowApp(t, core.OSLinux, state)
+		app.Update = func(bool) core.UpdateCheck { return windowOffer() }
+		checkForUpdates(app, root)
+		win := app.Surface("title:" + windowTitle)
+		if !win.Exists("id:updater.button.install") {
+			t.Fatal("the window offers no update")
+		}
+		if got := win.Exists("id:updater.automatic"); got != checks {
+			t.Errorf("automatic checks %v: automatic downloads checkbox shown %v", checks, got)
+		}
+	}
+}
+
 func TestUpdateWindowNotesRenderMarkdownAndOpenLinks(t *testing.T) {
 	app, root := startWindowApp(t, core.OSLinux, windowManifest())
 	offer := windowOffer()
@@ -243,8 +261,14 @@ func TestUpdateWindowSkipRemembersVersion(t *testing.T) {
 			t.Fatalf("a background offer took focus: %+v", win.Window())
 		}
 	}
+	if got := updater.Status(root).Skipped; got != "" {
+		t.Fatalf("Status says %q is skipped before the user skipped a version", got)
+	}
 	win.Press("id:updater.button.skip")
 	app.WaitUntil(5*time.Second, func() bool { return len(app.Surfaces()) == 0 })
+	if got := updater.Status(root).Skipped; got != "1.1" {
+		t.Fatalf("Status says %q is skipped, want 1.1", got)
+	}
 	if len(app.Alerts()) != 0 {
 		t.Fatalf("skip showed alerts: %+v", app.Alerts())
 	}
