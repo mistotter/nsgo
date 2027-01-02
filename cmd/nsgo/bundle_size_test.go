@@ -93,6 +93,28 @@ func TestListedPackagesCoreFeatures(t *testing.T) {
 	}
 }
 
+// TestListedPackagesCoreFeaturesAnimatedCursor keeps the decoders of animated images, which play its frames, in an app with a custom cursor that calls no DecodeImageFrames: without them (nsgo_noimageframes) an animated PNG cursor shows nothing. On the web the browser decodes them.
+func TestListedPackagesCoreFeaturesAnimatedCursor(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"main.go": "package main\nimport \"github.com/nsgo-dev/nsgo/core\"\nvar cursor core.CustomCursor\nvar _ = core.Style{CursorImage: &cursor}\n"})
+	pkgs := []licensePackage{{ImportPath: "example.com/app", Dir: dir, Imports: []string{nsgoModule + "/core"}, GoFiles: []string{"main.go"}}}
+	got := listedPackagesCoreFeatures(pkgs, nil)
+	if !got.customCursor {
+		t.Fatal("an app with a custom cursor omits custom cursors")
+	}
+	if !got.linksImageFrames([]string{"GOOS=linux", "GOARCH=amd64"}) {
+		t.Error("a Linux app with a custom cursor omits the decoders of its frames")
+	}
+	web := []string{"GOOS=js", "GOARCH=wasm"}
+	if got.linksImageFrames(web) {
+		t.Error("a web app with a custom cursor links decoders the browser has")
+	}
+	got.imageFrames = true
+	if !got.linksImageFrames(web) {
+		t.Error("a web app that calls DecodeImageFrames omits its decoders")
+	}
+}
+
 // TestListedPackagesCoreFeaturesFormRow keeps CSS Grid in an app whose only grid is the one a ui.FormRow lays its Value out with.
 func TestListedPackagesCoreFeaturesFormRow(t *testing.T) {
 	dir := t.TempDir()
@@ -344,6 +366,7 @@ var _ = func() { _, _ = gpu.CompileShader(gpu.ShaderDesc{}) }
 }
 
 func TestShaderIRFixtureCoreFeatures(t *testing.T) {
+	keyOnNSGo(t, "js/wasm", "testdata/shaderir")
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "shaderir"))
 	if err != nil {
 		t.Fatal(err)
@@ -358,6 +381,7 @@ func TestShaderIRFixtureCoreFeatures(t *testing.T) {
 	}
 }
 func TestExamplesHelloCoreFeatures(t *testing.T) {
+	keyOnNSGo(t, "")
 	helloDir, err := filepath.Abs(filepath.Join("..", "..", "examples", "hello"))
 	if err != nil {
 		t.Fatal(err)

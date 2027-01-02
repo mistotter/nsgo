@@ -28,6 +28,9 @@ type tableApp struct {
 // startTable shows build, a page of the app, with the system's controls.
 func startTable(t *testing.T, build func(cx *core.Scope) core.Node) *tableApp {
 	t.Helper()
+	if ios.OnTVForTest() {
+		t.Skip("tvOS does not use inset grouped UITableView for FormList")
+	}
 	return &tableApp{nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		ui.SetAdapt(cx, ui.Adapt{System: ui.SystemAuto, Touch: ui.TouchAuto})
 		return core.View{Style: core.Style{FlexGrow: 1, Background: core.ColorBackground}, Children: []core.Node{build(cx)}}
@@ -367,7 +370,8 @@ func TestFormListReusesCells(t *testing.T) {
 		t.Errorf("a jump to the end stopped at %v of %v", end.OffsetY, end.ContentHeight+end.InsetBottom-end.Height)
 	}
 	app.do(func() { ref.ScrollTo(core.Point{Y: -1000}, false) })
-	if top := app.table(); top.OffsetY != -top.InsetTop {
+	// The inset is a third of a point under a bar that ends at one, as before iOS 26, which a float32 rounds.
+	if top := app.table(); math.Abs(top.OffsetY+top.InsetTop) > 0.01 {
 		t.Errorf("a jump to the top stopped at %v below %v", top.OffsetY, top.InsetTop)
 	}
 	if nsgotest.Target() == "ios_simulator" {
