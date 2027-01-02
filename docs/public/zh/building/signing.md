@@ -35,11 +35,14 @@ Linux 和 Windows 只用 Go 就能构建、签名并发布 macOS、iOS 和 tvOS 
 | `NSGO_APPLE_INSTALLER_CERTIFICATE`、`NSGO_APPLE_INSTALLER_CERTIFICATE_PASSWORD` | 为 Mac App Store 安装包签名的 `.p12` |
 | `NSGO_NOTARY_KEY`、`NSGO_NOTARY_KEY_ID`、`NSGO_NOTARY_ISSUER` | 用于公证的 App Store Connect API 密钥 |
 
+和在 Mac 上一样，工具会拒绝过期的证书。它会为 Apple 签发的证书补上证书链；如果签发者是工具不认识的，`.p12` 里必须包含证书链。
+
 以下情况仍需要装有 Xcode 的 Mac：
 
 - watchOS、模拟器，以及在设备上启动应用
+- 带有小组件或应用内购买的 macOS 应用，以及带有应用内购买的 tvOS 应用
 - 带有小组件、实时活动、App Intents、应用内购买、年龄范围检查或资源包的 iOS 应用，以及任何启用 `build.cgo` 的应用
-- 向 App Store 上传 iOS 和 tvOS 应用：商店要求用 Apple 的 SDK 构建，而不用它的构建不会声称用过
+- 为 App Store 构建 iOS 和 tvOS 应用：商店要求用 Apple 的 SDK 构建，`nsgo publish ios` 会拒绝没有用它构建的 IPA；在 Mac 上构建的 IPA 可以从任何系统上传
 
 [Icon Composer 图标](configuration.md)的编译结果与在 Mac 上相同，只有 26 以前的系统显示的平面图标没有玻璃的光影。工具无法编译某个图标时，会给出警告并改用 PNG 或 SVG。
 

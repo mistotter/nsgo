@@ -39,11 +39,14 @@ Linux and Windows build, sign and ship macOS, iOS and tvOS apps with Go alone, w
 | `NSGO_APPLE_INSTALLER_CERTIFICATE`, `NSGO_APPLE_INSTALLER_CERTIFICATE_PASSWORD` | The `.p12` that signs a Mac App Store package |
 | `NSGO_NOTARY_KEY`, `NSGO_NOTARY_KEY_ID`, `NSGO_NOTARY_ISSUER` | The App Store Connect API key that notarizes |
 
+The tool refuses an expired certificate, as a Mac does. It adds the chain above a certificate Apple issued; a `.p12` from an issuer it does not know must hold that chain.
+
 These still need a Mac with Xcode:
 
 - watchOS, the simulators, and starting an app on a device
+- macOS apps with widgets or in-app purchases, and tvOS apps with in-app purchases
 - iOS apps with widgets, Live Activities, App Intents, in-app purchases, age range checks or asset packs, and any app with `build.cgo`
-- iOS and tvOS uploads to the App Store, which asks for packages built with Apple's SDK: a build without it names none
+- iOS and tvOS builds for the App Store, which asks for packages built with Apple's SDK: `nsgo publish ios` refuses an IPA without it, and uploads one built on a Mac from any system
 
 An [Icon Composer icon](configuration.md) compiles as on a Mac. Only its flat form, which systems before 26 show, lacks the glass's light. Where the tool cannot compile one, the PNG or SVG stands in with a warning.
 
