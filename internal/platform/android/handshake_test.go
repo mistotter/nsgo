@@ -142,6 +142,7 @@ func TestJavaHandshakeConstantsMatchGo(t *testing.T) {
 	checkInt("DRAW_DITHER", uint32(drawDither))
 	checkBit("FEAT_ACCESSIBILITY_POSITION", featAccessibilityPosition)
 	checkBit("FEAT_BATCH_ACK", featBatchAck)
+	checkBit("FEAT_EDIT_MENU_ACTIONS", featEditMenuActions)
 	checkInt("BATCH_APPLIED", 66)
 	checkInt("NOTIFICATION_PERMISSION", uint32(notificationPermission))
 	checkInt("NOTIFICATION_ASK", uint32(notificationAsk))
@@ -207,7 +208,7 @@ func TestHandshakeCompatibilityMatrix(t *testing.T) {
 			ProtocolVersion:     2,
 			MinSupportedVersion: 1,
 			EngineID:            "engine-uuid-1",
-			Features:            supportedProtocolFeatures | (1 << 55), // extra future bit
+			Features:            supportedProtocolFeatures | (1 << 63), // extra future bit
 		}
 		var w writer
 		writeHandshakeRequest(&w, req)

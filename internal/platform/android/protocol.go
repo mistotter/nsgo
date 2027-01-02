@@ -731,6 +731,8 @@ type writer struct {
 	audioMicros bool
 	// popupAnchor is set for a runtime that negotiated featPopupAnchor (ItemPopupMenu).
 	popupAnchor bool
+	// editMenuActions is set for a runtime that negotiated featEditMenuActions (ItemEditMenu).
+	editMenuActions bool
 	// layoutContinue is set for a runtime that negotiated featLayoutContinue (ItemFrame).
 	layoutContinue bool
 	// itemMotion is set for a runtime that negotiated featItemMotion (ItemInsert, ItemDelete and ItemMatch).

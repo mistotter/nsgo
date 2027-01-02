@@ -5943,7 +5943,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             case Protocol.ITEM_EDIT_MENU: {
                 float x = in.readFloat(), y = in.readFloat(), w = in.readFloat(), h = in.readFloat();
                 int actions = in.readInt();
-                int customCount = in.readInt();
+                int customCount = engine != null && engine.hasFeature(Protocol.FEAT_EDIT_MENU_ACTIONS) ? in.readInt() : 0;
                 String[] customNames = customCount > 0 ? new String[customCount] : null;
                 String[] customLabels = customCount > 0 ? new String[customCount] : null;
                 for (int ci = 0; ci < customCount; ci++) {

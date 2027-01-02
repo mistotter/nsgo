@@ -445,7 +445,7 @@ const (
 	ItemHapticPattern
 	// ItemPageHead replaces the web document's scoped title and description. Sent only to a web backend; an embedded app leaves its host's head alone.
 	ItemPageHead
-	// ItemEditMenu opens or closes the platform's touch edit menu on input ID (UIEditMenuInteraction on iOS, a floating ActionMode on Android), anchored clear of Frame in the surface's points and offering the EditAction bits in Count and optional custom SelectionActions in Data; Count 0 with no custom actions closes any edit menu open on the input. Choosing Cut, Copy or Select All reports EventEditAction on ID with that action in Count; choosing a custom action reports EventEditAction with Count 0 and the action's Name in Text; Paste runs the input's own paste (EventPaste).
+	// ItemEditMenu opens or closes the platform's touch edit menu on input ID (UIEditMenuInteraction on iOS, a floating ActionMode on Android), anchored clear of Frame in the surface's points and offering the EditAction bits in Count and optional custom SelectionActions in Payload (EditMenuActions), which iOS leaves out; Count 0 with no custom actions closes any edit menu open on the input. Choosing Cut, Copy or Select All reports EventEditAction on ID with that action in Count; choosing a custom action reports EventEditAction with Count 0 and the action's Name in Text; Paste runs the input's own paste (EventPaste).
 	ItemEditMenu
 	// ItemImageCacheLimit sets the maximum number of encoded image bytes kept in memory (Bytes). Negative values are clamped to zero by the core.
 	ItemImageCacheLimit

@@ -917,3 +917,24 @@ func TestTouchTapOnAHandleIsATapOfTheText(t *testing.T) {
 		t.Fatalf("a tap on a handle left %q selected, its menu open: %v", got, app.EditMenu != nil)
 	}
 }
+
+// TestTouchEditMenuCustomActions offers the app's actions after the built-in ones, leaving out one without a label, and reports the chosen one once the menu closed.
+func TestTouchEditMenuCustomActions(t *testing.T) {
+	s := session(t, "one two three\n")
+	var chosen []string
+	v := richeditor.View{Editor: s, TestID: "rich-editor",
+		EditMenuActionsFunc: func() []core.SelectionAction {
+			return []core.SelectionAction{{Name: "quote", Label: "Quote"}, {Name: "unnamed"}}
+		},
+		OnEditMenuAction: func(name string) { chosen = append(chosen, name) }}
+	app := nsgotest.Start(t, func(*core.Scope) core.Node { return v }, phone(t, core.OSAndroid))
+	app.Settle()
+	app.LongPress("id:rich-editor-content")
+	if got := app.EditMenuItems(); !slices.Equal(got, []string{"Select all", "Quote"}) {
+		t.Fatalf("menu items = %v, want Select all and Quote", got)
+	}
+	app.ChooseEditMenuAction("quote")
+	if !slices.Equal(chosen, []string{"quote"}) || app.EditMenu != nil {
+		t.Fatalf("chosen %v, menu %v", chosen, app.EditMenu)
+	}
+}

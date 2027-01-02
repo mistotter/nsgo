@@ -191,9 +191,10 @@ type View struct {
 	// return key, as core.Input's.
 	ReturnKeyType     core.ReturnKeyType
 	ReturnKeyTypeFunc func() core.ReturnKeyType
-	// EditMenuActions and EditMenuActionsFunc add custom actions to the
-	// platform's touch edit menu on mobile; OnEditMenuAction receives the
-	// chosen action's Name after the edit menu closes.
+	// EditMenuActions and EditMenuActionsFunc add custom actions to
+	// Android's touch edit menu, each with a Name and a Label; iOS shows its
+	// built-in actions alone. OnEditMenuAction receives the chosen action's
+	// Name after the edit menu closes.
 	EditMenuActions     []core.SelectionAction
 	EditMenuActionsFunc func() []core.SelectionAction
 	OnEditMenuAction    func(name string)

@@ -212,9 +212,10 @@ func (r *Ref) OpenEditMenu(bounds Bounds, actions EditAction) {
 }
 
 // OpenEditMenuWith opens the platform's touch edit menu as OpenEditMenu does,
-// additionally offering custom actions after the built-in items. Choosing a
-// custom action runs Input.OnEditMenuAction with its Name. Passing actions == 0
-// and no custom actions closes any edit menu open on the input.
+// additionally offering custom actions after the built-in items on Android; iOS
+// shows the built-in items alone (#8000). Each needs a Name and a Label, and choosing one
+// runs Input.OnEditMenuAction with its Name. Passing actions == 0 and no custom
+// actions closes any edit menu open on the input.
 func (r *Ref) OpenEditMenuWith(bounds Bounds, actions EditAction, custom []SelectionAction) {
 	if !r.placed() || r.n.input == nil {
 		return

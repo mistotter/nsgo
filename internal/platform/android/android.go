@@ -1388,6 +1388,7 @@ func (s *surface) stageAsyncSave(id, count uint32, r driver.SaveRequest) {
 			feats := s.protocolFeatures.Load()
 			w.audioMicros = feats&featAudioMicros != 0
 			w.popupAnchor = feats&featPopupAnchor != 0
+			w.editMenuActions = feats&featEditMenuActions != 0
 			encodeBatchWithCanvasTextLanguage(w, batch, false, s.scrollTargetCap.Load(), s.panScrollHandoffCap.Load(), s.activeDescendantCap.Load(), s.documentCap.Load(), s.scrollFadingAndPinCap.Load(), s.nativeCheckpointCap.Load(), s.imageStillCap.Load(), s.deviceCredentialCap.Load(), s.headerSearchCap.Load(), feats&featSelectionHighlight != 0, feats&featKeyframeFrameRate != 0, feats&featWheelActivation != 0, feats&featMaskImage != 0, feats&featModalBackPreview != 0, feats&featKeyframeFill != 0, feats&featSoundRegion != 0, feats&featStyleShadow != 0, feats&featClipPath != 0, s.accessibilityCurrentCap.Load(), s.canvasTextLanguageCap.Load(), s.eventIDs.Load(), "", nil, nil, nil, nil)
 		})
 	}
@@ -2583,6 +2584,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			feats := s.protocolFeatures.Load()
 			w.audioMicros = feats&featAudioMicros != 0
 			w.popupAnchor = feats&featPopupAnchor != 0
+			w.editMenuActions = feats&featEditMenuActions != 0
 			w.layoutContinue = feats&featLayoutContinue != 0
 			w.itemMotion = feats&featItemMotion != 0
 			w.selectionActions = feats&featSelectionActions != 0
@@ -3660,11 +3662,13 @@ func encodeBatchWithImageCache(w *writer, b *driver.MountBatch, first, sendScrol
 		case driver.ItemEditMenu:
 			w.bounds(it.Frame)
 			w.u32(it.Count)
-			custom := it.EditMenuActions()
-			w.u32(uint32(len(custom)))
-			for _, a := range custom {
-				w.str(a.Name)
-				w.str(a.Label)
+			if w.editMenuActions {
+				custom := it.EditMenuActions()
+				w.u32(uint32(len(custom)))
+				for _, a := range custom {
+					w.str(a.Name)
+					w.str(a.Label)
+				}
 			}
 		case driver.ItemTextLoupe:
 			w.flags(it.On)

@@ -96,7 +96,7 @@ final class InputField extends EditText {
         default void textCommand(String command) {}
 
         /** The user chose a custom action from the touch edit menu. */
-        void editCustomAction(String name);
+        default void editCustomAction(String name) {}
 
         /**
          * The field's context menu, in place of the system's, at (x, y) in

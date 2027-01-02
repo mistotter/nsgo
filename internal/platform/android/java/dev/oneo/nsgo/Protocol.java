@@ -499,6 +499,8 @@ final class Protocol {
     static final long FEAT_VIDEO_BUFFERED = 1L << 54;
     /** Reads EXT_NFC and reports in NFC_REPORT (NfcBridge; featNFC in handshake.go). */
     static final long FEAT_NFC = 1L << 55;
+    /** Reads the custom actions after ITEM_EDIT_MENU's built-in ones (InputField.openEditMenu; featEditMenuActions in handshake.go). */
+    static final long FEAT_EDIT_MENU_ACTIONS = 1L << 56;
     /** Reads a trailing cache key on ITEM_IMAGE, caches decoded static bitmaps in ImageCache, and reads EXT_IMAGE_CACHE_LIMIT (featImageCache in handshake.go). */
     static final long FEAT_IMAGE_CACHE = 1L << 57;
     static final long SUPPORTED_FEATURES = FEAT_EXTENDED_MESSAGES | FEAT_BULK_TRANSFER | FEAT_MULTI_SURFACE
@@ -514,7 +516,7 @@ final class Protocol {
             | FEAT_VIEW_DRAG_REPLY | FEAT_DRAG_FILES | FEAT_PROCESS_SERVICES | FEAT_PROCESS_REQUESTS
             | FEAT_VERTICAL_TEXT | FEAT_NATIVE_FOCUS | FEAT_CANVAS_DITHER
             | FEAT_ACCESSIBILITY_POSITION
-            | FEAT_BATCH_ACK | FEAT_VIDEO_BUFFERED | FEAT_NFC | FEAT_IMAGE_CACHE;
+            | FEAT_BATCH_ACK | FEAT_VIDEO_BUFFERED | FEAT_NFC | FEAT_IMAGE_CACHE | FEAT_EDIT_MENU_ACTIONS;
 
     /** Decoded Go reply to ENGINE_HANDSHAKE (EXT_ENGINE_HANDSHAKE payload after the sub-kind byte). */
     static final class HandshakeReply {
