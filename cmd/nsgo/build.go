@@ -1755,6 +1755,11 @@ func experiments(cur, extra string) string {
 
 // buildMacApp writes <dir>/<name>.app for one architecture.
 func buildMacApp(ctx context.Context, p *project, dir, arch string) (string, error) {
+	if !macHost && !hasCustomRunner(ctx) {
+		if err := checkBuildsWithoutXcode(p, nil, false); err != nil {
+			return "", err
+		}
+	}
 	minimum, err := p.appleMinimum(nil)
 	if err != nil {
 		return "", err

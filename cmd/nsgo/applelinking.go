@@ -55,9 +55,12 @@ func extensionLdflags(p *project) string {
 	return applelink.Ldflags(applelink.IOS, p.IOSMinimum())
 }
 
-// checkBuildsWithoutXcode refuses what of p's app for sys only Xcode builds, all of it at once.
+// checkBuildsWithoutXcode refuses what of p's app for sys, nil for macOS, only Xcode builds, all of it at once.
 func checkBuildsWithoutXcode(p *project, sys *appleOS, simulator bool) error {
-	target := sys.target
+	target := "macos"
+	if sys != nil {
+		target = sys.target
+	}
 	if simulator || sys == watchOS {
 		if simulator {
 			target += "_simulator"
@@ -70,8 +73,13 @@ func checkBuildsWithoutXcode(p *project, sys *appleOS, simulator bool) error {
 			needs = append(needs, what)
 		}
 	}
-	add(p.Build.Cgo.All || slices.Contains(p.Build.Cgo.Targets, target), "build.cgo")
+	if sys != nil { // macOSEnv takes another C compiler for macOS
+		add(p.Build.Cgo.All || slices.Contains(p.Build.Cgo.Targets, target), "build.cgo")
+	}
 	add(p.Apple.Purchases, "apple.purchases")
+	if sys == nil {
+		add(len(p.WidgetsOn("macos")) > 0, "widgets")
+	}
 	if sys == iOS {
 		add(p.IOS.DeclaredAgeRange, "ios.declared_age_range")
 		add(len(p.WidgetsOn("ios")) > 0, "widgets")

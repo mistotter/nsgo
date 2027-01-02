@@ -35,9 +35,26 @@ func TestChecksBuildsWithoutXcode(t *testing.T) {
 	if !strings.Contains(err.Error(), "live_activities") || strings.Contains(err.Error(), "share_types") {
 		t.Errorf("%q names the wrong parts", err)
 	}
-	// What only iOS has is left out on an Apple TV.
-	if err := checkBuildsWithoutXcode(p, tvOS, false); err != nil {
-		t.Error(err)
+	// What only iOS has is left out on an Apple TV and a Mac.
+	for _, sys := range []*appleOS{tvOS, nil} {
+		if err := checkBuildsWithoutXcode(p, sys, false); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A macOS app with parts only Xcode builds is refused before anything compiles, and with all of them named.
+func TestMacAppWithXcodePartsWithoutXcode(t *testing.T) {
+	setMacHost(t, false)
+	p := &project{Dir: t.TempDir(), Name: "Example", Widgets: []widgetKind{{Kind: "Clock", Name: "Clock"}}}
+	p.Apple.Purchases = true
+	dir := t.TempDir()
+	_, err := buildMacApp(t.Context(), p, dir, "arm64")
+	if err == nil || !strings.Contains(err.Error(), "macos needs a Mac with Xcode for apple.purchases, widgets") {
+		t.Errorf("error = %v", err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) > 0 {
+		t.Errorf("the refused build left %v", left)
 	}
 }
 
