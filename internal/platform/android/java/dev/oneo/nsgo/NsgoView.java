@@ -4602,7 +4602,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         if (action == MotionEvent.ACTION_DOWN) {
             releaseGlass(false);
             for (Node n = touchHit(this, e.getX(), e.getY()); n != null; n = n.up) {
-                if (n.backdrop == null || !n.backdrop.interactive) continue;
+                if (n.backdrop == null || !n.backdrop.interactive || n.disabled) continue;
                 float[] p = touchPoint(n.view, e.getX(), e.getY());
                 if (p == null) return;
                 n.backdrop.pressX = p[0];
@@ -4628,10 +4628,19 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
 
     private void animateGlass(Node n, float target) {
         BackdropMath.Spec spec = n.backdrop;
+        if (spec == null) return;
+        if (reduceMotion()) {
+            spec.press = target;
+            applyStyle(n);
+            redrawBackdrops(n.view.getParent());
+            return;
+        }
         glassPress = ValueAnimator.ofFloat(spec.press, target);
-        glassPress.setDuration(target == 0 ? 180 : 90);
+        glassPress.setDuration(target == 0 ? 220 : 120);
+        glassPress.setInterpolator(new android.view.animation.DecelerateInterpolator(target == 0 ? 1.6f : 2.0f));
         glassPress.addUpdateListener(a -> {
             spec.press = (float) a.getAnimatedValue();
+            applyStyle(n);
             redrawBackdrops(n.view.getParent());
         });
         glassPress.addListener(new android.animation.AnimatorListenerAdapter() {
@@ -4644,13 +4653,19 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
 
     private void releaseGlass(boolean animate) {
         if (glassPress != null) {
-            glassPress.end();
+            glassPress.cancel();
             glassPress = null;
         }
         if (heldGlass == null) return;
-        if (animate) animateGlass(heldGlass, 0f);
-        else heldGlass.backdrop.press = 0;
+        Node prev = heldGlass;
         heldGlass = null;
+        if (animate) {
+            animateGlass(prev, 0f);
+        } else if (prev.backdrop != null) {
+            prev.backdrop.press = 0f;
+            applyStyle(prev);
+            redrawBackdrops(prev.view.getParent());
+        }
     }
 
     /**
@@ -6745,6 +6760,13 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 l.scaleY *= p;
             } else {
                 l.opacity *= p;
+            }
+        }
+        if (n.backdrop != null && n.backdrop.interactive && n.backdrop.press > 0f) {
+            float sw = BackdropMath.swellScale(n.view.getWidth(), n.view.getHeight(), density, n.backdrop.press, reduceMotion());
+            if (sw != 1f) {
+                l.scaleX *= sw;
+                l.scaleY *= sw;
             }
         }
         if (n.shiftX != 0) l.translateX += n.shiftX * density;

@@ -558,3 +558,88 @@ func TestTransparentPanelClippedGlassLive(t *testing.T) {
 		t.Errorf("live transparent panel clipped glass turned gray: rgba=(%d,%d,%d,%d)", r, g, b, a)
 	}
 }
+
+func TestInteractiveGlassPressSwell(t *testing.T) {
+	root := &view{id: 1, kind: driver.KindView, frame: driver.Bounds{Size: driver.Size{Width: 300, Height: 200}}, style: &driver.ViewStyle{Opacity: 1}}
+	glass := &view{
+		id:     2,
+		kind:   driver.KindView,
+		parent: root,
+		frame:  driver.Bounds{Origin: driver.Point{X: 20, Y: 20}, Size: driver.Size{Width: 180, Height: 70}},
+		style:  &driver.ViewStyle{Opacity: 1, Glass: driver.GlassRegular, GlassInteractive: true, CornerRadius: 16},
+	}
+	child := &view{
+		id:     3,
+		kind:   driver.KindView,
+		parent: glass,
+		frame:  driver.Bounds{Origin: driver.Point{X: 90, Y: 10}, Size: driver.Size{Width: 70, Height: 50}},
+		style:  &driver.ViewStyle{Opacity: 1},
+		events: 1<<driver.EventPress | 1<<driver.EventPressDown | 1<<driver.EventPressUp,
+	}
+	glass.children = []*view{child}
+	root.children = []*view{glass}
+	w := &window{
+		root:     1,
+		views:    []*view{1: root, 2: glass, 3: child},
+		animator: driver.NewAnimator(nil),
+	}
+	root.window, glass.window, child.window = w, w, w
+	reduceMotion := false
+	w.envPin = func(e driver.Environment) driver.Environment {
+		e.ReduceMotion = reduceMotion
+		return e
+	}
+
+	// Pressing the pressable child swells the parent interactive glass while child stays the press target.
+	childPt := driver.Point{X: 140, Y: 55}
+	w.glassPressDown(childPt)
+	if w.heldGlass != glass || glass.glassSwell == nil {
+		t.Fatalf("expected parent glass to be held on child press, got held=%v swell=%v", w.heldGlass, glass.glassSwell)
+	}
+	now := time.Now().Add(80 * time.Millisecond)
+	glass.glassSwell.motion.Step(w.clockAt(now))
+	pl, ok := w.place(glass, identity, 20, 20, 0, driver.Size{})
+	if !ok || pl.world.a <= 1.01 || pl.world.d <= 1.01 {
+		t.Fatalf("expected swollen glass transform > 1.01, got ok=%v scale=(%v,%v)", ok, pl.world.a, pl.world.d)
+	}
+
+	// Releasing springs smoothly back to rest.
+	w.glassPressRelease(true)
+	if w.heldGlass != nil {
+		t.Fatal("heldGlass not cleared on release")
+	}
+	for i := 1; i <= 120 && glass.glassSwell != nil; i++ {
+		glass.glassSwell.motion.Step(w.clockAt(now.Add(time.Duration(i*16) * time.Millisecond)))
+		if glass.glassSwell.motion.Rest() {
+			glass.glassSwell = nil
+		}
+	}
+	if glass.glassSwell != nil {
+		t.Fatalf("glassSwell did not settle to rest: val=%v active=%v", glass.glassSwell.motion.Value(), glass.glassSwell.motion.Active())
+	}
+
+	// ReduceMotion suppresses scale motion while keeping press highlight progress.
+	reduceMotion = true
+	w.glassPressDown(childPt)
+	if glass.glassSwell == nil || glass.glassSwell.motion.Active() || glass.glassSwell.motion.Value() != 1 {
+		t.Fatalf("under ReduceMotion expected immediate progress=1 active=false, got %+v", glass.glassSwell)
+	}
+	pl, ok = w.place(glass, identity, 20, 20, 0, driver.Size{})
+	if !ok || pl.world.a != 1 || pl.world.d != 1 {
+		t.Fatalf("under ReduceMotion expected scale 1, got (%v, %v)", pl.world.a, pl.world.d)
+	}
+	w.glassPressRelease(true)
+	if glass.glassSwell != nil {
+		t.Fatal("under ReduceMotion release should snap immediately to rest")
+	}
+	reduceMotion = false
+
+	// Disabling GlassInteractive clears swell immediately.
+	w.glassPressDown(childPt)
+	off := *glass.style
+	off.GlassInteractive = false
+	w.setStyle(glass, &off)
+	if w.heldGlass != nil || glass.glassSwell != nil {
+		t.Fatalf("disabling GlassInteractive left swell state: held=%v swell=%v", w.heldGlass, glass.glassSwell)
+	}
+}

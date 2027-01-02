@@ -84,7 +84,7 @@ func (s *surface) clockDemand(now time.Duration) (clockMode, time.Duration) {
 	if s.closed {
 		return clockStopped, 0
 	}
-	if len(s.transitions) > 0 || len(s.layoutMotions) > 0 || s.frameWanted ||
+	if len(s.transitions) > 0 || len(s.layoutMotions) > 0 || len(s.glassSwelling) > 0 || s.frameWanted ||
 		s.geometryAnimating() || len(s.shading) > 0 || s.canvasRecoveryPending || s.hasStaleEffects() {
 		return clockDisplay, 0
 	}
@@ -246,7 +246,7 @@ func (s *surface) syncDeadline() {
 
 // animating reports whether something other than the performance monitor needs the next animation frame.
 func (s *surface) animating() bool {
-	return s.animatorWantsFrames() || len(s.transitions) > 0 || len(s.layoutMotions) > 0 || s.frameWanted || s.geometryAnimating()
+	return s.animatorWantsFrames() || len(s.transitions) > 0 || len(s.layoutMotions) > 0 || len(s.glassSwelling) > 0 || s.frameWanted || s.geometryAnimating()
 }
 
 func (s *surface) tick(stamp time.Duration) {
@@ -283,7 +283,7 @@ func (s *surface) stepTick(stamp time.Duration, displayFrame bool) {
 	var dirty bool
 	if s.perf != nil {
 		workStart = time.Now()
-		dirty = s.animatorWantsFrames() || len(s.transitions) > 0 || len(s.layoutMotions) > 0 || len(s.shading) > 0 || s.hasStaleEffects()
+		dirty = s.animatorWantsFrames() || len(s.transitions) > 0 || len(s.layoutMotions) > 0 || len(s.glassSwelling) > 0 || len(s.shading) > 0 || s.hasStaleEffects()
 	}
 	if displayFrame {
 		s.animator.StepFrame(stamp)
@@ -295,6 +295,9 @@ func (s *surface) stepTick(stamp time.Duration, displayFrame bool) {
 	}
 	s.stepTransitions(stamp, displayFrame)
 	s.stepLayoutMotions(stamp, displayFrame)
+	if s.stepGlassSwells(stamp) {
+		dirty = true
+	}
 	if s.animatorWantsFrames() || len(s.transitions) > 0 || len(s.layoutMotions) > 0 {
 		if sh := shaders.Load(); sh != nil {
 			sh.staleEffects(s)

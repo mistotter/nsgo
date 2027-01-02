@@ -79,6 +79,9 @@ func registerGestures() {
 					g.active = false
 					g.report(driver.GestureCancelled, driver.Point{})
 				}
+				if g.view != nil && g.view.surface != nil {
+					g.view.surface.releaseGlassSwell(false)
+				}
 				g.release()
 			}
 		}},
@@ -448,6 +451,9 @@ func gateBegan(self objc.ID, _ objc.SEL, touches, _ objc.ID) {
 	g.time = objc.Send[float64](touch, selTimestamp)
 	g.updateLocations()
 	g.handOff(touch)
+	if g.view != nil && g.view.surface != nil {
+		g.view.surface.swellGlass(g.view)
+	}
 }
 
 func gateMoved(self objc.ID, _ objc.SEL, _, _ objc.ID) {
@@ -517,6 +523,9 @@ func gateLifted(self, touches objc.ID, how int) {
 	apple.ForEach(touches, func(t objc.ID) { followed = followed || t == g.finger })
 	if !followed {
 		return
+	}
+	if g.view != nil && g.view.surface != nil {
+		g.view.surface.releaseGlassSwell(false)
 	}
 	state := objc.Send[int](self, selState)
 	if state != stateBegan && state != stateChanged {

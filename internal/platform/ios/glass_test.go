@@ -10,6 +10,7 @@ import (
 	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -164,6 +165,167 @@ func TestInteractiveLiquidGlassRoutesTouches(t *testing.T) {
 		glassView := findView("glass")
 		if glassView.backdrop != 0 || glassView.backdropKind != backdropNone || glassView.glassInteractive {
 			failMsg = fmt.Sprintf("removing glass left backdrop=%v kind=%v interactive=%v", glassView.backdrop, glassView.backdropKind, glassView.glassInteractive)
+		}
+	})
+	if failMsg != "" {
+		t.Fatal(failMsg)
+	}
+}
+
+func TestInteractiveLiquidGlassChildPressSwellsParent(t *testing.T) {
+	if !HasLiquidGlassForTest() {
+		t.Skip("UIGlassEffect requires iOS 26 or later")
+	}
+	var (
+		glassPresses atomic.Int32
+		childDowns   atomic.Int32
+		childUps     atomic.Int32
+		childPresses atomic.Int32
+		interSig     *core.Signal[bool]
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		interSig = core.NewSignal(cx, true)
+		return core.View{
+			Style: core.Style{Width: core.Pt(300), Height: core.Pt(200), Padding: core.All(20)},
+			Children: []core.Node{
+				core.View{
+					TestID: "glass",
+					OnPress: func(core.PressEvent) {
+						glassPresses.Add(1)
+					},
+					StyleFunc: func() core.Style {
+						return core.Style{
+							Width:            core.Pt(200),
+							Height:           core.Pt(90),
+							CornerRadius:     18,
+							Direction:        core.Row,
+							Padding:          core.All(10),
+							GlassEffect:      core.GlassRegular,
+							GlassInteractive: interSig.Get(),
+						}
+					},
+					Children: []core.Node{
+						core.View{
+							TestID:      "child",
+							OnPressDown: func(core.PressEvent) { childDowns.Add(1) },
+							OnPressUp:   func(core.PressEvent) { childUps.Add(1) },
+							OnPress:     func(core.PressEvent) { childPresses.Add(1) },
+							Style:       core.Style{Width: core.Pt(80), Height: core.Pt(60)},
+						},
+					},
+				},
+			},
+		}
+	})
+
+	findView := func(id string) *view {
+		for _, v := range runner.views {
+			if v != nil && v.viewProps().TestID == id {
+				return v
+			}
+		}
+		return nil
+	}
+
+	var skipMsg, failMsg string
+	reduceMotion := false
+	origPin := runner.envPin
+	t.Cleanup(func() {
+		onMainSync(func() {
+			runner.envPin = origPin
+			runner.releaseGlassSwell(true)
+		})
+	})
+
+	onMainSync(func() {
+		runner.envPin = func(e driver.Environment) driver.Environment {
+			if origPin != nil {
+				e = origPin(e)
+			}
+			e.ReduceMotion = reduceMotion
+			return e
+		}
+		glassView := findView("glass")
+		childBtn := findView("child")
+		if glassView == nil || childBtn == nil || glassView.backdrop == 0 {
+			failMsg = fmt.Sprintf("views did not mount cleanly: glass=%v child=%v", glassView, childBtn)
+			return
+		}
+		effect := glassView.backdrop.Send(sel("effect"))
+		if !objc.Send[bool](effect, sel("respondsToSelector:"), selSetInteractive) {
+			skipMsg = "UIGlassEffect.setInteractive: unavailable"
+			return
+		}
+		// childTakesTouch must keep hit testing on the pressable child.
+		if hit := glassView.native.Send(sel("hitTest:withEvent:"), apple.CGPoint{X: 40, Y: 40}, objc.ID(0)); hit != childBtn.native {
+			failMsg = fmt.Sprintf("hitTest(pressable child) = %v, want childBtn.native %v", hit, childBtn.native)
+			return
+		}
+		// Press down on child swells the parent's UIVisualEffectView backdrop.
+		runner.swellGlass(childBtn)
+		if !glassView.glassSwollen || runner.swollenGlass != glassView {
+			failMsg = fmt.Sprintf("parent glass did not swell on child press: glassSwollen=%v swollen=%v", glassView.glassSwollen, runner.swollenGlass)
+			return
+		}
+		if sc := apple.LayerTransformScaleX(glassView.backdrop.Send(selLayer)); sc <= 1.01 {
+			failMsg = fmt.Sprintf("backdrop scale while child pressed = %v, want > 1.01", sc)
+			return
+		}
+		// Releasing settles the parent glass back to identity.
+		runner.releaseGlassSwell(false)
+		if glassView.glassSwollen || runner.swollenGlass != nil {
+			failMsg = "parent glass stayed swollen after release"
+			return
+		}
+		if sc := apple.LayerTransformScaleX(glassView.backdrop.Send(selLayer)); sc != 1 {
+			failMsg = fmt.Sprintf("backdrop scale after release = %v, want 1", sc)
+			return
+		}
+		// ReduceMotion suppresses scale swell.
+		reduceMotion = true
+		runner.swellGlass(childBtn)
+		if sc := apple.LayerTransformScaleX(glassView.backdrop.Send(selLayer)); sc != 1 {
+			failMsg = fmt.Sprintf("backdrop scale under ReduceMotion = %v, want 1", sc)
+			return
+		}
+		runner.releaseGlassSwell(true)
+		reduceMotion = false
+		// Leave swollen so disabling GlassInteractive mid-press clears it immediately.
+		runner.swellGlass(childBtn)
+	})
+	if skipMsg != "" {
+		t.Skip(skipMsg)
+	}
+	if failMsg != "" {
+		t.Fatal(failMsg)
+	}
+
+	app.Post(func() { interSig.Set(false) })
+	app.Settle()
+	onMainSync(func() {
+		glassView := findView("glass")
+		if glassView.glassSwollen || runner.swollenGlass != nil || apple.LayerTransformScaleX(glassView.backdrop.Send(selLayer)) != 1 {
+			failMsg = fmt.Sprintf("disabling GlassInteractive mid-press left swell active: swollen=%v scale=%v",
+				glassView.glassSwollen, apple.LayerTransformScaleX(glassView.backdrop.Send(selLayer)))
+		}
+	})
+	if failMsg != "" {
+		t.Fatal(failMsg)
+	}
+
+	// Re-enable and verify end-to-end HID tap delivers press to child alone and leaves glass settled.
+	app.Post(func() { interSig.Set(true) })
+	app.Settle()
+	app.Press("id:child")
+	if childPresses.Load() != 1 || childDowns.Load() != 1 || childUps.Load() != 1 || glassPresses.Load() != 0 {
+		t.Fatalf("after tapping child: childPress=%d down=%d up=%d glassPress=%d, want 1/1/1/0",
+			childPresses.Load(), childDowns.Load(), childUps.Load(), glassPresses.Load())
+	}
+	onMainSync(func() {
+		glassView := findView("glass")
+		if glassView.glassSwollen || runner.swollenGlass != nil || apple.LayerTransformScaleX(glassView.backdrop.Send(selLayer)) != 1 {
+			failMsg = fmt.Sprintf("parent glass did not settle after tap: swollen=%v scale=%v",
+				glassView.glassSwollen, apple.LayerTransformScaleX(glassView.backdrop.Send(selLayer)))
 		}
 	})
 	if failMsg != "" {

@@ -30,6 +30,7 @@ cbuffer Glass : register(b0) {
 	float4 p2;    // low, high, curve, saturation
 	float4 p3;    // the light's direction
 	float4 clip;  // drawn texel bounds: min x, min y, max x, max y
+	float4 touch; // interactive press: x, y (pixels), strength (0..1), glow radius (pixels)
 };
 Texture2D backdrop : register(t0);
 
@@ -108,7 +109,7 @@ float4 nsgoPixel(float4 position : SV_Position) : SV_Target {
 	}
 	float2 q = p;
 	if (t < bezel) {
-		q -= n * (p0.y * glassLens(t, bezel));
+		q -= n * (p0.y * (1.0 + 0.25 * touch.z) * glassLens(t, bezel));
 	}
 	float3 c = glassTone(sampleBackdrop(q));
 	c += (p1.rgb - c) * p1.a;
@@ -117,6 +118,10 @@ float4 nsgoPixel(float4 position : SV_Position) : SV_Target {
 		float a = p0.z * exp(-r * r);
 		float l = abs(n.x * p3.x + n.y * p3.y);
 		c += (l - c) * a;
+	}
+	if (touch.z > 0) {
+		float glow = 1.0 - smoothstep(0.0, max(touch.w, 1.0), length(p - touch.xy));
+		c += (1.0 - c) * saturate(touch.z * (0.06 + 0.14 * glow));
 	}
 	return float4(c, 1);
 }
@@ -166,7 +171,7 @@ func (gp *glassProgram) program(g *gfx) *glassProgram {
 
 // glassParams is the shader's constant buffer.
 type glassParams struct {
-	rect, radii, p0, p1, p2, p3, clip [4]float32
+	rect, radii, p0, p1, p2, p3, clip, touch [4]float32
 }
 
 // glassTexture is a texture a view's glass draws through: one Direct2D
@@ -289,6 +294,11 @@ func (p *painter) drawGlass(v *view, s *driver.ViewStyle, b *box, world matrix) 
 		p0:   [4]float32{bezel * scale, 1.6 * bezel * scale, 0.35, 1},
 		p3:   [4]float32{0, 1},
 		clip: gc.sample,
+	}
+	if s.GlassInteractive && v.glassSwell != nil {
+		if pr := float32(v.glassSwell.motion.Value()); pr > 0 {
+			params.touch = glassTouchUniform(v.glassSwell.pressX, v.glassSwell.pressY, pr, scale)
+		}
 	}
 	// The material, as MyGo measured macOS 27's: larger panes blur more.
 	blur := glassBlur(s.Glass, b.w, b.h)

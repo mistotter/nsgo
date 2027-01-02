@@ -157,6 +157,9 @@ type surface struct {
 	effectStyled bool
 	// glass manages Liquid Glass via HTML-in-Canvas + WebGL 2 (glass.go).
 	glass            *glassStage
+	heldGlass        *view
+	heldGlassPointer int
+	glassSwelling    []*view
 	measureRoot      js.Value // hidden contain:strict root isolating DOM text measurements
 	measure          js.Value // a hidden element text is measured in
 	measureCSS       *cssBox  // its style
@@ -410,14 +413,15 @@ type view struct {
 	hoversBar     bool    // a multiline field's pointer moves show its bar
 	layout        *textLayout
 	image         *image
-	drawing       *driver.Drawing // a canvas's
-	canvasNodeEls []js.Value      // accessible DOM children for a canvas's nodes
-	gl            *glShader       // a shader view's
-	gpu           *gpuView        // a GPU view's
-	fx            *effect         // its effect, transition or navigation shader (effect.go)
-	glassActive   bool            // Liquid Glass drawn via the HTML-in-Canvas shader (glass.go)
-	web           *webFrame       // a web view's
-	video         *video          // a video's
+	drawing       *driver.Drawing  // a canvas's
+	canvasNodeEls []js.Value       // accessible DOM children for a canvas's nodes
+	gl            *glShader        // a shader view's
+	gpu           *gpuView         // a GPU view's
+	fx            *effect          // its effect, transition or navigation shader (effect.go)
+	glassActive   bool             // Liquid Glass drawn via the HTML-in-Canvas shader (glass.go)
+	glassSwell    *glassSwellState // interactive Liquid Glass press swell (glass_swell.go)
+	web           *webFrame        // a web view's
+	video         *video           // a video's
 	modal         driver.ModalAnimation
 	presented     bool     // a modal was inserted once
 	presentAnim   js.Value // running entrance Web Animation, if any
@@ -2590,6 +2594,7 @@ func (s *surface) mount(b *driver.MountBatch) {
 			}
 			v.children = nil
 			s.views[it.ID] = nil
+			s.clearGlassSwell(v)
 			s.removeGlassView(v)
 			if v.sc != nil {
 				v.sc.stopRaster()
@@ -2735,6 +2740,9 @@ func (s *surface) mount(b *driver.MountBatch) {
 			s.updateStyleTransition(v, prev)
 			v.styled = true
 			s.setViewStyle(v, it.ViewStyle)
+			if v.glassSwell != nil && (it.ViewStyle == nil || it.ViewStyle.Glass == driver.GlassNone || !it.ViewStyle.GlassInteractive) {
+				s.clearGlassSwell(v)
+			}
 			if v.animated.Set != 0 {
 				s.animator.Touch(v.id)
 			}

@@ -239,9 +239,9 @@ type view struct {
 	pinnedBar bool // lifted out of scroll v.content into v.native
 	// over says the view reported the mouse over it: the hit test finds
 	// the mouse on it, no view above covering it there.
-	over                                          bool
-	glass, gaussian, glassInteractive, glassHolds bool
-	moves                                         bool // whether it reports moves
+	over                                                        bool
+	glass, gaussian, glassInteractive, glassHolds, glassSwollen bool
+	moves                                                       bool // whether it reports moves
 	// transformedKids is ItemOverflow's Transformed: a child may be drawn transformed, outside overflow.
 	transformedKids bool
 	// oversizedText caches whether needFrame exceeds the unclipped pixel budget.
@@ -315,6 +315,9 @@ type surface struct {
 	nativeInactiveAppearance bool
 	// glassActive is set once the window keeps its glass active.
 	glassActive bool
+	// swollenGlass is the non-clipping interactive Liquid Glass ancestor
+	// currently swollen by a pressable child's active press.
+	swollenGlass *view
 	// rtl is the app's direction (driver.ItemDirection), which AppKit's
 	// views and the menus the surface shows lay out in once directed.
 	rtl, directed bool
@@ -738,10 +741,15 @@ func loadAppKit() {
 					event = s.restartClicks(event)
 				}
 				apple.Super(self, cmd, event)
-				if s != nil && len(s.windowChildren) != 0 {
-					switch objc.Send[uint](event, sel("type")) {
-					case evLeftDown, evRightDown:
-						s.syncChildWindows()
+				if s != nil {
+					if objc.Send[uint](event, sel("type")) == evLeftUp && s.swollenGlass != nil {
+						s.releaseGlassSwell(false)
+					}
+					if len(s.windowChildren) != 0 {
+						switch objc.Send[uint](event, sel("type")) {
+						case evLeftDown, evRightDown:
+							s.syncChildWindows()
+						}
 					}
 				}
 			}
@@ -2308,6 +2316,7 @@ func (s *surface) observe() {
 				s.cancelPan()
 				s.endMouseTouch(0)
 			}
+			s.releaseGlassSwell(false)
 			s.cancelNavSwipe()
 			s.wheels.touch.reset()
 		}
@@ -4040,6 +4049,9 @@ func (s *surface) apply(b *driver.MountBatch) {
 				delete(s.treeOrders, v)
 			}
 		case driver.ItemDelete:
+			if v.glassSwollen {
+				s.releaseGlassSwell(true)
+			}
 			v.unfocusLeavingInputs()
 			delete(s.treeOrders, v)
 			if v.screen != nil {
@@ -4058,6 +4070,9 @@ func (s *surface) apply(b *driver.MountBatch) {
 				s.engine.Dispatch(driver.Event{Kind: driver.EventModalDismissed, ID: v.id})
 			}
 		case driver.ItemRemove:
+			if v.glassSwollen {
+				s.releaseGlassSwell(true)
+			}
 			v.unfocusLeavingInputs()
 			v.up = nil
 			if p := overlayPanelOf(v); p != nil {
@@ -5026,6 +5041,9 @@ func mouseDown(self objc.ID, cmd objc.SEL, event objc.ID) {
 		v.surface.startPan(self, event)
 	}
 	if v == nil || !v.pressable() {
+		if v != nil && v.surface.pan != nil {
+			v.surface.swellGlass(v)
+		}
 		if v == nil || v.surface.pan == nil {
 			// The press goes up to the view around, ours handed it on directly: AppKit's own mouseDown: on a view holding Liquid Glass tracks the mouse until it goes up, so the mouseUp would reach no view and the touch it started would never end.
 			if up := self.Send(sel("nextResponder")); v != nil && views[up] != nil {
@@ -5037,6 +5055,7 @@ func mouseDown(self objc.ID, cmd objc.SEL, event objc.ID) {
 		return
 	}
 	v.pressing.Store(true)
+	v.surface.swellGlass(v)
 	loc := eventLocation(event)
 	v.surface.pressedHit = v.surface.hitAt(loc)
 	if v.surface.pressedHit == 0 {
@@ -5102,6 +5121,7 @@ func mouseUp(self objc.ID, cmd objc.SEL, event objc.ID) {
 	if v != nil {
 		v.surface.pressedHit = 0
 		v.surface.pressedViews = nil
+		v.surface.releaseGlassSwell(false)
 		v.surface.touch(event, func(s *surface, p driver.Point) (driver.Event, bool) { return s.fingerUp(p) })
 	}
 	panned := v != nil && v.surface.endPan(event)

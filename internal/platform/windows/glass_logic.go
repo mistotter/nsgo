@@ -1,6 +1,36 @@
 package windows
 
-import "math"
+import (
+	"math"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
+)
+
+// glassSwellMatrix composes an interactive Liquid Glass press swell around
+// size's center onto local. Under reduceMotion or non-positive progress it
+// returns local unchanged.
+func glassSwellMatrix(local driver.Matrix3D, size driver.Size, progress float64, reduceMotion bool) driver.Matrix3D {
+	scale := driver.GlassSwellScale(size.Width, size.Height, progress, reduceMotion)
+	if scale == 1 {
+		return local
+	}
+	cx, cy := float64(size.Width)/2, float64(size.Height)/2
+	return local.Mul(driver.Translate3D(cx, cy, 0)).Mul(driver.Matrix3D{
+		scale, 0, 0, 0,
+		0, scale, 0, 0,
+		0, 0, 1, 0,
+		0, 0, 0, 1,
+	}).Mul(driver.Translate3D(-cx, -cy, 0))
+}
+
+// glassTouchUniform returns the shader touch vector [pressX, pressY, press, radius]
+// in texture pixels, or zero when press is inactive.
+func glassTouchUniform(pressX, pressY, press, scale float32) [4]float32 {
+	if press <= 0 || scale <= 0 {
+		return [4]float32{}
+	}
+	return [4]float32{pressX * scale, pressY * scale, min(press, 1.25), 100 * scale}
+}
 
 // rectU is D2D1_RECT_U: pixel bounds inside a bitmap.
 type rectU struct{ left, top, right, bottom uint32 }

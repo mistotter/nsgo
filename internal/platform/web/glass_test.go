@@ -4,6 +4,7 @@ package web
 
 import (
 	"strings"
+	"sync/atomic"
 	"syscall/js"
 	"testing"
 	"time"
@@ -665,5 +666,166 @@ func TestGlassAncestorClipClampsBackdrop(t *testing.T) {
 	insideBorderGlass := stagePixelAt(s, 240, 74)
 	if insideBorderGlass[0] > 60 || insideBorderGlass[2] < 180 {
 		t.Errorf("glass inside bordered overflow:hidden at (240, 74) = %v, want blue backdrop without red border bleed", insideBorderGlass)
+	}
+}
+
+func TestInteractiveGlassPressSwell(t *testing.T) {
+	doc := js.Global().Get("document")
+	if !doc.Truthy() {
+		t.Skip("run with nsgo test -target web")
+	}
+	orig := glassSupportedFunc
+	glassSupportedFunc = func() bool { return false }
+	t.Cleanup(func() { glassSupportedFunc = orig })
+
+	var (
+		glassPresses atomic.Int32
+		childDowns   atomic.Int32
+		childUps     atomic.Int32
+		childPresses atomic.Int32
+		interSig     *core.Signal[bool]
+		scope        *core.Scope
+	)
+	reduceMotion := false
+	s := open(func(cx *core.Scope) core.Node {
+		scope = cx
+		interSig = core.NewSignal(cx, true)
+		return core.View{
+			Style: core.Style{Width: core.Pt(300), Height: core.Pt(200), Padding: core.All(20)},
+			Children: []core.Node{
+				core.View{
+					TestID:  "glass",
+					OnPress: func(core.PressEvent) { glassPresses.Add(1) },
+					StyleFunc: func() core.Style {
+						return core.Style{
+							Width:            core.Pt(160),
+							Height:           core.Pt(60),
+							CornerRadius:     16,
+							Direction:        core.Row,
+							Padding:          core.All(10),
+							GlassEffect:      core.GlassRegular,
+							GlassInteractive: interSig.Get(),
+						}
+					},
+					Children: []core.Node{
+						core.View{
+							TestID:      "child",
+							OnPressDown: func(core.PressEvent) { childDowns.Add(1) },
+							OnPressUp:   func(core.PressEvent) { childUps.Add(1) },
+							OnPress:     func(core.PressEvent) { childPresses.Add(1) },
+							Style:       core.Style{Width: core.Pt(60), Height: core.Pt(40)},
+						},
+					},
+				},
+			},
+		}
+	}, Options{}, &testOpen{options: testhost.Options{Cleanup: t.Cleanup}})
+	s.envPin = func(e driver.Environment) driver.Environment {
+		e.ReduceMotion = reduceMotion
+		return e
+	}
+
+	findByTestID := func(id string) *view {
+		el := s.host.Call("querySelector", `[data-testid="`+id+`"]`)
+		if !el.Truthy() {
+			return nil
+		}
+		return s.viewOf(el)
+	}
+	var glass, child *view
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		glass, child = findByTestID("glass"), findByTestID("child")
+		if glass != nil && child != nil {
+			break
+		}
+	}
+	if glass == nil || child == nil {
+		t.Fatalf("views did not mount: glass=%v child=%v", glass, child)
+	}
+
+	cr := child.el.Call("getBoundingClientRect")
+	cx := cr.Get("left").Float() + cr.Get("width").Float()*0.5
+	cy := cr.Get("top").Float() + cr.Get("height").Float()*0.5
+	ptrEvent := func(kind string, clientX, clientY float64) js.Value {
+		return js.Global().Get("PointerEvent").New(kind, map[string]any{
+			"bubbles": true, "pointerId": 7, "button": 0, "buttons": 1,
+			"clientX": clientX, "clientY": clientY, "pointerType": "mouse",
+		})
+	}
+	waitCond := func(cond func() bool) bool {
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if cond() {
+				return true
+			}
+		}
+		return cond()
+	}
+
+	// Pressing the pressable child swells its parent interactive glass while child keeps the press.
+	child.el.Call("dispatchEvent", ptrEvent("pointerdown", cx, cy))
+	if !waitCond(func() bool { return childDowns.Load() == 1 }) {
+		t.Fatalf("child OnPressDown did not fire: got %d", childDowns.Load())
+	}
+	if s.heldGlass != glass || glass.glassSwell == nil {
+		t.Fatalf("expected parent glass to be held on child pointerdown, got held=%v swell=%v", s.heldGlass, glass.glassSwell)
+	}
+	if p := s.pressOf(7); p == nil || p.view != child {
+		t.Fatalf("pressable child lost its press: p=%+v", p)
+	}
+	t0 := s.clock()
+	s.stepGlassSwells(t0 + 80*time.Millisecond)
+	if sc := glass.el.Get("style").Get("scale").String(); sc == "" || sc == "1" {
+		t.Fatalf("expected swollen inline scale on fallback glass, got %q", sc)
+	}
+
+	// Releasing springs smoothly back to rest and removes the inline scale property.
+	js.Global().Call("dispatchEvent", ptrEvent("pointerup", cx, cy))
+	child.el.Call("dispatchEvent", js.Global().Get("MouseEvent").New("click", map[string]any{
+		"bubbles": true, "detail": 1, "clientX": cx, "clientY": cy,
+	}))
+	if !waitCond(func() bool { return childUps.Load() == 1 && childPresses.Load() == 1 }) {
+		t.Fatalf("child release/click did not fire: up=%d press=%d", childUps.Load(), childPresses.Load())
+	}
+	if glassPresses.Load() != 0 {
+		t.Fatalf("parent glass fired OnPress on child click: %d", glassPresses.Load())
+	}
+	if s.heldGlass != nil {
+		t.Fatal("heldGlass not cleared on pointerup")
+	}
+	for i := 1; i <= 120 && len(s.glassSwelling) > 0; i++ {
+		s.stepGlassSwells(t0 + time.Duration(80+i*16)*time.Millisecond)
+	}
+	if glass.glassSwell != nil || len(s.glassSwelling) != 0 {
+		t.Fatalf("glass swell did not settle: swell=%v active=%d", glass.glassSwell, len(s.glassSwelling))
+	}
+	if sc := glass.el.Get("style").Get("scale").String(); sc != "" {
+		t.Fatalf("inline scale remained after settling: %q", sc)
+	}
+
+	// ReduceMotion suppresses scale swell while keeping child press intact.
+	reduceMotion = true
+	child.el.Call("dispatchEvent", ptrEvent("pointerdown", cx, cy))
+	if !waitCond(func() bool { return childDowns.Load() == 2 }) {
+		t.Fatalf("child OnPressDown under ReduceMotion = %d, want 2", childDowns.Load())
+	}
+	if sc := glass.el.Get("style").Get("scale").String(); sc != "" {
+		t.Fatalf("unexpected scale under ReduceMotion: %q", sc)
+	}
+	if len(s.glassSwelling) != 0 {
+		t.Fatalf("ReduceMotion scheduled animation ticks: %d", len(s.glassSwelling))
+	}
+	js.Global().Call("dispatchEvent", ptrEvent("pointerup", cx, cy))
+	reduceMotion = false
+
+	// Disabling GlassInteractive mid-press clears swell immediately.
+	child.el.Call("dispatchEvent", ptrEvent("pointerdown", cx, cy))
+	s.stepGlassSwells(s.clock() + 80*time.Millisecond)
+	scope.Post(func() { interSig.Set(false) })
+	if !waitCond(func() bool { return !glass.viewStyle().GlassInteractive }) {
+		t.Fatal("GlassInteractive did not turn off")
+	}
+	if s.heldGlass != nil || glass.glassSwell != nil || glass.el.Get("style").Get("scale").String() != "" {
+		t.Fatalf("disabling GlassInteractive left swell state: held=%v swell=%v scale=%q",
+			s.heldGlass, glass.glassSwell, glass.el.Get("style").Get("scale").String())
 	}
 }

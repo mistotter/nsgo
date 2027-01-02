@@ -1,6 +1,39 @@
 package windows
 
-import "testing"
+import (
+	"math"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo/internal/driver"
+)
+
+func TestGlassSwellMatrixAndTouchUniform(t *testing.T) {
+	size := driver.Size{Width: 100, Height: 60}
+	// Progress 0 or ReduceMotion returns local unchanged.
+	if got := glassSwellMatrix(driver.Identity3D, size, 0, false); got != driver.Identity3D {
+		t.Fatalf("progress 0 modified matrix: %+v", got)
+	}
+	if got := glassSwellMatrix(driver.Identity3D, size, 1, true); got != driver.Identity3D {
+		t.Fatalf("reduceMotion modified matrix: %+v", got)
+	}
+	m := glassSwellMatrix(driver.Identity3D, size, 1, false)
+	// 100x60 swells by 1.08x around center (50, 30).
+	cx, cy := m.Apply(50, 30)
+	if math.Abs(cx-50) > 1e-6 || math.Abs(cy-30) > 1e-6 {
+		t.Fatalf("center moved to (%v, %v), want (50, 30)", cx, cy)
+	}
+	x0, y0 := m.Apply(0, 0)
+	x1, y1 := m.Apply(100, 60)
+	if math.Abs((x1-x0)-108) > 1e-5 || math.Abs((y1-y0)-64.8) > 1e-5 {
+		t.Fatalf("swollen size = (%v, %v), want (108, 64.8)", x1-x0, y1-y0)
+	}
+	if got := glassTouchUniform(20, 15, 0, 2); got != ([4]float32{}) {
+		t.Fatalf("zero press touch uniform = %v, want zero", got)
+	}
+	if got := glassTouchUniform(20, 15, 0.75, 2); got != ([4]float32{40, 30, 0.75, 200}) {
+		t.Fatalf("touch uniform = %v, want [40 30 0.75 200]", got)
+	}
+}
 
 func TestComputeGlassClip(t *testing.T) {
 	const inf = float32(1e7)

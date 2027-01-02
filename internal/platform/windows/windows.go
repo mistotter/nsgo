@@ -341,7 +341,8 @@ type view struct {
 	gpuView    *gpuView // a KindGPU view's Direct3D 11 surface and resources (gpu.go)
 	fx         *effect  // its effect, transition or navigation shader (effect.go)
 	// glass is the textures its Liquid Glass draws through.
-	glass *glassView
+	glass      *glassView
+	glassSwell *glassSwellState
 
 	// A web view's WebView2 controller and portal, a video's media engine.
 	web   *webView
@@ -521,6 +522,8 @@ type window struct {
 	// rtl is the app's direction (driver.ItemDirection), which the menus
 	// lay out in.
 	rtl bool
+	// heldGlass is the interactive Liquid Glass view currently pressed.
+	heldGlass *view
 	// damage is what the next frame draws again (damage.go).
 	damage damage
 	// grown caches recent long texts' finished paragraph pieces (text_grown.go).
@@ -2864,6 +2867,7 @@ func (w *window) destroy(v *view) {
 	if g := gpus.Load(); g != nil {
 		g.release(v.gpuView)
 	}
+	w.clearGlassSwell(v)
 	v.glass.release()
 	v.glass = nil
 	delete(w.damage.backdrops, v)
@@ -4209,6 +4213,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 				w.mouseButtonDownWith(driver.MouseButtonLeft, at, uint32(clicks), wParam)
 			}
 			w.down = driver.Event{Modifiers: mouseMessageModifiers(modifiers(), wParam), Count: uint32(clicks), Pointer: mousePointerKind()}
+			w.glassPressDown(at)
 			if w.fieldDown(at, clicks, wParam&mkShift != 0) {
 				w.clearSelection()
 				return 0
@@ -4306,6 +4311,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		w.hoverBars(at)
 		if wParam&mkLButton != 0 {
 			w.pressMoved(at)
+			w.glassPressMove(at)
 		}
 		if wParam&mkLButton != 0 && w.pan != nil {
 			w.panMove(at)
@@ -4319,6 +4325,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			w.mouseButtonUpWith(driver.MouseButtonLeft, at, wParam)
 		}
 		w.touch(w.fingers.Up(at))
+		w.glassPressRelease(true)
 		if w.mouseTouchUp(at) {
 			// A scroll view had the touch: the release presses nothing.
 			w.pressCancel()
@@ -4377,6 +4384,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		if lParam != hwnd && !hasActiveWinValueDrag() {
 			w.panLost()
 			w.pressCancel()
+			w.glassPressRelease(true)
 			w.touch(w.fingers.Cancel(w.pointer))
 			if w.mouseTouch {
 				w.endMouseTouch(true, w.pointer)

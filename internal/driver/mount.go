@@ -1061,7 +1061,7 @@ type ViewStyle struct {
 	// system's shadow under it where the style casts none.
 	Elevation Points
 	Glass     GlassEffect
-	// GlassInteractive lets glass answer presses on Android 13, macOS 27 and iOS 26 or later.
+	// GlassInteractive enables interactive glass press swell and feedback on macOS 27+, iOS 26+, Android 13+, Windows, and the web.
 	GlassInteractive bool
 	// Effects are shadows, gradients, filters and masks, nil without any.
 	Effects *Effects

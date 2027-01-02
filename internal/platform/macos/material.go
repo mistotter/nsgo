@@ -253,6 +253,9 @@ func (v *view) fitBackdrop(vs *driver.ViewStyle) {
 	if v.tint != 0 {
 		v.tint.Send(selSetFrame, objc.Send[apple.CGRect](v.backdrop, selBounds))
 	}
+	if v.glassSwollen && v.backdrop != 0 && v.surface != nil {
+		apple.SetGlassSwell(v.backdrop.Send(selLayer), b.Size.Width, b.Size.Height, true, v.surface.motionReduced())
+	}
 }
 
 // drawsGlass reports whether vs's backdrop is Liquid Glass, which macOS has from version 26.
@@ -278,6 +281,9 @@ func (v *view) setBackdrop(vs *driver.ViewStyle) {
 	gaussian := blursByRadius(vs, glass)
 	want := glass || gaussian || vs.Effects.BackdropBlur() > 0
 	if !want || glass != v.glass || gaussian != v.gaussian {
+		if v.glassSwollen && v.surface != nil {
+			v.surface.releaseGlassSwell(true)
+		}
 		if v.backdrop != 0 {
 			v.holdInGlass(false)
 			v.backdrop.Send(sel("removeFromSuperview"))
@@ -332,6 +338,9 @@ func (v *view) setBackdrop(vs *driver.ViewStyle) {
 		}
 		// Only a view that clips its children: the glass clips what it holds to itself, which would cut off a child reaching outside a view that does not.
 		v.holdInGlass(interactive && vs.Clip)
+		if v.glassSwollen && (!interactive || v.glassHolds) && v.surface != nil {
+			v.surface.releaseGlassSwell(true)
+		}
 		return
 	}
 	v.glassInteractive = false
@@ -351,11 +360,14 @@ func (v *view) setBackdrop(vs *driver.ViewStyle) {
 	}
 }
 
-// holdInGlass moves a plain view's children into its glass's content view while the glass answers presses and the view clips them, and back out: AppKit's interactive glass answers only presses on the views its content view holds, so a press a child takes swells the glass too, while the child keeps its own press. The glass clips what it holds to itself, so the children of a view that does not clip stay beside it, and their presses leave the glass still.
+// holdInGlass moves a plain view's children into its glass's content view while the glass answers presses and the view clips them, and back out: AppKit's interactive glass answers only presses on the views its content view holds, so a press a child takes swells the glass too, while the child keeps its own press. The glass clips what it holds to itself, so the children of a view that does not clip stay beside it, and their presses swell the glass via swellGlass.
 func (v *view) holdInGlass(on bool) {
 	on = on && v.kind == driver.KindView
 	if on == v.glassHolds {
 		return
+	}
+	if on && v.glassSwollen && v.surface != nil {
+		v.surface.releaseGlassSwell(true)
 	}
 	v.glassHolds = on
 	if on {
@@ -363,6 +375,67 @@ func (v *view) holdInGlass(on bool) {
 	} else {
 		v.moveChildren(v.glassContent, v.native, v.backdrop)
 	}
+}
+
+// interactiveGlassAncestor returns the nearest ancestor of v with interactive
+// Liquid Glass whose children sit beside NSGlassEffectView (not held inside
+// glassContent), so a press taken by a pressable child swells that glass while
+// the child keeps its press. If v itself has interactive glass, or the nearest
+// interactive glass ancestor already holds its children inside glassContent
+// (where AppKit's native FlexInteraction handles the press), it returns nil.
+func (v *view) interactiveGlassAncestor() *view {
+	if v == nil || v.glassInteractive {
+		return nil
+	}
+	for p := v.up; p != nil; p = p.up {
+		if p.glassInteractive {
+			if p.glassHolds || p.backdrop == 0 || p.disabled {
+				return nil
+			}
+			return p
+		}
+	}
+	return nil
+}
+
+// swellGlass swells the nearest non-clipping interactive Liquid Glass ancestor
+// of target when target takes a press, leaving target's own press intact.
+func (s *surface) swellGlass(target *view) {
+	if s == nil || target == nil || target.disabled {
+		return
+	}
+	g := target.interactiveGlassAncestor()
+	if s.swollenGlass != nil && s.swollenGlass != g {
+		s.releaseGlassSwell(false)
+	}
+	if g == nil || g.backdrop == 0 {
+		return
+	}
+	s.swollenGlass = g
+	g.glassSwollen = true
+	b := objc.Send[apple.CGRect](g.backdrop, selBounds)
+	apple.SetGlassSwell(g.backdrop.Send(selLayer), b.Size.Width, b.Size.Height, true, s.motionReduced())
+}
+
+// releaseGlassSwell settles any swollen non-clipping interactive glass back to
+// rest (immediately when immediate is true, e.g. on unmount or style change).
+func (s *surface) releaseGlassSwell(immediate bool) {
+	if s == nil || s.swollenGlass == nil {
+		return
+	}
+	g := s.swollenGlass
+	s.swollenGlass = nil
+	g.glassSwollen = false
+	if g.backdrop == 0 {
+		return
+	}
+	layer := g.backdrop.Send(selLayer)
+	if immediate {
+		apple.ClearGlassSwell(layer)
+		return
+	}
+	b := objc.Send[apple.CGRect](g.backdrop, selBounds)
+	apple.SetGlassSwell(layer, b.Size.Width, b.Size.Height, false, s.motionReduced())
 }
 
 // moveChildren moves v's children, or the holder of its content, from one native view to another in their order, the first above after unless it is zero; what else from holds stays.
