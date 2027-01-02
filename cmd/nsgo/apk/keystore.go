@@ -65,13 +65,14 @@ func ReadKeystore(data []byte, storePassword, alias, keyPassword string) (*Key, 
 	if k.cert == nil {
 		return nil, fmt.Errorf("the key %q has no certificate", k.alias)
 	}
-	return &Key{Private: private, Cert: k.cert}, nil
+	return &Key{Private: private, Cert: k.cert, Others: k.others}, nil
 }
 
 type keystoreEntry struct {
-	alias string
-	key   any
-	cert  *x509.Certificate
+	alias  string
+	key    any
+	cert   *x509.Certificate
+	others []*x509.Certificate
 }
 
 // readJKS reads a Java KeyStore's private keys, which Sun's key protector
@@ -362,6 +363,11 @@ func readPKCS12(data []byte, storePassword, keyPassword string) ([]keystoreEntry
 		for _, c := range certs {
 			if k.id != "" && c.id == k.id || e.cert == nil && len(keys) == 1 {
 				e.cert = c.cert
+			}
+		}
+		for _, c := range certs {
+			if c.cert != e.cert {
+				e.others = append(e.others, c.cert)
 			}
 		}
 		out = append(out, e)

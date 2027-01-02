@@ -33,17 +33,18 @@ var authorities = sync.OnceValue(func() []*x509.Certificate {
 	return out
 })
 
-// Chain returns the certificates above leaf up to Apple's root, or none when Apple did not issue it.
-func Chain(leaf *x509.Certificate) []*x509.Certificate {
+// Chain returns the certificates above leaf up to a root, found among Apple's and others, or none when they do not reach one.
+func Chain(leaf *x509.Certificate, others ...*x509.Certificate) []*x509.Certificate {
+	known := slices.Concat(authorities(), others)
 	var chain []*x509.Certificate
 	for c := leaf; !bytes.Equal(c.RawSubject, c.RawIssuer); {
-		i := slices.IndexFunc(authorities(), func(a *x509.Certificate) bool {
+		i := slices.IndexFunc(known, func(a *x509.Certificate) bool {
 			return bytes.Equal(a.RawSubject, c.RawIssuer) && c.CheckSignatureFrom(a) == nil
 		})
-		if i < 0 {
+		if i < 0 || len(chain) == len(known) { // the latter when certificates issue each other
 			return nil
 		}
-		c = authorities()[i]
+		c = known[i]
 		chain = append(chain, c)
 	}
 	return chain

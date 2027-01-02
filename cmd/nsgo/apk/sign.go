@@ -21,6 +21,8 @@ import (
 type Key struct {
 	Private *rsa.PrivateKey
 	Cert    *x509.Certificate
+	// Others are the further certificates of a PKCS#12 keystore, such as those above Cert.
+	Others []*x509.Certificate
 }
 
 // NewKey makes a self-signed signing identity, as a debug keystore holds.

@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/nsgo-dev/nsgo/cmd/nsgo/apk"
 	"github.com/nsgo-dev/nsgo/cmd/nsgo/authenticode"
 	"github.com/nsgo-dev/nsgo/cmd/nsgo/codesign"
 )
@@ -81,15 +84,45 @@ func applePKCS12Key(identity, env, passwordEnv string) (*authenticode.Key, error
 	if source == "" {
 		return nil, fmt.Errorf("signing with %q off a Mac needs its certificate: set %s to the .p12 and %s to its password", identity, env, passwordEnv)
 	}
-	key, err := loadApplePKCS12(source, os.Getenv(passwordEnv))
+	key, err := appleKey(source, env, passwordEnv)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", env, err)
+		return nil, err
 	}
 	name := key.Cert.Subject.CommonName
 	if identity == "" || !strings.EqualFold(identity, certSHA1Hex(key.Cert.Raw)) && !strings.Contains(name, identity) {
 		return nil, fmt.Errorf("%s holds the certificate %q, not %q", env, name, identity)
 	}
-	return &authenticode.Key{Private: key.Private, Cert: key.Cert, Chain: codesign.Chain(key.Cert)}, nil
+	return key, nil
+}
+
+// appleKey reads the .p12 source, which the variable env gives.
+func appleKey(source, env, passwordEnv string) (*authenticode.Key, error) {
+	read, err := loadApplePKCS12(source, os.Getenv(passwordEnv))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", env, err)
+	}
+	key, err := checkAppleKey(read, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", env, err)
+	}
+	return key, nil
+}
+
+// checkAppleKey refuses a certificate that is not valid now or whose chain is missing, which a Mac's keychain would not sign with, rather than leave it to the notary service, the store or a user's Mac.
+func checkAppleKey(key *apk.Key, now time.Time) (*authenticode.Key, error) {
+	c := key.Cert
+	name := c.Subject.CommonName
+	if now.After(c.NotAfter) {
+		return nil, fmt.Errorf("the certificate %q expired on %s", name, c.NotAfter.Format(time.DateOnly))
+	}
+	if now.Before(c.NotBefore) {
+		return nil, fmt.Errorf("the certificate %q is valid only from %s", name, c.NotBefore.Format(time.DateOnly))
+	}
+	chain := codesign.Chain(c, key.Others...)
+	if len(chain) == 0 && !bytes.Equal(c.RawSubject, c.RawIssuer) {
+		return nil, fmt.Errorf("the certificate %q lacks those above it, from %q: export the .p12 with them", name, c.Issuer.CommonName)
+	}
+	return &authenticode.Key{Private: key.Private, Cert: c, Chain: chain}, nil
 }
 
 // installerCertificate is the SHA-1 of NSGO_APPLE_INSTALLER_CERTIFICATE's certificate, which must be an installer one of team.
@@ -98,9 +131,9 @@ func installerCertificate(team string) (string, error) {
 	if source == "" {
 		return "", fmt.Errorf("the store's package needs team %s's Mac Installer Distribution certificate: set %s to the .p12 and %s to its password", team, appleInstallerCertEnv, appleInstallerCertPasswordEnv)
 	}
-	key, err := loadApplePKCS12(source, os.Getenv(appleInstallerCertPasswordEnv))
+	key, err := appleKey(source, appleInstallerCertEnv, appleInstallerCertPasswordEnv)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", appleInstallerCertEnv, err)
+		return "", err
 	}
 	if name := key.Cert.Subject.CommonName; !strings.Contains(name, "Installer") || !strings.Contains(name, "("+team+")") {
 		return "", fmt.Errorf("%s holds %q, not a Mac Installer Distribution certificate of team %s", appleInstallerCertEnv, name, team)
@@ -114,9 +147,9 @@ func certificateIdentity(allowed []string) (string, error) {
 	if source == "" {
 		return "", fmt.Errorf("signing with a provisioning profile off a Mac needs its certificate: set %s to the .p12 and %s to its password", appleCertEnv, appleCertPasswordEnv)
 	}
-	key, err := loadApplePKCS12(source, os.Getenv(appleCertPasswordEnv))
+	key, err := appleKey(source, appleCertEnv, appleCertPasswordEnv)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", appleCertEnv, err)
+		return "", err
 	}
 	sha := certSHA1Hex(key.Cert.Raw)
 	if !slices.Contains(allowed, sha) {
