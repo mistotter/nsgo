@@ -39,6 +39,48 @@ func TestRefreshSpinnerFollowsTopInset(t *testing.T) {
 	runScrollCheck(t, "RefreshSpinnerCheck")
 }
 
+func TestScrollConfigureReportsInsetOffset(t *testing.T) {
+	runScrollCheck(t, "ScrollInsetCheck")
+}
+
+// TestNsgoViewScrollConfigSetsInsetsBeforeConfigure ensures ITEM_SCROLL_CONFIG
+// updates n.insetTop and n.headerInset before calling Scroller.configure(c),
+// because configure may synchronously invoke host.scrolled to report the new
+// inset-adjusted offset and collapse/expand the system header with y + n.insetTop.
+func TestNsgoViewScrollConfigSetsInsetsBeforeConfigure(t *testing.T) {
+	testhost.RequireSource(t)
+	src, err := os.ReadFile(filepath.Join("java", "dev", "oneo", "nsgo", "NsgoView.java"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	start := strings.Index(text, "case Protocol.ITEM_SCROLL_CONFIG:")
+	if start < 0 {
+		t.Fatal("NsgoView.java missing ITEM_SCROLL_CONFIG")
+	}
+	end := strings.Index(text[start:], "case Protocol.ITEM_SCROLL_CONTENT:")
+	if end < 0 {
+		t.Fatal("NsgoView.java missing ITEM_SCROLL_CONTENT after ITEM_SCROLL_CONFIG")
+	}
+	body := text[start : start+end]
+	configureAt := strings.Index(body, "((Scrolling.Scroller) n.scroller).configure(c);")
+	if configureAt < 0 {
+		t.Fatal("ITEM_SCROLL_CONFIG missing Scroller.configure(c)")
+	}
+	for _, field := range []string{
+		"n.insetTop = c.insetTop;",
+		"n.headerInset = c.horizontal ? 0 : c.headerInset;",
+		"n.scrollFading = c.hasFadingEdge();",
+	} {
+		idx := strings.Index(body, field)
+		if idx < 0 {
+			t.Errorf("ITEM_SCROLL_CONFIG missing %q", field)
+		} else if idx > configureAt {
+			t.Errorf("ITEM_SCROLL_CONFIG sets %q after configure(c); host.scrolled would read stale inset state", field)
+		}
+	}
+}
+
 // TestNsgoViewScrollPerfAndContentLayoutFastPaths verifies that NsgoView.java
 // avoids redundant setLayoutParams allocations on unchanged ITEM_SCROLL_CONTENT
 // dimensions and records scroll-driven frame work in perfWork/perfDirty.
@@ -151,6 +193,12 @@ func runScrollCheck(t *testing.T, name string) {
 		filepath.Join("java", "dev", "oneo", "nsgo", "Scrolling.java"),
 		filepath.Join("testdata", "zoomscroll", "dev", "oneo", "nsgo", name+".java"),
 	}, stubs...)
+	for _, path := range args[2:] {
+		// The test cache sees what the test opens, not what javac reads.
+		if _, err := os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if out, err := exec.CommandContext(t.Context(), javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("javac: %v\n%s", err, out)
 	}

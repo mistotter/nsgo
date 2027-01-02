@@ -505,6 +505,8 @@ final class Scrolling {
         private Runnable clear;
 
         void configure(Config c) {
+            float oldX = offsetX(), oldY = offsetY();
+            int scrollX = view.getScrollX(), scrollY = view.getScrollY();
             config = c;
             pad();
             view.setClipToPadding(false);
@@ -513,6 +515,10 @@ final class Scrolling {
             view.setHorizontalScrollBarEnabled(!c.hideIndicator && horizontal);
             setRefreshing(c.refreshing && !horizontal);
             placeSpinner();
+            float x = offsetX(), y = offsetY();
+            if ((x != oldX || y != oldY) && view.getScrollX() == scrollX && view.getScrollY() == scrollY) {
+                host.scrolled(x, y, 1);
+            }
         }
 
         void detach() {
@@ -2020,6 +2026,8 @@ final class Scrolling {
 
         @Override
         public void configure(Config c) {
+            float oldX = offsetX(), oldY = offsetY();
+            int scrollX = getScrollX(), scrollY = getScrollY();
             float old = config.zoom;
             boolean first = !config.zooms();
             config = c;
@@ -2033,6 +2041,10 @@ final class Scrolling {
             }
             place();
             moveTo(getScrollX(), getScrollY());
+            float x = offsetX(), y = offsetY();
+            if ((x != oldX || y != oldY) && getScrollX() == scrollX && getScrollY() == scrollY) {
+                host.scrolled(x, y, zoom);
+            }
         }
 
         @Override
