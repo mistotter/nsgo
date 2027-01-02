@@ -477,6 +477,36 @@ func TestCgoTargetEnvResolution(t *testing.T) {
 	}
 }
 
+// TestAndroidCgoEnvAligns16KB checks that an Android build with cgo asks the linker for 16 KB pages and keeps the caller's own flags.
+func TestAndroidCgoEnvAligns16KB(t *testing.T) {
+	ndk := t.TempDir()
+	bin := filepath.Join(ndk, "toolchains", "llvm", "prebuilt", "linux-x86_64", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := androidTriple("amd64") + strconv.Itoa(androidAPI) + "-clang"
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANDROID_NDK_HOME", ndk)
+	for given, want := range map[string]string{
+		"":         "CGO_LDFLAGS=-O2 -g -Wl,-z,max-page-size=16384",
+		"-L/extra": "CGO_LDFLAGS=-L/extra -Wl,-z,max-page-size=16384",
+	} {
+		t.Setenv("CGO_LDFLAGS", given)
+		env, err := androidEnv(&project{}, "amd64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(env, want) {
+			t.Errorf("androidEnv with CGO_LDFLAGS=%q = %q, want %q in it", given, env, want)
+		}
+	}
+}
+
 func TestCgoGoListForHonorsBuildCgo(t *testing.T) {
 	p := &project{
 		Dir: t.TempDir(),

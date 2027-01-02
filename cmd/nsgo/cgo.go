@@ -123,7 +123,16 @@ func androidEnv(p *project, goarch string) ([]string, error) {
 			env = append(env, "CXX="+cxx)
 		}
 	}
-	return env, nil
+	return append(env, "CGO_LDFLAGS="+androidCgoLDFlags()), nil
+}
+
+// androidCgoLDFlags returns the linker flags of an Android build with cgo. Go leaves the page size to the NDK, and NDK r27 and older align to 4 KB, which Google Play and 16 KB devices refuse.
+func androidCgoLDFlags() string {
+	flags := os.Getenv("CGO_LDFLAGS")
+	if flags == "" {
+		flags = "-O2 -g" // Go's default, which setting the variable replaces.
+	}
+	return flags + " -Wl,-z,max-page-size=16384"
 }
 
 func androidClangXX(cc string) string {
