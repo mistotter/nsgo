@@ -737,6 +737,8 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 				factory = newUIStepper
 			case driver.DatePickerComponent:
 				factory = newUIDatePicker
+			case driver.CameraPreviewComponent:
+				factory = newCameraPreview
 			}
 		}
 		if factory == nil {
