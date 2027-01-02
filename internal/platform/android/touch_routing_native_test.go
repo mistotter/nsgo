@@ -394,6 +394,26 @@ func TestTouchRoutingHitSlop(t *testing.T) {
 	}
 }
 
+// A slop leaves the view below it that lies beside its own, and goes on over one that its view lies on.
+func TestTouchRoutingHitSlopBesideAView(t *testing.T) {
+	s := openTouchStage(t, func(cx *core.Scope, s *touchStage) []core.Node {
+		button := func(name string, x, y, w, h, slop core.Points) core.Node {
+			return core.View{Style: boxAt(x, y, w, h), HitSlop: core.All(slop), OnPress: s.press(name)}
+		}
+		return []core.Node{button("beside", 50, 100, 100, 40, 0), button("a", 150, 110, 20, 20, 20),
+			button("under", 50, 200, 200, 40, 0), button("b", 150, 210, 20, 20, 20)}
+	})
+	for _, c := range []struct {
+		x, y driver.Points
+		want string
+	}{{142, 120, "beside"}, {180, 120, "a"}, {142, 220, "b"}, {100, 220, "under"}} {
+		s.touch(actionDown, pointer{0, c.x, c.y})
+		s.touch(actionUp, pointer{0, c.x, c.y})
+		s.wait(150 * time.Millisecond)
+		s.want(c.want)
+	}
+}
+
 // Fingers in slops and in bounds are followed apart, in whatever order they land and lift.
 func TestTouchRoutingFingers(t *testing.T) {
 	s := openTouchStage(t, func(cx *core.Scope, s *touchStage) []core.Node {

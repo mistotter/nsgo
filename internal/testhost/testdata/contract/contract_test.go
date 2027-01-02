@@ -26,6 +26,10 @@ func TestBackendContractClippingAndHitTesting(t *testing.T) {
 	nsgotest.ContractClippingAndHitTesting(t)
 }
 
+func TestBackendContractHitSlop(t *testing.T) {
+	nsgotest.ContractHitSlop(t)
+}
+
 func TestBackendContractFocusAndUnmount(t *testing.T) {
 	nsgotest.ContractFocusAndUnmount(t)
 }

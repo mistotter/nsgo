@@ -4,6 +4,7 @@ package web
 
 import (
 	"strconv"
+	"strings"
 	"syscall/js"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -14,13 +15,15 @@ import (
 // both holds its children in an element of their own (clip), which clips in
 // its place; and a slop past the end of a scroll view's content would let it
 // scroll there, so it stops at that end, as a scroll view takes no touches
-// past it elsewhere either.
+// past it elsewhere either. The element also lies over the views below its
+// own, so a clip path takes those out of it that the slop yields to
+// (driver.SlopPick); views in front of it have their presses anyway.
 
 // slopCSS: the clip lies over the view's border box with a border as wide,
 // so its corners are the view's and it clips and places children at the same
 // padding box.
 const slopCSS = `.nsgo-slop::before { content: ""; position: absolute; top: var(--nsgo-slop-top); right: var(--nsgo-slop-right);
-  bottom: var(--nsgo-slop-bottom); left: var(--nsgo-slop-left); }
+  bottom: var(--nsgo-slop-bottom); left: var(--nsgo-slop-left); clip-path: var(--nsgo-slop-clip); }
 .nsgo-clipped { overflow: visible !important; }
 .nsgo-clip { position: absolute; box-sizing: border-box; border: 0 solid transparent; border-width: inherit; border-radius: inherit; corner-shape: inherit; pointer-events: none; }
 :where(.nsgo-clip > *) { pointer-events: auto; }`
@@ -31,7 +34,9 @@ type slop struct {
 	// placed is the pseudo-element's distances from the view's padding box,
 	// once ok.
 	placed driver.Edges
-	ok     bool
+	// cut is its clip path.
+	cut string
+	ok  bool
 	// clip holds the view's children while it clips them, once it has.
 	clip     js.Value
 	clipping bool
@@ -132,12 +137,41 @@ func (v *view) placeSlop() {
 	}
 	// CSS places it in the padding box.
 	at := driver.Edges{Top: e.Top + b.Top, Right: e.Right + b.Right, Bottom: e.Bottom + b.Bottom, Left: e.Left + b.Left}
-	if v.slop.ok && v.slop.placed == at {
+	cut := v.slopClip(e)
+	if v.slop.ok && v.slop.placed == at && v.slop.cut == cut {
 		return
 	}
-	v.slop.placed, v.slop.ok = at, true
+	v.slop.placed, v.slop.cut, v.slop.ok = at, cut, true
 	v.css().set(map[string]string{"--nsgo-slop-top": slopPx(at.Top), "--nsgo-slop-right": slopPx(at.Right),
-		"--nsgo-slop-bottom": slopPx(at.Bottom), "--nsgo-slop-left": slopPx(at.Left)})
+		"--nsgo-slop-bottom": slopPx(at.Bottom), "--nsgo-slop-left": slopPx(at.Left), "--nsgo-slop-clip": cut})
+}
+
+// slopClip is the clip path that leaves v's slop, e around it, where it takes presses.
+func (v *view) slopClip(e driver.Edges) string {
+	rects := driver.SlopRects(v, e)
+	if rects == nil {
+		return "none"
+	}
+	px := func(p driver.Points) string { return strconv.FormatFloat(float64(p), 'f', -1, 32) }
+	var b strings.Builder
+	b.WriteString(`path("`)
+	for _, r := range rects {
+		x, y := r.Origin.X+e.Left, r.Origin.Y+e.Top
+		b.WriteString("M" + px(x) + " " + px(y) + "H" + px(x+r.Size.Width) + "V" + px(y+r.Size.Height) + "H" + px(x) + "Z")
+	}
+	b.WriteString(`")`)
+	return b.String()
+}
+
+func (v *view) SlopParent() (*view, bool) {
+	return v.parent, v.parent != nil && v.kind != driver.KindModal
+}
+func (v *view) SlopChildren() []*view { return v.children }
+
+func (v *view) SlopLook() driver.SlopLook {
+	vs := v.viewStyle()
+	return driver.SlopLook{Frame: v.frame, Kind: v.kind, Events: v.events, Props: v.viewProps(),
+		Hidden: vs.Hidden || vs.Opacity <= 0, Clip: vs.Clip, Moved: vs.Transform != driver.Transform{}}
 }
 
 func slopPx(p driver.Points) string { return strconv.FormatFloat(float64(-p), 'f', -1, 32) + "px" }

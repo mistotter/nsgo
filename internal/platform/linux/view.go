@@ -485,6 +485,19 @@ func (v *view) PointerReach(p driver.Point) (local driver.Point, self, children,
 	return local, self, children, inside
 }
 
+func (v *view) PointerSize() driver.Size { return v.shownFrame().Size }
+
+func (v *view) PointerHolds() bool { return driver.HoldsPress(v.kind, v.events, v.viewProps()) }
+
+func (v *view) PointerOut(p driver.Point, content bool) driver.Point {
+	if content {
+		z := driver.Points(v.zoomScale())
+		p = driver.Point{X: p.X*z - v.offset.X, Y: p.Y*z - v.offset.Y}
+	}
+	x, y := v.placement(0, 0).Apply(float64(p.X), float64(p.Y))
+	return driver.Point{X: driver.Points(x), Y: driver.Points(y)}
+}
+
 // scrollsAt appends the scroll views under p, outermost first; p is in
 // the coordinates of v's parent's content. A view with ScrollTarget redirects
 // the ancestor walk to its target scroll view, keeping inner scroll views ahead

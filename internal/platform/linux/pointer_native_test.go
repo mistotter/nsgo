@@ -190,7 +190,7 @@ func TestAFileDragEndsWithTheButtonUp(t *testing.T) {
 	log.expect(t, "files dragged out", "down", "up", "drag ended")
 }
 
-func TestHitSlopYieldsToAFieldInItsBounds(t *testing.T) {
+func TestHitSlopReachesOverAField(t *testing.T) {
 	var log heard
 	_, m := startPointerWindow(t, func(*core.Scope) core.Node {
 		return page(
@@ -201,16 +201,28 @@ func TestHitSlopYieldsToAFieldInItsBounds(t *testing.T) {
 	})
 	m.move(212, 70)
 	m.click(1)
-	log.expect(t, "a press in the field's bounds over the button's slop", "focus")
-	m.move(251, 70)
-	m.click(1)
-	log.expect(t, "a press in the slop beside the field", "down", "up", "clear")
+	log.expect(t, "a press in the slop over the field", "down", "up", "clear")
 	m.move(230, 70)
 	m.click(1)
 	log.expect(t, "a press on the button", "down", "up", "clear")
 	m.move(100, 70)
 	m.click(1)
 	log.expect(t, "a press on the field", "focus")
+}
+
+func TestHitSlopYieldsToAFieldBesideTheView(t *testing.T) {
+	var log heard
+	_, m := startPointerWindow(t, func(*core.Scope) core.Node {
+		return page(
+			core.Input{Style: abs(50, 50, 200, 40, core.RGB(0xeeeeee)), OnFocus: func() { log.add("focus") }},
+			core.View{Style: abs(250, 60, 20, 20, core.RGB(0xcc0000)), HitSlop: core.All(12), OnPress: func(core.PressEvent) { log.add("clear") }})
+	})
+	m.move(244, 70)
+	m.click(1)
+	log.expect(t, "a press in the field's bounds in the button's slop", "focus")
+	m.move(276, 70)
+	m.click(1)
+	log.expect(t, "a press in the slop on the other side", "clear")
 }
 
 func TestHoverFollowsAScrollUnderAStillPointer(t *testing.T) {

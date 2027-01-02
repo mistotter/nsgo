@@ -61,6 +61,45 @@ func TestHitSlopAroundClipAndBorder(t *testing.T) {
 	p.want("the child once shown whole", "down-later up-later press-later")
 }
 
+// A hit slop leaves the views below it that it lies beside their bounds, and goes on over one that its view lies on and over what takes no presses.
+func TestHitSlopYieldsToTheViewBesideIt(t *testing.T) {
+	var gone *core.Signal[bool]
+	p := newProbe(t, func(p *probe, cx *core.Scope) core.Node {
+		gone = core.NewSignal(cx, false)
+		clear := func(name string, x, y core.Points) core.View {
+			v := p.presses(name, boxStyle(x, y, 20, 20))
+			v.HitSlop = core.All(20)
+			return v
+		}
+		beside := p.presses("beside", boxStyle(0, 0, 100, 40))
+		beside.StyleFunc = func() core.Style {
+			if gone.Get() {
+				return core.Style{Display: core.DisplayNone}
+			}
+			return core.Style{}
+		}
+		return stage(beside, clear("a", 100, 10),
+			p.presses("under", boxStyle(0, 80, 200, 40)), clear("b", 150, 90),
+			core.View{Style: boxStyle(0, 160, 100, 40), Children: []core.Node{p.presses("inner", boxStyle(0, 0, 90, 40))}},
+			core.View{PointerEvents: core.PointerEventsBoxNone, Style: boxStyle(50, 160, 200, 40), Children: []core.Node{clear("c", 50, 10)}})
+	})
+	for _, c := range []struct {
+		x, y      float64
+		who, what string
+	}{
+		{95, 20, "beside", "in the view beside"}, {95, 46, "a", "in the slop under that view"}, {110, 20, "a", "on the button"}, {135, 20, "a", "in the slop on the other side"},
+		{140, 100, "b", "in the slop over the view under the button"}, {100, 100, "under", "past the slop"},
+		{85, 180, "inner", "in the button of a container beside"}, {95, 180, "c", "in the container's empty part"},
+	} {
+		p.op("press", c.x, c.y)
+		p.want(c.what, fmt.Sprintf("down-%[1]s up-%[1]s press-%[1]s", c.who))
+	}
+	gone.Set(true)
+	p.take()
+	p.op("press", 95, 20)
+	p.want("where the view beside was", "down-a up-a press-a")
+}
+
 // A hit slop gives a scroll view nothing to scroll to.
 func TestHitSlopAddsNoScrollRange(t *testing.T) {
 	var tall *core.Signal[float32]

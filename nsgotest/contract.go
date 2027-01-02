@@ -28,6 +28,9 @@ func RunBackendContract(t *testing.T, opts ...Option) {
 	t.Run("ClippingAndHitTesting", func(t *testing.T) {
 		ContractClippingAndHitTesting(t, opts...)
 	})
+	t.Run("HitSlop", func(t *testing.T) {
+		ContractHitSlop(t, opts...)
+	})
 	t.Run("FocusAndUnmount", func(t *testing.T) {
 		ContractFocusAndUnmount(t, opts...)
 	})
@@ -314,6 +317,49 @@ func ContractClippingAndHitTesting(t *testing.T, opts ...Option) {
 	app.PressAt("id:stack-stage", core.Point{X: 70, Y: 30})
 	if underHits != 1 || overlayHits != 1 {
 		t.Fatalf("blocking overlay hit test: underHits=%d overlayHits=%d, want 1 and 1", underHits, overlayHits)
+	}
+}
+
+// ContractHitSlop verifies that a view reached by its HitSlop yields to one below it that takes presses in its own bounds beside it, and not to one that it lies on or that takes no presses.
+func ContractHitSlop(t *testing.T, opts ...Option) {
+	t.Helper()
+	var pressed string
+	box := func(name string, x, y, w, h core.Points, slop core.Points) core.Node {
+		v := core.View{TestID: name, HitSlop: core.All(slop), Style: core.Style{Position: core.Absolute, Left: core.Pt(x), Top: core.Pt(y), Width: core.Pt(w), Height: core.Pt(h)}}
+		if name != "label" {
+			v.OnPress = func(core.PressEvent) { pressed += name }
+		}
+		return v
+	}
+	through := core.View{PointerEvents: core.PointerEventsBoxNone,
+		Style:    core.Style{Position: core.Absolute, Left: core.Pt(60), Top: core.Pt(180), Width: core.Pt(200), Height: core.Pt(40)},
+		Children: []core.Node{box("D", 40, 10, 20, 20, 16)}}
+	app := Start(t, func(cx *core.Scope) core.Node {
+		return core.View{TestID: "slop-stage", Style: core.Style{Width: core.Pt(300), Height: core.Pt(240)}, Children: []core.Node{
+			box("a", 0, 0, 100, 40, 0), box("A", 100, 10, 20, 20, 16),
+			box("b", 0, 60, 200, 40, 0), box("B", 150, 70, 20, 20, 16),
+			box("label", 0, 120, 100, 40, 0), box("C", 100, 130, 20, 20, 16),
+			box("d", 0, 180, 100, 40, 0), through,
+		}}
+	}, contractOpts(opts, Size(320, 320))...)
+	for _, tc := range []struct {
+		x, y       core.Points
+		want, what string
+	}{
+		{92, 20, "a", "in the bounds of the button beside"},
+		{128, 20, "A", "in the slop on the other side"},
+		{110, 20, "A", "on the button with the slop"},
+		{142, 80, "B", "in the slop over the button under it"},
+		{100, 80, "b", "past the slop on the button under it"},
+		{92, 140, "C", "in the slop over a label beside"},
+		{92, 200, "d", "beside a button in a container that lets the pointer through"},
+		{128, 200, "D", "in the slop inside that container"},
+	} {
+		pressed = ""
+		app.PressAt("id:slop-stage", core.Point{X: tc.x, Y: tc.y})
+		if pressed != tc.want {
+			t.Errorf("a press at %v, %v, %s, pressed %q, want %q", tc.x, tc.y, tc.what, pressed, tc.want)
+		}
 	}
 }
 

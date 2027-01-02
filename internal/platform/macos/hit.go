@@ -105,17 +105,17 @@ func pickSurface(s *surface, p apple.CGPoint) (*view, apple.CGPoint, bool) {
 // pickView returns the deepest Go view at p, a point in v's superview's
 // coordinates, by its pointer events, hit slop and overflow, as core.Reach
 // and NSH's root_hit say. It follows no AppKit hitTest: into Go views, so a
-// pick crosses into Go once. The last result reports whether the hit lies in
-// a view's own bounds rather than only in its hit slop, so among siblings one
-// whose own bounds hold the point wins over one reached only by its slop.
-func pickView(v *view, p apple.CGPoint) (*view, apple.CGPoint, bool, bool) {
+// pick crosses into Go once. It also says how the pick reached the view, in p's
+// coordinates.
+func pickView(v *view, p apple.CGPoint) (*view, apple.CGPoint, driver.Reached, bool) {
 	if v.viewStyle().Hidden || v.nsHidden || (v.kind != driver.KindModal && v.shownOpacity() <= 0) {
-		return nil, apple.CGPoint{}, false, false
+		return nil, apple.CGPoint{}, driver.Reached{}, false
 	}
 	frame := v.nativeFrame()
-	local, mapped := driver.IntoView(frame, v.pointerMatrix(), driver.Point{X: driver.Points(p.X), Y: driver.Points(p.Y)})
+	m := v.pointerMatrix()
+	local, mapped := driver.IntoView(frame, m, driver.Point{X: driver.Points(p.X), Y: driver.Points(p.Y)})
 	if !mapped {
-		return nil, apple.CGPoint{}, false, false
+		return nil, apple.CGPoint{}, driver.Reached{}, false
 	}
 	own, children, inside := driver.ReachView(frame.Size, v.viewProps(), v.overflow, v.transformedKids, v.shownClipPath(), local)
 	if own && v.surface != nil && v.surface.pointer.mode == driver.WindowPointerPainted {
@@ -129,10 +129,12 @@ func pickView(v *view, p apple.CGPoint) (*view, apple.CGPoint, bool, bool) {
 		}
 	}
 	lp := apple.CGPoint{X: float64(local.X), Y: float64(local.Y)}
+	holds := driver.HoldsPress(v.kind, v.events, v.viewProps())
 	if children {
 		host := v.childHost()
 		if host != 0 {
 			cp := lp
+			back := func(q driver.Point) driver.Point { return q } // from the host's coordinates into the view's
 			switch {
 			case v.kind == driver.KindScroll && v.sc != nil:
 				// The container's bounds carry the committed scroll offset and zoom, as AppKit converts them.
@@ -141,28 +143,43 @@ func pickView(v *view, p apple.CGPoint) (*view, apple.CGPoint, bool, bool) {
 					z = 1
 				}
 				cp = apple.CGPoint{X: (float64(v.sc.committed.X) + cp.X) / z, Y: (float64(v.sc.committed.Y) + cp.Y) / z}
+				back = func(q driver.Point) driver.Point {
+					return driver.Point{X: q.X*driver.Points(z) - driver.Points(v.sc.committed.X), Y: q.Y*driver.Points(z) - driver.Points(v.sc.committed.Y)}
+				}
 			case v.glassHolds && host == v.glassContent:
 				cp = objc.Send[apple.CGPoint](v.glassContent, selConvertPoint, cp, v.native)
+				back = func(q driver.Point) driver.Point {
+					o := objc.Send[apple.CGPoint](v.native, selConvertPoint, apple.CGPoint{X: float64(q.X), Y: float64(q.Y)}, v.glassContent)
+					return driver.Point{X: driver.Points(o.X), Y: driver.Points(o.Y)}
+				}
 			}
-			if hit, hl, bounds, ok := pickSubviews(host, cp, v); ok {
-				return hit, hl, inside || bounds, true
+			if hit, hl, r, ok := pickSubviews(host, cp, v); ok {
+				if r = r.Within(own, inside, holds); r.Slop {
+					r.Near = driver.OutOfView(frame, m, back(r.Near))
+				}
+				return hit, hl, r, true
 			}
 		}
 	}
 	if own {
-		return v, lp, inside, true
+		r := driver.ReachedSelf(frame.Size, inside, holds, local)
+		if r.Slop {
+			r.Near = driver.OutOfView(frame, m, r.Near)
+		}
+		return v, lp, r, true
 	}
-	return nil, apple.CGPoint{}, false, false
+	return nil, apple.CGPoint{}, driver.Reached{}, false
 }
 
 // pickSubviews picks from the Go views among host's subviews, topmost first,
-// preferring a subview whose own bounds hold the point over one reached only
-// by its hit slop. parent is nil for the surface's top-level views.
-func pickSubviews(host objc.ID, p apple.CGPoint, parent *view) (*view, apple.CGPoint, bool, bool) {
+// as driver.SlopPick chooses. parent is nil for the surface's top-level views.
+func pickSubviews(host objc.ID, p apple.CGPoint, parent *view) (*view, apple.CGPoint, driver.Reached, bool) {
+	type picked struct {
+		view  *view
+		local apple.CGPoint
+	}
+	var pick driver.SlopPick[picked]
 	subs := apple.Subviews(host)
-	var slopHit *view
-	var slopLocal apple.CGPoint
-	haveSlop := false
 	for _, sub := range slices.Backward(subs) {
 		w := views[sub]
 		if w == nil || w.native != sub {
@@ -171,19 +188,19 @@ func pickSubviews(host objc.ID, p apple.CGPoint, parent *view) (*view, apple.CGP
 		if parent != nil && w.up != parent {
 			continue
 		}
-		if hit, local, bounds, ok := pickView(w, p); ok {
-			if bounds {
-				return hit, local, true, true
-			}
-			if !haveSlop {
-				slopHit, slopLocal, haveSlop = hit, local, true
-			}
+		hit, local, r, ok := pickView(w, p)
+		if !ok {
+			continue
+		}
+		if won, r, ok := pick.Take(picked{hit, local}, r, func(q driver.Point) (driver.Reached, bool) {
+			_, _, r, ok := pickView(w, apple.CGPoint{X: float64(q.X), Y: float64(q.Y)})
+			return r, ok
+		}); ok {
+			return won.view, won.local, r, true
 		}
 	}
-	if haveSlop {
-		return slopHit, slopLocal, true, false
-	}
-	return nil, apple.CGPoint{}, false, false
+	won, r, ok := pick.Rest()
+	return won.view, won.local, r, ok
 }
 
 // resolveHit turns the picked Go view into the native view AppKit should hand

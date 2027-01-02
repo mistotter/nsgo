@@ -792,9 +792,8 @@ const (
 // content, may reach of a view at frame with props: the view itself, by
 // its bounds and HitSlop, and its children, by its bounds and area, the
 // one ItemOverflow gave it. Inside reports whether p lies in the view's
-// own bounds rather than only in its hit slop; among siblings one whose
-// own bounds hold the point wins over one that reaches it only by slop.
-// Platforms that hit-test their own views ask it on the way down.
+// own bounds rather than only in its hit slop, which SlopPick weighs among
+// siblings. Platforms that hit-test their own views ask it on the way down.
 func Reach(frame Bounds, props *ViewProps, area Bounds, p Point) (self, children, inside bool) {
 	pe, slop := PointerEventsAuto, Edges{}
 	if props != nil {

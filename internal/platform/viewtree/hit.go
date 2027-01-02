@@ -13,6 +13,12 @@ type Node[V any] interface {
 	PointerVisibility() (hidden, transparent bool)
 	PointerReach(p driver.Point) (local driver.Point, self, children, inside bool)
 	PointerChildren(local driver.Point) (content driver.Point, children []V)
+	// PointerSize is the size of the viewport that PointerReach tests.
+	PointerSize() driver.Size
+	// PointerOut maps a point of the view's viewport, or of its content, into the parent's content.
+	PointerOut(p driver.Point, content bool) driver.Point
+	// PointerHolds is driver.HoldsPress.
+	PointerHolds() bool
 	ScrollbarContains(local driver.Point) bool
 	PointerModal() bool
 }
@@ -20,228 +26,157 @@ type Node[V any] interface {
 // Hit returns the topmost matching view. The point is in the parent's
 // content coordinates. An unmatched normal view lets the search continue
 // below it, while a modal blocks pointer events from reaching views behind it.
+// A view reached only by its hit slop yields as driver.SlopPick says.
 func Hit[V Node[V]](v V, p driver.Point, match func(V) bool) V {
 	hit, _ := hitIn(v, p, match)
-	return hit
+	return hit.view
 }
 
-func hitIn[V Node[V]](v V, p driver.Point, match func(V) bool) (V, bool) {
-	hit, _, blocked := hitInBounds(v, p, match)
-	return hit, blocked
+// found is a matching view, or the modal that keeps the pointer from one.
+type found[V any] struct {
+	view    V
+	blocked bool
 }
 
-// hitInBounds returns what hitIn does and whether the hit lies in a view's own
-// bounds rather than only in its hit slop, so among siblings one whose own
-// bounds hold the point wins over one reached only by its slop.
-func hitInBounds[V Node[V]](v V, p driver.Point, match func(V) bool) (V, bool, bool) {
+func hitIn[V Node[V]](v V, p driver.Point, match func(V) bool) (found[V], driver.Reached) {
 	var none V
 	hidden, transparent := v.PointerVisibility()
 	if hidden || transparent {
-		return none, false, false
+		return found[V]{}, driver.Reached{}
 	}
 	local, self, children, inside := v.PointerReach(p)
-	var slopHit V
-	var slopBlocked bool
-	haveSlop := false
+	matched := self && match(v)
 	if children {
 		content, kids := v.PointerChildren(local)
+		var pick driver.SlopPick[found[V]]
 		for _, child := range slices.Backward(kids) {
-			hit, bounds, blocked := hitInBounds(child, content, match)
-			if hit == none && !blocked {
+			hit, r := hitIn(child, content, match)
+			if hit.view == none && !hit.blocked {
 				continue
 			}
-			if bounds {
-				return hit, true, blocked
-			}
-			if !haveSlop {
-				slopHit, slopBlocked, haveSlop = hit, blocked, true
+			if hit, r, ok := pick.Take(hit, r, func(q driver.Point) (driver.Reached, bool) { return reach(child, q) }); ok {
+				return hit, outward(v, r, matched, inside)
 			}
 		}
-		if haveSlop {
-			return slopHit, inside, slopBlocked
+		if hit, r, ok := pick.Rest(); ok {
+			return hit, outward(v, r, matched, inside)
 		}
 	}
-	if self && match(v) {
-		return v, inside, false
+	if matched {
+		return found[V]{view: v}, reachedSelf(v, inside, local)
 	}
-	return none, inside, self && v.PointerModal()
+	return found[V]{blocked: self && v.PointerModal()}, driver.Reached{}
 }
 
-// ViewsAt appends matching views along the frontmost pointer path, outermost
-// first. It reports whether the subtree takes the pointer, even if none of
-// its reachable views match. Hidden and fully transparent views pass through.
-func ViewsAt[V Node[V]](v V, p driver.Point, match func(V) bool, out []V) ([]V, bool) {
-	out, took, _ := viewsAtBounds(v, p, match, out)
-	return out, took
+// reach reports how the pointer reaches v, or a view in it, at p, if it does.
+func reach[V Node[V]](v V, p driver.Point) (driver.Reached, bool) {
+	_, r, took := pathIn(v, p, make([]step[V], 0, pathLen))
+	return r, took
 }
 
-func viewsAtBounds[V Node[V]](v V, p driver.Point, match func(V) bool, out []V) ([]V, bool, bool) {
+func reachedSelf[V Node[V]](v V, inside bool, local driver.Point) driver.Reached {
+	r := driver.ReachedSelf(v.PointerSize(), inside, v.PointerHolds(), local)
+	if r.Slop {
+		r.Near = v.PointerOut(r.Near, false)
+	}
+	return r
+}
+
+// outward is how a child of v reached by r, in v's content, reaches v, in the content of v's parent.
+func outward[V Node[V]](v V, r driver.Reached, self, inside bool) driver.Reached {
+	r = r.Within(self, inside, v.PointerHolds())
+	if r.Slop {
+		r.Near = v.PointerOut(r.Near, true)
+	}
+	return r
+}
+
+// step is a view on a pointer path and the point in its viewport.
+type step[V any] struct {
+	view  V
+	local driver.Point
+}
+
+// pathLen is the room a pointer path starts with, which few trees outgrow.
+const pathLen = 32
+
+// pathIn appends the views that the pointer reaches at p along the frontmost
+// path, outermost first, and reports whether one takes it. Hidden and fully
+// transparent views pass through.
+func pathIn[V Node[V]](v V, p driver.Point, out []step[V]) ([]step[V], driver.Reached, bool) {
 	hidden, transparent := v.PointerVisibility()
 	if hidden || transparent {
-		return out, false, false
+		return out, driver.Reached{}, false
 	}
 	local, self, children, inside := v.PointerReach(p)
-	if self && match(v) {
-		out = append(out, v)
+	if self {
+		out = append(out, step[V]{v, local})
 	}
 	if children {
 		content, kids := v.PointerChildren(local)
 		base := len(out)
-		var slopOut []V
-		haveSlop := false
+		var pick driver.SlopPick[[]step[V]]
 		for _, child := range slices.Backward(kids) {
-			var took, bounds bool
-			out, took, bounds = viewsAtBounds(child, content, match, out)
+			next, r, took := pathIn(child, content, out)
 			if !took {
 				continue
 			}
-			if bounds {
-				return out, true, true
+			path := next[base:]
+			if r.Slop && !pick.Held() {
+				path = slices.Clone(path) // the siblings below write over it
 			}
-			if !haveSlop {
-				if len(out) > base {
-					slopOut = append([]V(nil), out[base:]...)
-				}
-				haveSlop = true
+			if path, r, ok := pick.Take(path, r, func(q driver.Point) (driver.Reached, bool) { return reach(child, q) }); ok {
+				return append(next[:base], path...), outward(v, r, self, inside), true
 			}
-			out = out[:base]
 		}
-		if haveSlop {
-			out = append(out, slopOut...)
-			return out, true, inside
+		if path, r, ok := pick.Rest(); ok {
+			return append(out, path...), outward(v, r, self, inside), true
 		}
 	}
-	return out, self, inside
+	if !self {
+		return out, driver.Reached{}, false
+	}
+	return out, reachedSelf(v, inside, local), true
+}
+
+// ViewsAt appends matching views along the frontmost pointer path, outermost
+// first. It reports whether the subtree takes the pointer, even if none of
+// its reachable views match.
+func ViewsAt[V Node[V]](v V, p driver.Point, match func(V) bool, out []V) ([]V, bool) {
+	path, _, took := pathIn(v, p, make([]step[V], 0, pathLen))
+	for _, s := range path {
+		if match(s.view) {
+			out = append(out, s.view)
+		}
+	}
+	return out, took
 }
 
 // ViewAt returns the innermost matching view along the frontmost pointer path
 // at p. Unlike Hit, an unmatched frontmost view that takes the pointer stops
 // the search instead of letting events punch through to siblings behind it.
 func ViewAt[V Node[V]](v V, p driver.Point, match func(V) bool) V {
-	hit, _, _ := viewAtIn(v, p, match)
-	return hit
-}
-
-func viewAtIn[V Node[V]](v V, p driver.Point, match func(V) bool) (V, bool, bool) {
-	hit, found, took, _ := viewAtInBounds(v, p, match)
-	return hit, found, took
-}
-
-// viewAtInBounds returns what viewAtIn does and whether the path lies in a
-// view's own bounds rather than only in its hit slop, so among siblings one
-// whose own bounds hold the point wins over one reached only by its slop.
-func viewAtInBounds[V Node[V]](v V, p driver.Point, match func(V) bool) (V, bool, bool, bool) {
+	path, _, _ := pathIn(v, p, make([]step[V], 0, pathLen))
+	for _, s := range slices.Backward(path) {
+		if match(s.view) {
+			return s.view
+		}
+	}
 	var none V
-	hidden, transparent := v.PointerVisibility()
-	if hidden || transparent {
-		return none, false, false, false
-	}
-	local, self, children, inside := v.PointerReach(p)
-	var slopHit V
-	var slopFound bool
-	haveSlop := false
-	if children {
-		content, kids := v.PointerChildren(local)
-		for _, child := range slices.Backward(kids) {
-			hit, found, took, bounds := viewAtInBounds(child, content, match)
-			if !took {
-				continue
-			}
-			if bounds {
-				if found {
-					return hit, true, true, true
-				}
-				if self && match(v) {
-					return v, true, true, true
-				}
-				return none, false, true, true
-			}
-			if !haveSlop {
-				slopHit, slopFound, haveSlop = hit, found, true
-			}
-		}
-		if haveSlop {
-			if slopFound {
-				return slopHit, true, true, inside
-			}
-			if self && match(v) {
-				return v, true, true, inside
-			}
-			return none, false, true, inside
-		}
-	}
-	if self && match(v) {
-		return v, true, true, inside
-	}
-	return none, false, self, inside
+	return none
 }
 
 // BarAt returns the innermost reachable scrollbar and the point in its view's
 // coordinates. If there is no scrollbar at the point, it returns p unchanged.
 func BarAt[V Node[V]](v V, p driver.Point) (V, driver.Point) {
-	hit, at, _ := barIn(v, p)
-	return hit, at
-}
-
-func barIn[V Node[V]](v V, p driver.Point) (V, driver.Point, bool) {
-	hit, at, took, _ := barInBounds(v, p)
-	return hit, at, took
-}
-
-// barInBounds returns what barIn does and whether the hit or pointer path lies
-// in a view's own bounds rather than only in its hit slop.
-func barInBounds[V Node[V]](v V, p driver.Point) (V, driver.Point, bool, bool) {
+	path, _, _ := pathIn(v, p, make([]step[V], 0, pathLen))
+	for _, s := range slices.Backward(path) {
+		if s.view.ScrollbarContains(s.local) {
+			return s.view, s.local
+		}
+	}
 	var none V
-	hidden, transparent := v.PointerVisibility()
-	if hidden || transparent {
-		return none, p, false, false
-	}
-	local, self, children, inside := v.PointerReach(p)
-	took := self
-	if children {
-		content, kids := v.PointerChildren(local)
-		var slopHit V
-		var slopAt driver.Point
-		slopTook := false
-		haveSlop := false
-		for _, child := range slices.Backward(kids) {
-			hit, at, childTook, bounds := barInBounds(child, content)
-			if hit != none {
-				if bounds {
-					return hit, at, true, true
-				}
-				if !haveSlop {
-					slopHit, slopAt, haveSlop = hit, at, true
-				}
-				continue
-			}
-			if childTook {
-				if bounds {
-					took = true
-					if self && v.ScrollbarContains(local) {
-						return v, local, true, inside
-					}
-					return none, p, took, true
-				}
-				if !haveSlop {
-					slopTook, haveSlop = true, true
-				}
-			}
-		}
-		if haveSlop {
-			if slopHit != none {
-				return slopHit, slopAt, true, inside
-			}
-			if self && v.ScrollbarContains(local) {
-				return v, local, true, inside
-			}
-			return none, p, took || slopTook, inside
-		}
-	}
-	if self && v.ScrollbarContains(local) {
-		return v, local, true, inside
-	}
-	return none, p, took, inside
+	return none, p
 }
 
 // Find returns the first node in v's subtree for which match reports true.
@@ -259,65 +194,22 @@ func Find[V Node[V]](v V, match func(V) bool) (V, bool) {
 	return none, false
 }
 
-func scrollViewsAt[V Node[V]](v V, p driver.Point, isScroll func(V) bool, target func(V) (V, bool), out []V) ([]V, bool, bool) {
-	out, took, hasTarget, _ := scrollViewsAtBounds(v, p, isScroll, target, out)
-	return out, took, hasTarget
-}
-
-func scrollViewsAtBounds[V Node[V]](v V, p driver.Point, isScroll func(V) bool, target func(V) (V, bool), out []V) ([]V, bool, bool, bool) {
-	hidden, transparent := v.PointerVisibility()
-	if hidden || transparent {
-		return out, false, false, false
-	}
-	local, self, children, inside := v.PointerReach(p)
-	hasTarget := false
-	if self {
-		if isScroll(v) {
-			out = append(out, v)
-		} else if _, ok := target(v); ok {
-			out = append(out, v)
-			hasTarget = true
-		}
-	}
-	if children {
-		content, kids := v.PointerChildren(local)
-		base := len(out)
-		var slopOut []V
-		slopTarget := false
-		haveSlop := false
-		for _, child := range slices.Backward(kids) {
-			var took, childTarget, bounds bool
-			out, took, childTarget, bounds = scrollViewsAtBounds(child, content, isScroll, target, out)
-			if !took {
-				continue
-			}
-			if bounds {
-				return out, true, hasTarget || childTarget, true
-			}
-			if !haveSlop {
-				if len(out) > base {
-					slopOut = append([]V(nil), out[base:]...)
-				}
-				slopTarget, haveSlop = childTarget, true
-			}
-			out = out[:base]
-		}
-		if haveSlop {
-			out = append(out, slopOut...)
-			return out, true, hasTarget || slopTarget, inside
-		}
-	}
-	return out, self, hasTarget, inside
-}
-
 // ScrollsAt appends the scroll views along the frontmost pointer path,
 // outermost first. When a view on the path names a scroll target through
 // target, the ancestor walk redirects to that target, keeping inner scroll
 // views ahead of the redirected target.
 func ScrollsAt[V Node[V]](v V, p driver.Point, isScroll func(V) bool, target func(V) (V, bool), parent func(V) (V, bool), out []V) []V {
 	base := len(out)
-	var hasTarget bool
-	out, _, hasTarget = scrollViewsAt(v, p, isScroll, target, out)
+	hasTarget := false
+	path, _, _ := pathIn(v, p, make([]step[V], 0, pathLen))
+	for _, s := range path {
+		if isScroll(s.view) {
+			out = append(out, s.view)
+		} else if _, ok := target(s.view); ok {
+			out = append(out, s.view)
+			hasTarget = true
+		}
+	}
 	if !hasTarget {
 		return out
 	}

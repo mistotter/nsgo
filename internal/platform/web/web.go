@@ -2564,6 +2564,7 @@ func (s *surface) mount(b *driver.MountBatch) {
 			s.markGlassDirty()
 		case driver.ItemRemove:
 			s.covers.stale = true
+			s.slopsMoved = s.slopsMoved || len(s.slops) > 0
 			if len(s.scrollTargets) > 0 {
 				s.scrollTargetsDirty = true
 			}
@@ -2583,6 +2584,7 @@ func (s *surface) mount(b *driver.MountBatch) {
 		case driver.ItemDelete:
 			// Forgotten first, so events its removal fires are not sent.
 			s.covers.stale = true
+			s.slopsMoved = s.slopsMoved || len(s.slops) > 0
 			if old := v.parent; old != nil && (old.stacked || len(s.treeOrders[old]) > 0) {
 				s.markOrder(old)
 			}
@@ -2734,6 +2736,9 @@ func (s *surface) mount(b *driver.MountBatch) {
 			prev := *v.viewStyle()
 			v.style = it.ViewStyle
 			s.covers.stale = s.covers.stale || prev.Hidden != it.ViewStyle.Hidden
+			if vs := it.ViewStyle; prev.Hidden != vs.Hidden || (prev.Opacity <= 0) != (vs.Opacity <= 0) || prev.Clip != vs.Clip || prev.Transform != vs.Transform {
+				s.slopsMoved = s.slopsMoved || len(s.slops) > 0
+			}
 			if prev.Hidden != it.ViewStyle.Hidden && len(s.scrollTargets) > 0 {
 				s.scrollTargetsDirty = true
 			}
@@ -2867,6 +2872,7 @@ func (s *surface) mount(b *driver.MountBatch) {
 			}
 		case driver.ItemEvents:
 			s.setEvents(v, it.Events)
+			s.slopsMoved = s.slopsMoved || len(s.slops) > 0
 		case driver.ItemAccessibilityLabel:
 			if v.viewProps().Label != it.Value {
 				cp := *v.viewProps()
@@ -2887,6 +2893,7 @@ func (s *surface) mount(b *driver.MountBatch) {
 			v.disabled = it.ViewProps.Disabled
 			passive := v.viewProps().TouchPassive
 			prevTarget := v.viewProps().ScrollTarget
+			s.slopsMoved = s.slopsMoved || len(s.slops) > 0
 			v.props = it.ViewProps
 			if prevTarget != it.ViewProps.ScrollTarget {
 				if it.ViewProps.ScrollTarget != 0 {

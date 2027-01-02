@@ -5335,14 +5335,66 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         return touchHit(view, x, y, touchHitResult);
     }
 
-    /** The scratch result of touchHit: whether a view's own bounds hold the point rather than only its hit slop. */
+    /** How a hit test reached what it found, in the coordinates of the view it was given: driver.Reached. */
     private static final class TouchHit {
-        boolean bounds;
+        /** Only the hit slop of a view holds the point; x and y are the nearest point of that view's own bounds. */
+        boolean slop;
+        /** Nothing there takes presses, such as a label. */
+        boolean idle;
+        float x, y;
+
+        void inBounds(boolean idle) {
+            slop = false;
+            this.idle = idle;
+        }
+
+        void bySlop(float x, float y) {
+            slop = true;
+            idle = false;
+            this.x = x;
+            this.y = y;
+        }
+
+        /** view is reached by itself at (x, y): driver.ReachedSelf. */
+        void self(View view, boolean inside, boolean holds, float x, float y, float density) {
+            if (inside) inBounds(!holds);
+            else bySlop(nearest(x, view.getWidth(), density), nearest(y, view.getHeight(), density));
+        }
+
+        /** Half a point inside the bounds, so that a neighbour rounded over the edge does not count as below the view. */
+        private static float nearest(float v, float length, float density) {
+            float in = Math.min(0.5f * density, length / 2);
+            return Math.min(Math.max(v, in), length - in);
+        }
+
+        /** What was reached is a child of a view that takes the point itself, or not: driver.Reached.Within. */
+        void within(boolean self, boolean inside, boolean holds) {
+            if (self && inside) inBounds(!slop && idle && !holds);
+        }
     }
     private final TouchHit touchHitResult = new TouchHit();
 
+    /** Whether a node keeps the hit slop of its siblings out of its bounds: driver.HoldsPress. */
+    private static boolean holdsPress(Node n) {
+        final long takes = 1L << Protocol.EVENT_PRESS | 1L << Protocol.EVENT_PRESS_DOWN | 1L << Protocol.EVENT_PRESS_UP
+                | 1L << Protocol.EVENT_LONG_PRESS | 1L << Protocol.EVENT_CONTEXT_MENU | 1L << Protocol.EVENT_PAN
+                | 1L << Protocol.EVENT_PINCH | 1L << Protocol.EVENT_ROTATION | 1L << Protocol.EVENT_TOUCH;
+        switch (n.kind) {
+            case Protocol.KIND_INPUT: case Protocol.KIND_SCROLL: case Protocol.KIND_WEB: case Protocol.KIND_VIDEO: case Protocol.KIND_NATIVE:
+                return true;
+        }
+        return (n.events & takes) != 0 || n.touchResponder
+                || n.has(Protocol.EVENT_DRAG_FILES_END) && n.dragFiles != null && n.dragFiles.length > 0 && !n.disabled;
+    }
+
+    /** Whether child, or a view in it, takes presses at the point (x, y) of group in its own bounds. */
+    private boolean holdsInBounds(ViewGroup group, View child, float x, float y, TouchHit out) {
+        float[] p = intoChild(group, child, x, y);
+        return p != null && touchHit(child, p[0], p[1], out) != null && !out.slop && !out.idle;
+    }
+
+    /** touchHit, which says in out how it reached the node. Among siblings the frontmost wins, except that one reached only by its hit slop yields to a sibling behind it that takes presses in its own bounds there, unless it lies on top of that sibling: driver.SlopPick. */
     private Node touchHit(View view, float x, float y, TouchHit out) {
-        out.bounds = false;
         if (view.getVisibility() != VISIBLE || !TouchOcclusion.isOpaqueForHit(view instanceof Layer, view.getAlpha())
                 || Box.cutsOut(view, x, y)) return null;
         Node n = byView.get(view);
@@ -5352,53 +5404,48 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 && x < view.getWidth() + n.slop[1] * density && y < view.getHeight() + n.slop[2] * density;
         boolean area = n != null && n.area != null && x >= n.area[0] * density && y >= n.area[1] * density
                 && x < (n.area[0] + n.area[2]) * density && y < (n.area[1] + n.area[3]) * density;
+        boolean self = n != null && (inside || slop)
+                && (n.pointerEvents != Protocol.POINTER_EVENTS_BOX_NONE || view instanceof Layer);
+        boolean holds = n != null && holdsPress(n);
         if (view instanceof ViewGroup && (n == null || n.pointerEvents != Protocol.POINTER_EVENTS_BOX_ONLY)) {
             ViewGroup group = (ViewGroup) view;
             if (inside || area || (group instanceof BoundedLayout || !group.getClipChildren()) && !Box.clips(view)) {
                 Node slopHit = null;
-                boolean haveSlop = false;
+                float nearX = 0, nearY = 0;
                 // A screen's header comes before the content in the group but lies over it by its Z, so it takes the touch first.
                 View header = n != null && n.header != null ? n.header.view : null;
-                if (header != null && header.getParent() == group) {
-                    float[] p = intoChild(group, header, x, y);
-                    Node hit = p == null ? null : touchHit(header, p[0], p[1], out);
-                    if (hit != null) {
-                        if (out.bounds) {
-                            out.bounds = true;
-                            return hit;
-                        }
-                        slopHit = hit;
-                        haveSlop = true;
-                    }
-                }
-                for (int i = group.getChildCount() - 1; i >= 0; i--) {
-                    View child = group.getChildAt(i);
-                    if (child == header) continue;
+                if (header != null && header.getParent() != group) header = null;
+                for (int i = group.getChildCount(); i >= 0; i--) {
+                    View child = i == group.getChildCount() ? header : group.getChildAt(i);
+                    if (child == null || child == header && i < group.getChildCount()) continue;
                     float[] p = intoChild(group, child, x, y);
-                    if (p == null) continue;
-                    Node hit = touchHit(child, p[0], p[1], out);
+                    Node hit = p == null ? null : touchHit(child, p[0], p[1], out);
                     if (hit == null) continue;
-                    if (out.bounds) {
-                        out.bounds = true;
-                        return hit;
-                    }
-                    if (!haveSlop) {
+                    if (out.slop) {
+                        if (slopHit != null) continue;
                         slopHit = hit;
-                        haveSlop = true;
+                        float[] near = outOfChild(group, child, out.x, out.y);
+                        nearX = near[0];
+                        nearY = near[1];
+                        continue;
                     }
+                    if (slopHit != null) {
+                        if (out.idle || holdsInBounds(group, child, nearX, nearY, out)) break;
+                        out.inBounds(false);
+                    }
+                    out.within(self, inside, holds);
+                    return hit;
                 }
-                if (haveSlop) {
-                    out.bounds = inside;
+                if (slopHit != null) {
+                    out.bySlop(nearX, nearY);
+                    out.within(self, inside, holds);
                     return slopHit;
                 }
             }
         }
-        if (n != null && (inside || slop)
-                && (n.pointerEvents != Protocol.POINTER_EVENTS_BOX_NONE || view instanceof Layer)) {
-            out.bounds = inside;
-            return n;
-        }
-        return null;
+        if (!self) return null;
+        out.self(view, inside, holds, x, y, density);
+        return n;
     }
 
     /** The surface point in a descendant's viewport, using its current native matrices. */
@@ -5481,14 +5528,10 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         return mouseViewsAt(view, x, y, out, mouseHitResult);
     }
 
-    /** The scratch result of mouseViewsAt: whether the path lies in a view's own bounds rather than only its hit slop. */
-    private static final class MouseHit {
-        boolean bounds;
-    }
-    private final MouseHit mouseHitResult = new MouseHit();
+    private final TouchHit mouseHitResult = new TouchHit();
 
-    private boolean mouseViewsAt(View view, float x, float y, List<Integer> out, MouseHit hit) {
-        hit.bounds = false;
+    /** mouseViewsAt, which says in hit how it reached the view, as touchHit does. */
+    private boolean mouseViewsAt(View view, float x, float y, List<Integer> out, TouchHit hit) {
         if (view.getVisibility() != VISIBLE || Box.cutsOut(view, x, y)) return false;
         if (!(view instanceof Layer) && view.getAlpha() <= 0f) return false;
         Node n = byView.get(view);
@@ -5497,6 +5540,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         boolean inside = x >= 0 && y >= 0 && x < view.getWidth() && y < view.getHeight();
         boolean self = Mouse.reachSelf(n != null, pe, x, y, view.getWidth(), view.getHeight(),
                 n != null ? n.slop : null, density);
+        boolean holds = n != null && holdsPress(n);
         if (self && Mouse.follows(n.events)) out.add(n.id);
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
@@ -5504,36 +5548,47 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             if (Mouse.reachChildren(n != null, pe, clips, x, y, view.getWidth(), view.getHeight())) {
                 int base = out.size();
                 List<Integer> slopOut = null;
-                boolean haveSlop = false;
+                float nearX = 0, nearY = 0;
                 for (int i = group.getChildCount() - 1; i >= 0; i--) {
                     View child = group.getChildAt(i);
                     float[] p = intoChild(group, child, x, y);
-                    if (p == null) continue;
-                    boolean took = mouseViewsAt(child, p[0], p[1], out, hit);
-                    if (!took) continue;
-                    if (hit.bounds) {
-                        hit.bounds = true;
-                        return true;
+                    if (p == null || !mouseViewsAt(child, p[0], p[1], out, hit)) continue;
+                    List<Integer> found = out.subList(base, out.size());
+                    if (hit.slop) {
+                        if (slopOut == null) {
+                            slopOut = new ArrayList<>(found);
+                            float[] near = outOfChild(group, child, hit.x, hit.y);
+                            nearX = near[0];
+                            nearY = near[1];
+                        }
+                        found.clear();
+                        continue;
                     }
-                    if (!haveSlop) {
-                        int end = out.size();
-                        if (end > base) slopOut = new ArrayList<>(out.subList(base, end));
-                        haveSlop = true;
+                    if (slopOut != null) {
+                        if (hit.idle || holdsInBounds(group, child, nearX, nearY, hit)) {
+                            found.clear();
+                            break;
+                        }
+                        hit.inBounds(false);
                     }
-                    out.subList(base, out.size()).clear();
+                    hit.within(self, inside, holds);
+                    return true;
                 }
-                if (haveSlop) {
-                    if (slopOut != null) out.addAll(slopOut);
-                    hit.bounds = inside;
+                if (slopOut != null) {
+                    out.addAll(slopOut);
+                    hit.bySlop(nearX, nearY);
+                    hit.within(self, inside, holds);
                     return true;
                 }
             }
         }
-        if (self || (view instanceof Layer && inside)) {
-            hit.bounds = inside;
+        if (self) {
+            hit.self(view, inside, holds, x, y, density);
             return true;
         }
-        return false;
+        if (!(view instanceof Layer) || !inside) return false;
+        hit.inBounds(false);
+        return true;
     }
 
     /** Reports a touch starting outside a node that listens for one, at its point in points. */
@@ -9601,7 +9656,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                     }
                 } : kind == Protocol.KIND_SCROLL ? new ScrollEdges(context, density)
                 : kind == Protocol.KIND_MODAL ? new Layer(context) : new Group(context);
-        Node n = new Node(id, view);
+        Node n = new Node(id, kind, view);
         if (view instanceof ScrollEdges) {
             ScrollEdges edges = (ScrollEdges) view;
             edges.backdropHost = backdropHost;
@@ -11435,30 +11490,23 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         private boolean route(MotionEvent e, int index) {
             if (node != null && node.pointerEvents == Protocol.POINTER_EVENTS_BOX_ONLY) return false;
             int id = e.getPointerId(index);
-            // A child whose own bounds hold the point wins over one reached only by its hit slop or overflow area.
             for (int i = getChildCount() - 1; i >= 0; i--) {
                 View child = getChildAt(i);
-                if (!routeVisible(child)) continue;
+                if (child.getVisibility() != VISIBLE || !TouchOcclusion.isOpaqueForHit(child instanceof Layer, child.getAlpha())
+                        || effect != null && child == effect.shader) continue;
                 float[] point = intoChild(this, child, e.getX(index), e.getY(index));
                 if (point == null) continue;
                 float x = point[0], y = point[1];
-                if (!(x >= 0 && y >= 0 && x < child.getWidth() && y < child.getHeight())) continue;
-                // A view that takes no touches here (e.g. pointerEvents: none) lets a sibling's hit slop take it (#5906).
-                if (!childTakesTouch(child, x, y)) continue;
-                // A child with a finger in its bounds hears of one more, not of a new touch.
-                boolean routed = routes.indexOfValue(child) >= 0;
-                (routed ? routes : landed).put(id, child);
-                return routed;
-            }
-            for (int i = getChildCount() - 1; i >= 0; i--) {
-                View child = getChildAt(i);
-                if (!routeVisible(child)) continue;
-                float[] point = intoChild(this, child, e.getX(index), e.getY(index));
-                if (point == null) continue;
-                float x = point[0], y = point[1];
-                if (x >= 0 && y >= 0 && x < child.getWidth() && y < child.getHeight()) continue;
+                if (x >= 0 && y >= 0 && x < child.getWidth() && y < child.getHeight()) {
+                    // A view that takes no touches here (e.g. pointerEvents: none) lets a sibling's hit slop take it (#5906).
+                    if (!childTakesTouch(child, x, y)) continue;
+                    // A child with a finger in its slop hears of one more, not of a new touch.
+                    boolean routed = routes.indexOfValue(child) >= 0;
+                    (routed ? routes : landed).put(id, child);
+                    return routed;
+                }
                 Node c = byView.get(child);
-                if (c == null) continue;
+                if (c == null || !onDownHitPath(child)) continue; // its slop yields to a sibling below
                 boolean slop = c.slop != null && x >= -c.slop[3] * density && y >= -c.slop[0] * density
                         && x < child.getWidth() + c.slop[1] * density && y < child.getHeight() + c.slop[2] * density;
                 // Overflow: Hidden clips the body, leaving getClipChildren false.
@@ -11492,11 +11540,6 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 gestures.forgetCandidates(candidates);
             }
             return false;
-        }
-
-        private boolean routeVisible(View child) {
-            return child.getVisibility() == VISIBLE && TouchOcclusion.isOpaqueForHit(child instanceof Layer, child.getAlpha())
-                    && (effect == null || child != effect.shader);
         }
 
         /** Whether child, or a view inside it, takes a touch at (x, y) in its local coordinates. A view that is no NSGo node (a native component's own view) is assumed to take it. */
@@ -13066,6 +13109,15 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         return p;
     }
 
+    /** A point of the child's viewport in its parent's: intoChild's inverse. */
+    private static float[] outOfChild(ViewGroup parent, View child, float x, float y) {
+        float[] p = {x, y};
+        child.getMatrix().mapPoints(p);
+        p[0] += child.getLeft() - parent.getScrollX();
+        p[1] += child.getTop() - parent.getScrollY();
+        return p;
+    }
+
     /** A raw screen point in v's viewport, with every ancestor's transform undone. */
     private static float[] fromScreen(View v, float x, float y) {
         if (v.getParent() instanceof ViewGroup) {
@@ -13213,7 +13265,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
 
     /** A mounted node: its views and what batches told it. UI thread only. */
     private static final class Node {
-        final int id;
+        final int id, kind;
         /** The view placed at the node's frame in its parent. */
         final View view;
         /** Where children go: the view, or a scroll view's content. */
@@ -13364,8 +13416,9 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
         Header.Holder holder;
         Node headerScreen;
 
-        Node(int id, View view) {
+        Node(int id, int kind, View view) {
             this.id = id;
+            this.kind = kind;
             this.view = view;
         }
 

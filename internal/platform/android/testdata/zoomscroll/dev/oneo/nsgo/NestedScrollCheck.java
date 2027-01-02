@@ -84,29 +84,18 @@ public final class NestedScrollCheck {
             if (view instanceof ViewGroup && (n == null || n.pointerEvents != Protocol.POINTER_EVENTS_BOX_ONLY)) {
                 ViewGroup group = (ViewGroup) view;
                 if (inside || !group.getClipChildren()) {
-                    // A child whose own bounds hold the point wins over one reached only by its hit slop.
+                    // A child reached only by its hit slop yields to one below it whose bounds hold the point, as NsgoView's does beside it.
+                    Node slopHit = null;
                     for (int i = group.getChildCount() - 1; i >= 0; i--) {
                         View child = group.getChildAt(i);
                         float[] p = intoChild(group, child, x, y);
                         if (p == null) continue;
-                        float cx = p[0], cy = p[1];
-                        if (!(cx >= 0 && cy >= 0 && cx < child.getWidth() && cy < child.getHeight())) continue;
-                        Node hit = touchHit(child, cx, cy);
-                        if (hit != null) return hit;
+                        Node hit = touchHit(child, p[0], p[1]);
+                        if (hit == null) continue;
+                        if (p[0] >= 0 && p[1] >= 0 && p[0] < child.getWidth() && p[1] < child.getHeight()) return hit;
+                        if (slopHit == null) slopHit = hit;
                     }
-                    for (int i = group.getChildCount() - 1; i >= 0; i--) {
-                        View child = group.getChildAt(i);
-                        float[] p = intoChild(group, child, x, y);
-                        if (p == null) continue;
-                        float cx = p[0], cy = p[1];
-                        if (cx >= 0 && cy >= 0 && cx < child.getWidth() && cy < child.getHeight()) continue;
-                        Node c = byView.get(child);
-                        if (c == null || c.slop == null) continue;
-                        if (cx < -c.slop[3] * density || cy < -c.slop[0] * density
-                                || cx >= child.getWidth() + c.slop[1] * density || cy >= child.getHeight() + c.slop[2] * density) continue;
-                        Node hit = touchHit(child, cx, cy);
-                        if (hit != null) return hit;
-                    }
+                    if (slopHit != null) return slopHit;
                 }
             }
             return n != null && (inside || slop) && n.pointerEvents != Protocol.POINTER_EVENTS_BOX_NONE ? n : null;

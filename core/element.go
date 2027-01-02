@@ -162,7 +162,7 @@ type View struct {
 	// PointerEvents says which of the view and its children take
 	// touches and the pointer.
 	PointerEvents PointerEvents
-	// HitSlop extends where the view takes touches beyond its bounds.
+	// HitSlop extends where the view takes touches beyond its bounds. Beside a view below it that takes presses, such as the next button in a row, that view keeps its own bounds; over one that the view lies on, as a clear button lies on its field, the slop wins.
 	HitSlop Edges
 	// HitSlopFunc is HitSlop following what it reads.
 	HitSlopFunc func() Edges

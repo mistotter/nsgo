@@ -913,58 +913,64 @@ func (t *watchTree) flushNodeLooks(now time.Time) {
 // siblings and front to back. Leaving ghosts are detached from children and
 // marked deleted, so hitNode ignores them.
 func (t *watchTree) hitNode(n *watchNode, p driver.Point, now time.Time, match func(*watchNode) bool) *watchNode {
-	h, _ := t.hitNodeBounds(n, p, now, match)
+	h, _ := t.hitNodeWithin(n, p, now, match)
 	return h
 }
 
-// hitNodeBounds returns what hitNode does and whether the hit lies in a view's
-// own bounds rather than only in its hit slop, so among siblings one whose own
-// bounds hold the point wins over one reached only by its slop.
-func (t *watchTree) hitNodeBounds(n *watchNode, p driver.Point, now time.Time, match func(*watchNode) bool) (*watchNode, bool) {
+// hitNodeWithin is hitNode, and how it reached the view, in p's coordinates.
+func (t *watchTree) hitNodeWithin(n *watchNode, p driver.Point, now time.Time, match func(*watchNode) bool) (*watchNode, driver.Reached) {
 	if n == nil || n.viewStyle().Hidden || n.deleted {
-		return nil, false
+		return nil, driver.Reached{}
 	}
 	shown := n.shownStyle()
 	if n.kind != driver.KindModal && shown.Opacity <= 0 {
-		return nil, false
+		return nil, driver.Reached{}
 	}
-	f := t.placedFrame(n)
-	local, mapped := driver.IntoView(f, n.pointerMatrixAt(now), p)
+	f, m := t.placedFrame(n), n.pointerMatrixAt(now)
+	local, mapped := driver.IntoView(f, m, p)
 	if !mapped {
-		return nil, false
+		return nil, driver.Reached{}
 	}
 	area, transformed := n.overflow, n.transformedKids
 	if shown.Clip || n.kind == driver.KindScroll {
 		area, transformed = driver.Bounds{}, false
 	}
 	self, children, inside := driver.ReachView(f.Size, n.viewProps(), area, transformed, shown.ClipPath(), local)
+	self = self && match(n)
+	holds := driver.HoldsPress(n.kind, n.events, n.viewProps())
 	if children {
-		local.X += n.offset.X
-		local.Y += n.offset.Y
-		var found, slopHit *watchNode
+		childPoint := driver.Point{X: local.X + n.offset.X, Y: local.Y + n.offset.Y}
+		var pick driver.SlopPick[*watchNode]
+		var found *watchNode
+		var r driver.Reached
 		hitChildOrder(n.children, func(c *watchNode) bool { return t.sticky.isSticky(c.id) }, func(c *watchNode) bool {
-			h, bounds := t.hitNodeBounds(c, local, now, match)
+			h, reached := t.hitNodeWithin(c, childPoint, now, match)
 			if h == nil {
 				return false
 			}
-			if bounds {
-				found = h
-				return true
-			}
-			if slopHit == nil {
-				slopHit = h
-			}
-			return false
+			var done bool
+			found, r, done = pick.Take(h, reached, func(q driver.Point) (driver.Reached, bool) {
+				under, r := t.hitNodeWithin(c, q, now, match)
+				return r, under != nil
+			})
+			return done
 		})
+		if found == nil {
+			found, r, _ = pick.Rest()
+		}
 		if found != nil {
-			return found, true
-		}
-		if slopHit != nil {
-			return slopHit, inside
+			if r = r.Within(self, inside, holds); r.Slop {
+				r.Near = driver.OutOfView(f, m, driver.Point{X: r.Near.X - n.offset.X, Y: r.Near.Y - n.offset.Y})
+			}
+			return found, r
 		}
 	}
-	if self && match(n) {
-		return n, inside
+	if !self {
+		return nil, driver.Reached{}
 	}
-	return nil, false
+	r := driver.ReachedSelf(f.Size, inside, holds, local)
+	if r.Slop {
+		r.Near = driver.OutOfView(f, m, r.Near)
+	}
+	return n, r
 }

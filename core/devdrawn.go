@@ -2,7 +2,6 @@ package core
 
 import (
 	"math"
-	"slices"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -747,64 +746,60 @@ func transformBounds(m driver.Matrix3D, r Bounds) Bounds {
 // offset, and transforms. Among siblings, one whose own bounds hold the point
 // wins over one reached only by its hit slop.
 func (t *Tree) hitDrawnWith(n *node, p Point, ok func(*node) bool) (NodeID, Point) {
-	var hit func(*node, Point) (NodeID, Point, bool)
-	hit = func(n *node, p Point) (NodeID, Point, bool) {
-		frame := t.drawnFrame(n)
-		local, mapped := driver.IntoView(frame, t.drawnPointerMatrix(n, frame), p)
-		if !mapped {
-			return 0, Point{}, false
-		}
-		clipX, clipY := n.clips()
-		shown := t.drawnStyle(n)
-		clip := shown.ClipPath() // as a transition shows it
-		self, children, inside := driver.ReachView(frame.Size, n.props, n.sent.overflow, true, clip, local)
-		if children {
-			if clipX && (local.X < 0 || local.X >= frame.Size.Width) {
-				children, inside = false, false
-			}
-			if clipY && (local.Y < 0 || local.Y >= frame.Size.Height) {
-				children, inside = false, false
-			}
-		}
-		if n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden || n.hidden || !self && !children ||
-			(n.attach != nil && n.attach.cut) {
-			return 0, Point{}, false
-		}
-		at := local
-		if n.scroll != nil {
-			local.X += n.scroll.Offset.X
-			local.Y += n.scroll.Offset.Y
-			if z := n.scroll.zoom; z > 0 && z != 1 {
-				local.X /= Points(z)
-				local.Y /= Points(z)
-			}
-		}
-		if children {
-			kids := n.nativeChildren()
-			var slopID NodeID
-			var slopAt Point
-			haveSlop := false
-			for _, kid := range slices.Backward(kids) {
-				id, in, bounds := hit(kid, local)
-				if id == 0 {
-					continue
-				}
-				if bounds {
-					return id, in, true
-				}
-				if !haveSlop {
-					slopID, slopAt, haveSlop = id, in, true
-				}
-			}
-			if haveSlop {
-				return slopID, slopAt, inside
-			}
-		}
-		if self && ok(n) {
-			return n.id, at, inside
-		}
-		return 0, Point{}, false
+	found, _ := t.hitDrawnWithin(n, p, false, ok)
+	return found.id, found.at
+}
+
+// hitDrawnWithin is hitDrawnWith, and how it reached the view, in p's coordinates. presented leaves out what shows nothing and what a view confines, as a pointer does.
+func (t *Tree) hitDrawnWithin(n *node, p Point, presented bool, ok func(*node) bool) (hitBy, driver.Reached) {
+	frame := t.drawnFrame(n)
+	m := t.drawnPointerMatrix(n, frame)
+	local, mapped := driver.IntoView(frame, m, p)
+	if !mapped {
+		return hitBy{}, driver.Reached{}
 	}
-	id, at, _ := hit(n, p)
-	return id, at
+	shown := t.drawnStyle(n)
+	if n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden || n.hidden ||
+		(presented && n.kind != driver.KindModal && shown.Opacity <= 0) || (n.attach != nil && n.attach.cut) {
+		return hitBy{}, driver.Reached{}
+	}
+	// The clip path is the one a transition shows.
+	self, children, inside := driver.ReachView(frame.Size, n.props, n.sent.overflow, true, shown.ClipPath(), local)
+	clipX, clipY := n.clips()
+	if presented && n.confines {
+		clipX, clipY = true, true
+	}
+	if clipX && (local.X < 0 || local.X >= frame.Size.Width) || clipY && (local.Y < 0 || local.Y >= frame.Size.Height) {
+		children = false
+	}
+	if !self && !children {
+		return hitBy{}, driver.Reached{}
+	}
+	at := local
+	var offset Point
+	zoom := Points(1)
+	if n.scroll != nil {
+		offset = n.scroll.Offset
+		if z := n.scroll.zoom; z > 0 {
+			zoom = Points(z)
+		}
+		local = Point{X: (local.X + offset.X) / zoom, Y: (local.Y + offset.Y) / zoom}
+	}
+	self = self && ok(n)
+	if children {
+		if found, r := n.hitKids(local, func(kid *node, p Point) (hitBy, driver.Reached) { return t.hitDrawnWithin(kid, p, presented, ok) }); found.id != 0 {
+			if r = r.Within(self, inside, n.holdsPress()); r.Slop {
+				r.Near = driver.OutOfView(frame, m, Point{X: r.Near.X*zoom - offset.X, Y: r.Near.Y*zoom - offset.Y})
+			}
+			return found, r
+		}
+	}
+	if !self {
+		return hitBy{}, driver.Reached{}
+	}
+	r := driver.ReachedSelf(frame.Size, inside, n.holdsPress(), at)
+	if r.Slop {
+		r.Near = driver.OutOfView(frame, m, r.Near)
+	}
+	return hitBy{n.id, at}, r
 }

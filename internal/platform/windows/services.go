@@ -704,6 +704,18 @@ func (v *view) PointerReach(p driver.Point) (local driver.Point, self, children,
 	return local, self, children, inside
 }
 
+func (v *view) PointerSize() driver.Size { return frameOf(v).Size }
+
+func (v *view) PointerHolds() bool { return driver.HoldsPress(v.kind, v.events, v.viewProps()) }
+
+func (v *view) PointerOut(p driver.Point, content bool) driver.Point {
+	if content {
+		z := driver.Points(v.zoomScale())
+		p = driver.Point{X: p.X*z - v.offset.X, Y: p.Y*z - v.offset.Y}
+	}
+	return driver.OutOfView(frameOf(v), v.pointerMatrix(), p)
+}
+
 // reach reports which parts of v the point reaches, in its parent's content coordinates.
 func (v *view) reach(p driver.Point) (self, children bool) {
 	_, self, children, _ = v.PointerReach(p)

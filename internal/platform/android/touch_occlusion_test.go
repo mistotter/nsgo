@@ -43,7 +43,7 @@ func TestTouchOcclusionWiredInAndroidRuntime(t *testing.T) {
 	src := string(nsgoView)
 	for _, want := range []string{
 		"downHit = touchHit(this, e.getX(idx), e.getY(idx));",
-		"Node hit = p == null ? null : touchHit(header, p[0], p[1]);",
+		"View child = i == group.getChildCount() ? header : group.getChildAt(i);",
 		"private boolean onDownHitPath(View view)",
 		"private boolean allowLeafDispatch(View view, MotionEvent e)",
 		"TouchOcclusion.isOpaqueForHit(view instanceof Layer, view.getAlpha())",

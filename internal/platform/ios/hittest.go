@@ -117,44 +117,26 @@ func hitTest(self objc.ID, cmd objc.SEL, p apple.CGPoint, event objc.ID) objc.ID
 				}
 			}
 		}
-		var slopHit objc.ID
 		if children && (pe == driver.PointerEventsAuto || pe == driver.PointerEventsBoxNone) {
 			subs := self.Send(sel("subviews"))
 			for i := objc.Send[int](subs, sel("count")) - 1; i >= 0; i-- {
 				sub := subs.Send(sel("objectAtIndex:"), i)
 				local := objc.Send[apple.CGPoint](self, sel("convertPoint:toView:"), p, sub)
-				hit := sub.Send(cmd, local, event)
-				if hit == 0 {
-					continue
-				}
-				if v.hitInOwnBounds(self, hit, p) {
-					return hit
-				}
-				if slopHit == 0 {
-					slopHit = hit
+				if hit := sub.Send(cmd, local, event); hit != 0 {
+					return v.unlessBelow(hit, cmd, p, event)
 				}
 			}
 		}
-		if slopHit != 0 {
-			if v.lowerSiblingTakes(cmd, p, event) {
-				return 0
-			}
-			return slopHit
+		if !own {
+			return 0
 		}
-		if own {
-			if v.glassInteractive && v.backdrop != 0 {
-				hit := v.glassHit(cmd, p, event)
-				if v.lowerSiblingTakes(cmd, p, event) {
-					return 0
-				}
-				return hit
-			}
-			if v.lowerSiblingTakes(cmd, p, event) {
-				return 0
-			}
-			return self
+		if v.slopYields(self, cmd, p, event) {
+			return 0
 		}
-		return 0
+		if v.glassInteractive && v.backdrop != 0 {
+			return v.glassHit(cmd, p, event)
+		}
+		return self
 	}
 	if pe == driver.PointerEventsBoxOnly {
 		if !visible() {
@@ -177,6 +159,8 @@ func hitTest(self objc.ID, cmd objc.SEL, p apple.CGPoint, event objc.ID) objc.ID
 		return self
 	case !own && (hit == self || backdropHit): // box-none
 		return 0
+	case !own && hit != 0:
+		return v.unlessBelow(hit, cmd, p, event)
 	}
 	if v.glassInteractive && v.backdrop != 0 && hit != 0 && !backdropHit {
 		if hit == self || ((v.pressable() || v.events.Has(driver.EventPan)) && !childTakesTouch(hit, self)) {
@@ -186,14 +170,60 @@ func hitTest(self objc.ID, cmd objc.SEL, p apple.CGPoint, event objc.ID) objc.ID
 	return hit
 }
 
-// hitInOwnBounds reports whether hit lies in its own or a descendant view's
-// bounds, not merely in a view's hit slop, with p in self's coordinates.
-func (v *view) hitInOwnBounds(self, hit objc.ID, p apple.CGPoint) bool {
-	if hit == 0 || hit == self {
+// unlessBelow is hit, which v passes on from a view in it while it takes nothing at p itself, or 0 when hit is reached only by its hit slop and yields to a sibling below v. The siblings in v below hit had their turn in its own hit test.
+func (v *view) unlessBelow(hit objc.ID, cmd objc.SEL, p apple.CGPoint, event objc.ID) objc.ID {
+	if !boundsHold(v.native, hit, v.native, p) && v.slopYields(hit, cmd, p, event) {
+		return 0
+	}
+	return hit
+}
+
+// slopYields reports whether slop, which is v or a view in it that only its hit slop has at p, yields to a sibling below v that takes presses and holds p in its own bounds. It does not where slop lies on top of that sibling (driver.SlopPick). p is in v's coordinates.
+func (v *view) slopYields(slop objc.ID, cmd objc.SEL, p apple.CGPoint, event objc.ID) bool {
+	self := v.native
+	sup := self.Send(selSuperview)
+	if sup == 0 {
 		return false
 	}
-	for n := hit; n != 0 && n != self; n = n.Send(selSuperview) {
-		local := objc.Send[apple.CGPoint](self, sel("convertPoint:toView:"), p, n)
+	for slop != self && (views[slop] == nil || views[slop].native != slop) {
+		slop = slop.Send(selSuperview) // a part of its glass
+	}
+	b := objc.Send[apple.CGRect](slop, selBounds)
+	at := objc.Send[apple.CGPoint](self, sel("convertPoint:toView:"), p, slop)
+	near := driver.ReachedSelf(driver.Size{Width: driver.Points(b.Size.Width), Height: driver.Points(b.Size.Height)}, false, true,
+		driver.Point{X: driver.Points(at.X - b.Origin.X), Y: driver.Points(at.Y - b.Origin.Y)}).Near
+	on := apple.CGPoint{X: float64(near.X) + b.Origin.X, Y: float64(near.Y) + b.Origin.Y}
+
+	subs := sup.Send(sel("subviews"))
+	below := false
+	for i := objc.Send[int](subs, sel("count")) - 1; i >= 0; i-- {
+		sub := subs.Send(sel("objectAtIndex:"), i)
+		if sub == self {
+			below = true
+			continue
+		}
+		if !below {
+			continue
+		}
+		local := objc.Send[apple.CGPoint](self, sel("convertPoint:toView:"), p, sub)
+		hit := sub.Send(cmd, local, event)
+		if hit == 0 || !boundsHold(sup, hit, sub, local) {
+			continue
+		}
+		if !holdsPress(hit, sup) {
+			return false
+		}
+		local = objc.Send[apple.CGPoint](slop, sel("convertPoint:toView:"), on, sub)
+		hit = sub.Send(cmd, local, event)
+		return hit == 0 || !boundsHold(sup, hit, sub, local) || !holdsPress(hit, sup)
+	}
+	return false
+}
+
+// boundsHold reports whether hit, or a view between it and stop, holds p in its own bounds rather than merely in a hit slop. p is in the coordinates of from.
+func boundsHold(stop, hit, from objc.ID, p apple.CGPoint) bool {
+	for n := hit; n != 0 && n != stop; n = n.Send(selSuperview) {
+		local := objc.Send[apple.CGPoint](from, sel("convertPoint:toView:"), p, n)
 		b := objc.Send[apple.CGRect](n, selBounds)
 		if local.X >= b.Origin.X && local.Y >= b.Origin.Y &&
 			local.X < b.Origin.X+b.Size.Width && local.Y < b.Origin.Y+b.Size.Height {
@@ -203,36 +233,10 @@ func (v *view) hitInOwnBounds(self, hit objc.ID, p apple.CGPoint) bool {
 	return false
 }
 
-// lowerSiblingTakes reports whether a sibling below v in its superview whose
-// own bounds hold p takes the touch there, so v reached only by its hit slop
-// yields to it.
-func (v *view) lowerSiblingTakes(cmd objc.SEL, p apple.CGPoint, event objc.ID) bool {
-	self := v.native
-	if self == 0 {
-		return false
-	}
-	sup := self.Send(selSuperview)
-	if sup == 0 {
-		return false
-	}
-	subs := sup.Send(sel("subviews"))
-	n := objc.Send[int](subs, sel("count"))
-	idx := -1
-	for i := range n {
-		if subs.Send(sel("objectAtIndex:"), i) == self {
-			idx = i
-			break
-		}
-	}
-	for i := idx - 1; i >= 0; i-- {
-		sub := subs.Send(sel("objectAtIndex:"), i)
-		local := objc.Send[apple.CGPoint](self, sel("convertPoint:toView:"), p, sub)
-		b := objc.Send[apple.CGRect](sub, selBounds)
-		if local.X < b.Origin.X || local.Y < b.Origin.Y ||
-			local.X >= b.Origin.X+b.Size.Width || local.Y >= b.Origin.Y+b.Size.Height {
-			continue
-		}
-		if sub.Send(cmd, local, event) != 0 {
+// holdsPress reports whether hit, or a view between it and stop, keeps the hit slop of its siblings out (driver.HoldsPress).
+func holdsPress(hit, stop objc.ID) bool {
+	for n := hit; n != 0 && n != stop; n = n.Send(selSuperview) {
+		if c := views[n]; c != nil && driver.HoldsPress(c.kind, c.events, c.viewProps()) {
 			return true
 		}
 	}

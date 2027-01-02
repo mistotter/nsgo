@@ -2,7 +2,6 @@ package core
 
 import (
 	"maps"
-	"slices"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -134,113 +133,15 @@ func (t *Tree) hitLeafAtPresented(p Point) (*node, driver.GeometrySnapshot, bool
 		return nil, driver.GeometrySnapshot{}, false
 	}
 	if frame, ok := t.presentationGeometryFrame(); ok {
-		id, _ := t.hitPresentedFromFrame(t.view, p, frame)
-		return t.node(id), frame, true
+		found, _ := t.hitFrameWithin(t.view, p, frame, true, anyView)
+		return t.node(found.id), frame, true
 	}
 	t.stepDevDrawn()
-	id, _ := t.hitPresentedDrawn(t.view, p)
-	return t.node(id), driver.GeometrySnapshot{}, false
+	found, _ := t.hitDrawnWithin(t.view, p, true, anyView)
+	return t.node(found.id), driver.GeometrySnapshot{}, false
 }
 
-func (t *Tree) hitPresentedFromFrame(n *node, p Point, frame driver.GeometrySnapshot) (NodeID, Point) {
-	if n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden || n.hidden ||
-		(n.kind != driver.KindModal && n.sent.viewStyle != nil && n.sent.viewStyle.Opacity <= 0) ||
-		(n.attach != nil && n.attach.cut) {
-		return 0, Point{}
-	}
-	m, mapped := frame.Matrices[n.id]
-	if !mapped {
-		// Unclipped zero-size wrappers omit a planar homography on backends
-		// that project corners via MatrixFromQuad; their children still carry
-		// valid surface matrices.
-		if (n.frame.Size.Width <= 0 || n.frame.Size.Height <= 0) && !n.clipsHits() &&
-			(n.props == nil || n.props.PointerEvents == PointerEventsAuto || n.props.PointerEvents == PointerEventsBoxNone) {
-			for _, kid := range slices.Backward(n.nativeChildren()) {
-				if id, at := t.hitPresentedFromFrame(kid, p, frame); id != 0 {
-					return id, at
-				}
-			}
-		}
-		return 0, Point{}
-	}
-	local, mapped := m.Unproject(p)
-	if !mapped {
-		return 0, Point{}
-	}
-	size := frame.Sizes[n.id]
-	self, inside := driver.ReachView(size, n.props, n.sent.overflow, true, n.sent.viewStyle.ClipPath(), local)
-	clipX, clipY := n.clips()
-	if n.confines {
-		clipX, clipY = true, true
-	}
-	if clipX && (local.X < 0 || local.X >= size.Width) || clipY && (local.Y < 0 || local.Y >= size.Height) {
-		inside = false
-	}
-	if !self && !inside {
-		return 0, Point{}
-	}
-	if inside {
-		for _, kid := range slices.Backward(n.nativeChildren()) {
-			if id, at := t.hitPresentedFromFrame(kid, p, frame); id != 0 {
-				return id, at
-			}
-		}
-	}
-	if self {
-		return n.id, local
-	}
-	return 0, Point{}
-}
-
-func (t *Tree) hitPresentedDrawn(n *node, p Point) (NodeID, Point) {
-	frame := t.drawnFrame(n)
-	local, mapped := driver.IntoView(frame, t.drawnPointerMatrix(n, frame), p)
-	if !mapped {
-		return 0, Point{}
-	}
-	shown := t.drawnStyle(n)
-	if n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden || n.hidden ||
-		(n.kind != driver.KindModal && shown.Opacity <= 0) ||
-		(n.attach != nil && n.attach.cut) {
-		return 0, Point{}
-	}
-	self, inside := driver.ReachView(frame.Size, n.props, n.sent.overflow, true, shown.ClipPath(), local)
-	clipX, clipY := n.clips()
-	if n.confines {
-		clipX, clipY = true, true
-	}
-	if inside {
-		if clipX && (local.X < 0 || local.X >= frame.Size.Width) {
-			inside = false
-		}
-		if clipY && (local.Y < 0 || local.Y >= frame.Size.Height) {
-			inside = false
-		}
-	}
-	if !self && !inside {
-		return 0, Point{}
-	}
-	at := local
-	if n.scroll != nil {
-		local.X += n.scroll.Offset.X
-		local.Y += n.scroll.Offset.Y
-		if z := n.scroll.zoom; z > 0 && z != 1 {
-			local.X /= Points(z)
-			local.Y /= Points(z)
-		}
-	}
-	if inside {
-		for _, kid := range slices.Backward(n.nativeChildren()) {
-			if id, in := t.hitPresentedDrawn(kid, local); id != 0 {
-				return id, in
-			}
-		}
-	}
-	if self {
-		return n.id, at
-	}
-	return 0, Point{}
-}
+func anyView(*node) bool { return true }
 
 func (t *Tree) drawnSurfacePoint(n *node, p Point) Point {
 	if parent := n.nativeParent(); parent != nil {

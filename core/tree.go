@@ -5863,54 +5863,74 @@ func (t *Tree) pressHit(p Point) (NodeID, Point) {
 // hitWith returns the innermost view at p in n's parent that ok accepts,
 // and p in it.
 func hitWith(n *node, p Point, ok func(*node) bool) (NodeID, Point) {
-	id, at, _ := hitWithBounds(n, p, ok)
-	return id, at
+	found, _ := hitWithin(n, p, ok)
+	return found.id, found.at
 }
 
-// hitWithBounds returns what hitWith does and whether the hit lies in a
-// view's own bounds rather than only in its hit slop, so among siblings one
-// whose own bounds hold the point wins over one reached only by its slop.
-func hitWithBounds(n *node, p Point, ok func(*node) bool) (NodeID, Point, bool) {
+// hitBy is the view a hit test found, no id for none, and the point in it.
+type hitBy struct {
+	id NodeID
+	at Point
+}
+
+// holdsPress is driver.HoldsPress for n.
+func (n *node) holdsPress() bool { return driver.HoldsPress(n.kind, n.sent.events, n.props) }
+
+// hitKids tests n's children at p from the topmost down, as driver.SlopPick chooses among them.
+func (n *node) hitKids(p Point, hit func(*node, Point) (hitBy, driver.Reached)) (hitBy, driver.Reached) {
+	var pick driver.SlopPick[hitBy]
+	for _, kid := range slices.Backward(n.nativeChildren()) {
+		found, r := hit(kid, p)
+		if found.id == 0 {
+			continue
+		}
+		if found, r, ok := pick.Take(found, r, func(q Point) (driver.Reached, bool) {
+			under, r := hit(kid, q)
+			return r, under.id != 0
+		}); ok {
+			return found, r
+		}
+	}
+	found, r, _ := pick.Rest()
+	return found, r
+}
+
+// hitWithin is hitWith, and how it reached the view, in p's coordinates.
+func hitWithin(n *node, p Point, ok func(*node) bool) (hitBy, driver.Reached) {
 	local, mapped := driver.IntoView(n.frame, n.pointerMatrix(), p)
 	if !mapped {
-		return 0, Point{}, false
+		return hitBy{}, driver.Reached{}
 	}
 	self, children, inside := driver.ReachView(n.frame.Size, n.props, n.sent.overflow, n.sent.transformed, n.sent.viewStyle.ClipPath(), local)
 	if n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden || n.hidden ||
 		(n.kind != driver.KindModal && n.sent.viewStyle != nil && n.sent.viewStyle.Opacity <= 0) ||
 		!self && !children || (n.attach != nil && n.attach.cut) {
-		return 0, Point{}, false
+		return hitBy{}, driver.Reached{}
 	}
 	at := local
+	var offset Point
 	if n.scroll != nil {
-		local.X += n.scroll.Offset.X
-		local.Y += n.scroll.Offset.Y
+		offset = n.scroll.Offset
+		local.X += offset.X
+		local.Y += offset.Y
 	}
+	self = self && ok(n)
 	if children {
-		kids := n.nativeChildren()
-		var slopID NodeID
-		var slopAt Point
-		haveSlop := false
-		for _, kid := range slices.Backward(kids) {
-			id, in, bounds := hitWithBounds(kid, local, ok)
-			if id == 0 {
-				continue
+		if found, r := n.hitKids(local, func(kid *node, p Point) (hitBy, driver.Reached) { return hitWithin(kid, p, ok) }); found.id != 0 {
+			if r = r.Within(self, inside, n.holdsPress()); r.Slop {
+				r.Near = driver.OutOfView(n.frame, n.pointerMatrix(), Point{X: r.Near.X - offset.X, Y: r.Near.Y - offset.Y})
 			}
-			if bounds {
-				return id, in, true
-			}
-			if !haveSlop {
-				slopID, slopAt, haveSlop = id, in, true
-			}
-		}
-		if haveSlop {
-			return slopID, slopAt, inside
+			return found, r
 		}
 	}
-	if self && ok(n) {
-		return n.id, at, inside
+	if !self {
+		return hitBy{}, driver.Reached{}
 	}
-	return 0, Point{}, false
+	r := driver.ReachedSelf(n.frame.Size, inside, n.holdsPress(), at)
+	if r.Slop {
+		r.Near = driver.OutOfView(n.frame, n.pointerMatrix(), r.Near)
+	}
+	return hitBy{n.id, at}, r
 }
 
 // command queues a command item for n after the next commit's changes.

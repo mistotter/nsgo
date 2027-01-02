@@ -575,48 +575,63 @@ func (t *tree) hit(p driver.Point, match func(*view) bool) *view {
 		inner := match
 		match = func(v *view) bool { return within(v, top) && inner(v) }
 	}
-	var visit func(*view, driver.Point) (*view, bool)
-	visit = func(v *view, p driver.Point) (*view, bool) {
-		if !visible(v) {
-			return nil, false
-		}
-		st := t.styleOf(v)
-		if st.Opacity < .03 {
-			return nil, false
-		}
-		local, ok := driver.IntoView(v.frame, st.Matrix(v.frame.Size), p)
-		if !ok {
-			return nil, false
-		}
-		self, children, inside := driver.ReachView(v.frame.Size, v.viewProps(), v.overflow, v.transformed, st.ClipPath(), local)
-		if (st.Clip || v.kind == driver.KindScroll) && !(driver.Bounds{Size: v.frame.Size}).Contains(local) {
-			children, inside = false, false
-		}
-		if children {
-			var slopHit *view
-			for _, child := range slices.Backward(v.children) {
-				got, bounds := visit(child, driver.Point{X: local.X + v.offset.X, Y: local.Y + v.offset.Y})
-				if got == nil {
-					continue
-				}
-				if bounds {
-					return got, true
-				}
-				if slopHit == nil {
-					slopHit = got
-				}
-			}
-			if slopHit != nil {
-				return slopHit, inside
-			}
-		}
-		if self && match(v) {
-			return v, inside
-		}
-		return nil, false
+	hit, _ := t.hitWithin(t.views[t.root], p, match)
+	return hit
+}
+
+// hitWithin is hit in v's subtree, for p in the content of v's parent, and how it reached the view.
+func (t *tree) hitWithin(v *view, p driver.Point, match func(*view) bool) (*view, driver.Reached) {
+	if !visible(v) {
+		return nil, driver.Reached{}
 	}
-	v, _ := visit(t.views[t.root], p)
-	return v
+	st := t.styleOf(v)
+	if st.Opacity < .03 {
+		return nil, driver.Reached{}
+	}
+	m := st.Matrix(v.frame.Size)
+	local, ok := driver.IntoView(v.frame, m, p)
+	if !ok {
+		return nil, driver.Reached{}
+	}
+	self, children, inside := driver.ReachView(v.frame.Size, v.viewProps(), v.overflow, v.transformed, st.ClipPath(), local)
+	if (st.Clip || v.kind == driver.KindScroll) && !(driver.Bounds{Size: v.frame.Size}).Contains(local) {
+		children = false
+	}
+	self = self && match(v)
+	holds := driver.HoldsPress(v.kind, v.events, v.viewProps())
+	if children {
+		childPoint := driver.Point{X: local.X + v.offset.X, Y: local.Y + v.offset.Y}
+		outward := func(r driver.Reached) driver.Reached {
+			if r = r.Within(self, inside, holds); r.Slop {
+				r.Near = driver.OutOfView(v.frame, m, driver.Point{X: r.Near.X - v.offset.X, Y: r.Near.Y - v.offset.Y})
+			}
+			return r
+		}
+		var pick driver.SlopPick[*view]
+		for _, c := range slices.Backward(v.children) {
+			h, r := t.hitWithin(c, childPoint, match)
+			if h == nil {
+				continue
+			}
+			if h, r, ok := pick.Take(h, r, func(q driver.Point) (driver.Reached, bool) {
+				under, r := t.hitWithin(c, q, match)
+				return r, under != nil
+			}); ok {
+				return h, outward(r)
+			}
+		}
+		if h, r, ok := pick.Rest(); ok {
+			return h, outward(r)
+		}
+	}
+	if !self {
+		return nil, driver.Reached{}
+	}
+	r := driver.ReachedSelf(v.frame.Size, inside, holds, local)
+	if r.Slop {
+		r.Near = driver.OutOfView(v.frame, m, r.Near)
+	}
+	return v, r
 }
 
 // clip is where a view clips its children: box, its padding box (driver.ViewStyle.ClipBox), in the view's coordinates, which matrix maps to the screen's.

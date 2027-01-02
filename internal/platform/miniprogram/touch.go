@@ -510,25 +510,23 @@ func (m *mounter) hasTransformedDescendantAt(v *view, now time.Duration) bool {
 }
 
 func (m *mounter) hitView(v *view, p driver.Point) *view {
-	h, _ := m.hitViewBounds(v, p)
+	h, _ := m.hitViewWithin(v, p)
 	return h
 }
 
-// hitViewBounds returns what hitView does and whether the hit lies in a view's
-// own bounds rather than only in its hit slop, so among siblings one whose own
-// bounds hold the point wins over one reached only by its slop.
-func (m *mounter) hitViewBounds(v *view, p driver.Point) (*view, bool) {
+// hitViewWithin is hitView, and how it reached the view, in p's coordinates.
+func (m *mounter) hitViewWithin(v *view, p driver.Point) (*view, driver.Reached) {
 	if v == nil {
-		return nil, false
+		return nil, driver.Reached{}
 	}
 	st := m.shownStyle(v)
 	if st.Hidden || (v.kind != driver.KindModal && st.Opacity <= 0) {
-		return nil, false
+		return nil, driver.Reached{}
 	}
-	f := m.shownFrame(v)
-	local, ok := driver.IntoView(f, m.pointerMatrix(v), p)
+	f, matrix := m.shownFrame(v), m.pointerMatrix(v)
+	local, ok := driver.IntoView(f, matrix, p)
 	if !ok {
-		return nil, false
+		return nil, driver.Reached{}
 	}
 	area, transformed := v.overflow, v.transformedKids
 	if st.Clip || v.kind == driver.KindScroll {
@@ -537,36 +535,47 @@ func (m *mounter) hitViewBounds(v *view, p driver.Point) (*view, bool) {
 		transformed = m.hasTransformedDescendant(v)
 	}
 	self, children, inside := driver.ReachView(f.Size, v.viewProps(), area, transformed, st.ClipPath(), local)
+	holds := driver.HoldsPress(v.kind, v.events, v.viewProps())
 	if children {
-		childPoint := local
+		var offset driver.Point
 		if v.kind == driver.KindScroll {
-			childPoint.X += v.offset.X
-			childPoint.Y += v.offset.Y
+			offset = v.offset
 		}
-		var slopHit *view
+		childPoint := driver.Point{X: local.X + offset.X, Y: local.Y + offset.Y}
+		outward := func(r driver.Reached) driver.Reached {
+			if r = r.Within(self, inside, holds); r.Slop {
+				r.Near = driver.OutOfView(f, matrix, driver.Point{X: r.Near.X - offset.X, Y: r.Near.Y - offset.Y})
+			}
+			return r
+		}
+		var pick driver.SlopPick[*view]
 		for _, c := range slices.Backward(v.children) {
 			if c.kind == driver.KindModal {
 				continue
 			}
-			h, bounds := m.hitViewBounds(c, childPoint)
+			h, r := m.hitViewWithin(c, childPoint)
 			if h == nil {
 				continue
 			}
-			if bounds {
-				return h, true
-			}
-			if slopHit == nil {
-				slopHit = h
+			if h, r, ok := pick.Take(h, r, func(q driver.Point) (driver.Reached, bool) {
+				under, r := m.hitViewWithin(c, q)
+				return r, under != nil
+			}); ok {
+				return h, outward(r)
 			}
 		}
-		if slopHit != nil {
-			return slopHit, inside
+		if h, r, ok := pick.Rest(); ok {
+			return h, outward(r)
 		}
 	}
-	if self {
-		return v, inside
+	if !self {
+		return nil, driver.Reached{}
 	}
-	return nil, false
+	r := driver.ReachedSelf(f.Size, inside, holds, local)
+	if r.Slop {
+		r.Near = driver.OutOfView(f, matrix, r.Near)
+	}
+	return v, r
 }
 
 func (m *mounter) hitAt(p driver.Point) *view {
@@ -578,28 +587,36 @@ func (m *mounter) hitAt(p driver.Point) *view {
 	return m.hitView(m.view(m.root), p)
 }
 
-func (m *mounter) hitIn(v *view, p driver.Point) *view {
+// hitIn is the view hit in v at the page point p, and whether only its hit slop holds p.
+func (m *mounter) hitIn(v *view, p driver.Point) (h *view, slop bool) {
 	if v == nil {
-		return nil
+		return nil, false
 	}
 	inParent := p
 	if v.parent != nil && v.kind != driver.KindModal {
 		var ok bool
 		inParent, ok = m.surfacePoint(v.parent, p)
 		if !ok {
-			return nil
+			return nil, false
 		}
 		if v.parent.kind == driver.KindScroll {
 			inParent.X += v.parent.offset.X
 			inParent.Y += v.parent.offset.Y
 		}
 	}
-	return m.hitView(v, inParent)
+	h, r := m.hitViewWithin(v, inParent)
+	return h, r.Slop
 }
 
 func (m *mounter) hitTarget(v *view, p driver.Point, multi bool) *view {
 	if v != nil {
-		if h := m.hitIn(v, p); h != nil {
+		if h, slop := m.hitIn(v, p); h != nil {
+			// The render layer's element for the slop also lies over siblings that it yields to.
+			if slop {
+				if under := m.hitAt(p); under != nil {
+					return under
+				}
+			}
 			return h
 		}
 	}

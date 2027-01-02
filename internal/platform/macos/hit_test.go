@@ -74,6 +74,20 @@ func TestGoPickFollowsPointerEventsAndPressThrough(t *testing.T) {
 			t.Errorf("press in hit slop hit %v, want %v", got, slop.native)
 		}
 
+		// Beside a button below it, its slop leaves the button its bounds; over one that it lies on, it does not.
+		under := makeView(root, driver.Bounds{Origin: driver.Point{X: 20, Y: 260}, Size: driver.Size{Width: 40, Height: 40}})
+		under.events = 1 << driver.EventPress
+		root.childHost().Send(selAddSubview, slop.native) // in front again
+		if got := hitView(root, root.native, apple.CGPoint{X: 30, Y: 295}, false); got != under.native {
+			t.Errorf("press in the bounds beside the slop's view hit %v, want %v", got, under.native)
+		}
+		under.frame.Size.Height = 60
+		under.native.Send(selSetFrame, apple.Rect(20, 260, 40, 60))
+		if got := hitView(root, root.native, apple.CGPoint{X: 30, Y: 295}, false); got != slop.native {
+			t.Errorf("press in the slop of a view that lies on the button hit %v, want %v", got, slop.native)
+		}
+		under.style = &driver.ViewStyle{Opacity: 1, Hidden: true}
+
 		// A child outside an unclipped parent's bounds is picked through its overflow area.
 		holder := makeView(root, driver.Bounds{Origin: driver.Point{X: 200, Y: 300}, Size: driver.Size{Width: 60, Height: 60}})
 		holder.overflow = driver.Bounds{Size: driver.Size{Width: 120, Height: 60}}

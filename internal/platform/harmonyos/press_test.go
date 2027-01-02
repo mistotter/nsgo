@@ -182,6 +182,15 @@ func TestPressHitSlop(t *testing.T) {
 	r.wantTap(80, 90)
 }
 
+func TestPressHitSlopYieldsToTheViewBeside(t *testing.T) {
+	r := newRig(t, slices.Concat(box(1, 0, driver.KindView, 0, 0, 400, 800, 0), box(2, 1, driver.KindView, 0, 90, 100, 40, pressEvents), box(3, 1, driver.KindView, 100, 100, 20, 20, pressEvents),
+		[]driver.MountItem{viewProps(3, driver.ViewProps{HitSlop: driver.All(15)})})...)
+	r.wantTap(90, 110, 2)
+	r.wantTap(130, 110, 3)
+	r.apply(driver.MountItem{Kind: driver.ItemFrame, ID: 2, Frame: driver.Bounds{Origin: driver.Point{Y: 90}, Size: driver.Size{Width: 200, Height: 40}}})
+	r.wantTap(90, 110, 3)
+}
+
 func TestPressSequence(t *testing.T) {
 	r := newRig(t, slices.Concat(box(1, 0, driver.KindView, 0, 0, 400, 800, 0), box(2, 1, driver.KindView, 10, 20, 100, 100, pressEvents))...)
 	kinds := func() []driver.EventKind {

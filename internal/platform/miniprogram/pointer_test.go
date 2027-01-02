@@ -103,6 +103,31 @@ func TestHitSlopReachesTheRenderLayer(t *testing.T) {
 	}
 }
 
+// TestHitSlopYieldsToTheViewBeside checks that the slop's element, which the render layer reports a touch on, leaves a press in the next view's bounds to that view.
+func TestHitSlopYieldsToTheViewBeside(t *testing.T) {
+	m := newMounter(&fakeHost{})
+	m.mount(&driver.MountBatch{Root: 1, Items: []driver.MountItem{
+		{Kind: driver.ItemCreate, ID: 1, View: driver.KindView},
+		{Kind: driver.ItemCreate, ID: 2, View: driver.KindView},
+		{Kind: driver.ItemCreate, ID: 3, View: driver.KindView},
+		{Kind: driver.ItemInsert, ID: 2, Parent: 1},
+		{Kind: driver.ItemInsert, ID: 3, Parent: 1},
+		frame(1, 0, 0, 200, 200), frame(2, 0, 20, 100, 40), frame(3, 100, 30, 20, 20),
+		{Kind: driver.ItemEvents, ID: 2, Events: 1 << driver.EventPress},
+		{Kind: driver.ItemEvents, ID: 3, Events: 1 << driver.EventPress},
+		viewProps(3, driver.ViewProps{HitSlop: driver.All(12)}),
+	}})
+	for x, want := range map[driver.Points]driver.NodeID{92: 2, 110: 3, 128: 3} {
+		if hit := m.hitTarget(m.view(3), driver.Point{X: x, Y: 40}, false); hit == nil || hit.id != want {
+			t.Errorf("a touch at %v on the slop's element went to %v, want view %d", x, hit, want)
+		}
+	}
+	m.mount(&driver.MountBatch{Items: []driver.MountItem{frame(2, 0, 20, 200, 40)}})
+	if hit := m.hitTarget(m.view(3), driver.Point{X: 92, Y: 40}, false); hit == nil || hit.id != 3 {
+		t.Errorf("a touch in the slop over the view it lies on went to %v, want view 3", hit)
+	}
+}
+
 // TestHitSlopAroundOwnClip checks that a view's own clip does not cut its hit slop: its content clips in a clip wrapper instead, and it takes a press in the slop either way.
 func TestHitSlopAroundOwnClip(t *testing.T) {
 	h := &fakeHost{}

@@ -538,41 +538,32 @@ func (t *tree) wheel(p, delta driver.Point, mods driver.Modifiers) bool {
 		return false
 	}
 	top := t.topModal()
-	var visit func(*view, driver.Point) (bool, bool)
-	visit = func(v *view, at driver.Point) (bool, bool) {
+	var visit func(*view, driver.Point) bool
+	visit = func(v *view, at driver.Point) bool {
 		if !visible(v) {
-			return false, false
+			return false
 		}
 		st := t.styleOf(v)
 		if st.Opacity < .03 {
-			return false, false
+			return false
 		}
 		local, ok := driver.IntoView(v.frame, st.Matrix(v.frame.Size), at)
 		if !ok {
-			return false, false
+			return false
 		}
-		self, children, inside := driver.ReachView(v.frame.Size, v.viewProps(), v.overflow, v.transformed, st.ClipPath(), local)
+		self, children, _ := driver.ReachView(v.frame.Size, v.viewProps(), v.overflow, v.transformed, st.ClipPath(), local)
 		if (st.Clip || v.kind == driver.KindScroll) && !(driver.Bounds{Size: v.frame.Size}).Contains(local) {
-			children, inside = false, false
+			children = false
 		}
 		if children {
-			slopHandled := false
 			for _, child := range slices.Backward(v.children) {
-				handled, bounds := visit(child, driver.Point{X: local.X + v.offset.X, Y: local.Y + v.offset.Y})
-				if !handled {
-					continue
+				if visit(child, driver.Point{X: local.X + v.offset.X, Y: local.Y + v.offset.Y}) {
+					return true
 				}
-				if bounds {
-					return true, true
-				}
-				slopHandled = true
-			}
-			if slopHandled {
-				return true, inside
 			}
 		}
 		if !self || (top != nil && !within(v, top)) {
-			return false, false
+			return false
 		}
 		if enabled(v) && driver.TakesWheel(v.events, v.viewProps(), false) &&
 			v.viewProps().WheelActivation.Matches(false, float64(-delta.X), float64(-delta.Y)) {
@@ -586,7 +577,7 @@ func (t *tree) wheel(p, delta driver.Point, mods driver.Modifiers) bool {
 				Modifiers: mods,
 			}
 			if t.wheelAnswer(ev) {
-				return true, inside
+				return true
 			}
 		}
 		if !mods.Control && v.kind == driver.KindScroll && !v.scrollConfig().Behavior.NoScroll {
@@ -598,13 +589,12 @@ func (t *tree) wheel(p, delta driver.Point, mods driver.Modifiers) bool {
 			if target != v.offset {
 				t.scrollTo(v, target)
 				t.emit(driver.Event{Kind: driver.EventScrollEnd, ID: v.id, Point: v.offset, Count: v.scrollCount, Value: 1})
-				return true, inside
+				return true
 			}
 		}
-		return false, false
+		return false
 	}
-	handled, _ := visit(t.views[t.root], p)
-	return handled
+	return visit(t.views[t.root], p)
 }
 
 func (t *tree) contextMenu(p driver.Point, mods driver.Modifiers) {

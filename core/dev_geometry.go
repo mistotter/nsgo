@@ -270,51 +270,56 @@ func (t *Tree) hitDevWith(n *node, p Point, ok func(*node) bool) (NodeID, Point)
 		return t.hitDrawnWith(n, p, ok)
 	}
 	frame := t.devGeometryFrame()
-	var hit func(*node) (NodeID, Point, bool)
-	hit = func(n *node) (NodeID, Point, bool) {
-		m, mapped := frame.Matrices[n.id]
-		if !mapped {
-			return 0, Point{}, false
-		}
-		local, mapped := m.Unproject(p)
-		if !mapped {
-			return 0, Point{}, false
-		}
-		size := frame.Sizes[n.id]
-		self, children, inside := driver.ReachView(size, n.props, n.sent.overflow, true, n.sent.viewStyle.ClipPath(), local)
-		x, y := n.clips()
-		if x && (local.X < 0 || local.X >= size.Width) || y && (local.Y < 0 || local.Y >= size.Height) {
-			children, inside = false, false
-		}
-		if n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden || n.hidden || !self && !children || n.attach != nil && n.attach.cut {
-			return 0, Point{}, false
-		}
-		if children {
-			kids := n.nativeChildren()
-			var slopID NodeID
-			var slopAt Point
-			haveSlop := false
-			for _, kid := range slices.Backward(kids) {
-				id, at, bounds := hit(kid)
-				if id == 0 {
-					continue
-				}
-				if bounds {
-					return id, at, true
-				}
-				if !haveSlop {
-					slopID, slopAt, haveSlop = id, at, true
-				}
-			}
-			if haveSlop {
-				return slopID, slopAt, inside
-			}
-		}
-		if self && ok(n) {
-			return n.id, local, inside
-		}
-		return 0, Point{}, false
+	found, _ := t.hitFrameWithin(n, p, frame, false, ok)
+	return found.id, found.at
+}
+
+// hitFrameWithin returns the innermost view at the surface point p that ok accepts, by the presentation geometry in frame, and how it reached the view. presented leaves out what shows nothing and what a view confines, as a pointer does.
+func (t *Tree) hitFrameWithin(n *node, p Point, frame driver.GeometrySnapshot, presented bool, ok func(*node) bool) (hitBy, driver.Reached) {
+	if n.style.Display == DisplayNone || n.style.Visibility == VisibilityHidden || n.hidden ||
+		(presented && n.kind != driver.KindModal && n.sent.viewStyle != nil && n.sent.viewStyle.Opacity <= 0) ||
+		(n.attach != nil && n.attach.cut) {
+		return hitBy{}, driver.Reached{}
 	}
-	id, at, _ := hit(n)
-	return id, at
+	hit := func(kid *node, p Point) (hitBy, driver.Reached) {
+		return t.hitFrameWithin(kid, p, frame, presented, ok)
+	}
+	m, mapped := frame.Matrices[n.id]
+	if !mapped {
+		// Unclipped zero-size wrappers omit a planar homography on backends
+		// that project corners via MatrixFromQuad; their children still carry
+		// valid surface matrices.
+		if presented && (n.frame.Size.Width <= 0 || n.frame.Size.Height <= 0) && !n.clipsHits() &&
+			(n.props == nil || n.props.PointerEvents == PointerEventsAuto || n.props.PointerEvents == PointerEventsBoxNone) {
+			return n.hitKids(p, hit)
+		}
+		return hitBy{}, driver.Reached{}
+	}
+	local, mapped := m.Unproject(p)
+	if !mapped {
+		return hitBy{}, driver.Reached{}
+	}
+	size := frame.Sizes[n.id]
+	self, children, inside := driver.ReachView(size, n.props, n.sent.overflow, true, n.sent.viewStyle.ClipPath(), local)
+	clipX, clipY := n.clips()
+	if presented && n.confines {
+		clipX, clipY = true, true
+	}
+	if clipX && (local.X < 0 || local.X >= size.Width) || clipY && (local.Y < 0 || local.Y >= size.Height) {
+		children = false
+	}
+	self = self && ok(n)
+	if children {
+		if found, r := n.hitKids(p, hit); found.id != 0 {
+			return found, r.Within(self, inside, n.holdsPress())
+		}
+	}
+	if !self {
+		return hitBy{}, driver.Reached{}
+	}
+	r := driver.ReachedSelf(size, inside, n.holdsPress(), local)
+	if r.Slop {
+		r.Near = driver.OutOfView(driver.Bounds{}, m, r.Near)
+	}
+	return hitBy{n.id, local}, r
 }

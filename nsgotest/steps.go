@@ -453,62 +453,74 @@ func (a *App) viewAtFrom(root *View, p driver.Point, ok func(*View) bool) *View 
 	if root == nil {
 		return nil
 	}
-	var visit func(*View, driver.Point) (*View, bool)
-	visit = func(v *View, at driver.Point) (*View, bool) {
+	var visit func(*View, driver.Point, driver.Point) (*View, driver.Reached)
+	visit = func(v *View, at, p driver.Point) (*View, driver.Reached) {
 		s := v.Animated.Apply(v.Style)
 		if s.Hidden || v.covered || (v.Kind != KindModal && s.Opacity <= 0) || v.Node != nil {
-			return nil, false
+			return nil, driver.Reached{}
 		}
 		if v.placedIn() == nil {
 			at = p
 		}
 		local, mapped := driver.IntoView(v.placed(), v.pointerMatrix(), at)
 		if !mapped {
-			return nil, false
+			return nil, driver.Reached{}
 		}
 		props := v.Props.driverProps()
+		holds := driver.HoldsPress(driver.ViewKind(v.Kind), v.Events, &props)
 		var clip *driver.ClipPath
 		if s.Effects != nil {
 			clip = s.Effects.ClipPath
 		}
 		self, children, inside := driver.ReachView(v.Frame.Size, &props, driver.Bounds{}, !s.Clip && v.Kind != KindScroll, clip, local)
+		self = self && ok(v)
 		if children {
-			var slopHit *View
-			haveSlop := false
 			// The system header lies over the screen's content.
 			for _, id := range v.headerViews() {
 				if r := a.views[id]; r != nil && r.barPlace != nil && r.barPlace.shown {
-					if hit, bounds := visit(r, p); hit != nil {
-						if bounds {
-							return hit, true
-						}
-						if !haveSlop {
-							slopHit, haveSlop = hit, true
-						}
+					if hit, _ := visit(r, p, p); hit != nil {
+						return hit, driver.Reached{}
 					}
 				}
 			}
 			inner := v.intoContent(local)
-			for _, v0 := range slices.Backward(v.Children) {
-				if hit, bounds := visit(v0, inner); hit != nil {
-					if bounds {
-						return hit, true
-					}
-					if !haveSlop {
-						slopHit, haveSlop = hit, true
-					}
+			var pick driver.SlopPick[*View]
+			var hit *View
+			var r driver.Reached
+			found := false
+			for _, child := range slices.Backward(v.Children) {
+				under, ur := visit(child, inner, p)
+				if under == nil {
+					continue
+				}
+				if hit, r, found = pick.Take(under, ur, func(q driver.Point) (driver.Reached, bool) {
+					at, r := visit(child, q, q)
+					return r, at != nil
+				}); found {
+					break
 				}
 			}
-			if haveSlop {
-				return slopHit, inside
+			if !found {
+				hit, r, found = pick.Rest()
+			}
+			if found {
+				if r = r.Within(self, inside, holds); r.Slop {
+					z := v.contentScale()
+					r.Near = driver.OutOfView(v.placed(), v.pointerMatrix(), driver.Point{X: r.Near.X*z - v.Offset.X, Y: r.Near.Y*z - v.Offset.Y})
+				}
+				return hit, r
 			}
 		}
-		if self && ok(v) {
-			return v, inside
+		if !self {
+			return nil, driver.Reached{}
 		}
-		return nil, false
+		r := driver.ReachedSelf(v.Frame.Size, inside, holds, local)
+		if r.Slop {
+			r.Near = driver.OutOfView(v.placed(), v.pointerMatrix(), r.Near)
+		}
+		return v, r
 	}
-	hit, _ := visit(root, p)
+	hit, _ := visit(root, p, p)
 	return hit
 }
 
