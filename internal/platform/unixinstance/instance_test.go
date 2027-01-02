@@ -129,19 +129,20 @@ func TestDarwinUsesPrivateTmpDirDirectlyAndShortensLongPath(t *testing.T) {
 		t.Fatalf("Path dir = %q, want %q directly", filepath.Dir(path), tmp)
 	}
 
-	// Simulate a long App Sandbox container tmp directory where a 24-hex suffix would exceed 99 bytes.
-	padLen := max(70-len(tmp)-1, 1)
-	longDir := filepath.Join(tmp, strings.Repeat("a", padLen))
-	if err := os.Mkdir(longDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TMPDIR", longDir)
-	shortPath, err := Path("dev.nsgo.mac-sandbox", "")
-	if err != nil {
-		t.Fatalf("Path in long sandbox TMPDIR: %v", err)
-	}
-	if len(shortPath) >= 100 || filepath.Dir(shortPath) != longDir {
-		t.Fatalf("shortPath = %q (len=%d), want < 100 bytes inside %q", shortPath, len(shortPath), longDir)
+	// At 99 bytes the legacy name fits. One byte more needs the short name.
+	const id = "dev.nsgo.mac-sandbox"
+	digest := sha256.Sum256([]byte(id))
+	legacy := fmt.Sprintf("nsgo-%x.sock", digest[:12])
+	short := fmt.Sprintf("nsgo-%x.sock", digest[:8])
+	for size, want := range map[int]string{99: legacy, 100: short} {
+		dir := filepath.Join(tmp, strings.Repeat("a", size-len(tmp)-len(legacy)-2))
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TMPDIR", dir)
+		if got, err := Path(id, ""); err != nil || got != filepath.Join(dir, want) {
+			t.Fatalf("legacy path length %d: Path = %q, %v, want %q", size, got, err, filepath.Join(dir, want))
+		}
 	}
 }
 
@@ -400,7 +401,9 @@ func (b *lockedBuffer) String() string {
 
 func privateTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "nsgo")
+	// Leave room for the legacy socket name even when the caller's TMPDIR
+	// would trigger the macOS short name or exceed the Unix address limit.
+	dir, err := os.MkdirTemp("/tmp", "nsgo")
 	if err != nil {
 		t.Fatal(err)
 	}
