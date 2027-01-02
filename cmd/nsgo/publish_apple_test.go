@@ -229,7 +229,7 @@ func TestReadAppleUploadPackage(t *testing.T) {
 			}
 			info := encodePlist(map[string]any{
 				"CFBundleIdentifier": "dev.nsgo.example", "CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "42",
-				"CFBundleName": "Example", "CFBundleExecutable": "Example", "CFBundlePackageType": "APPL", "CFBundleSupportedPlatforms": []any{"iPhoneOS"},
+				"CFBundleName": "Example", "CFBundleExecutable": "Example", "CFBundlePackageType": "APPL", "CFBundleSupportedPlatforms": []any{"iPhoneOS"}, "DTSDKName": "iphoneos27.0",
 			})
 			if err := os.WriteFile(filepath.Join(contents, "Info.plist"), info, 0o644); err != nil {
 				t.Fatal(err)
@@ -277,6 +277,41 @@ func TestReadAppleUploadPackage(t *testing.T) {
 			})
 			if got, err := readApplePkg(ctx, file); got != want || err != nil {
 				t.Errorf("through pkgutil: %+v, %v, want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+// App Store Connect refuses an iOS or tvOS package built without Apple's SDK only once it has all of it, so the tool refuses it first, but takes a Mac's on any system.
+func TestReadAppleIPAWithoutSDK(t *testing.T) {
+	setMacHost(t, false)
+	for _, tc := range []struct{ name, platform, sdk, want string }{
+		{"built on a Mac", "iPhoneOS", "iphoneos27.0", ""},
+		{"built without an SDK", "iPhoneOS", "", "build it on a Mac with Xcode"},
+		{"tvOS", "AppleTVOS", "", "must target iOS devices"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := map[string]any{
+				"CFBundleIdentifier": "dev.nsgo.example", "CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "42",
+				"CFBundleSupportedPlatforms": []any{tc.platform},
+			}
+			if tc.sdk != "" {
+				info["DTSDKName"] = tc.sdk
+			}
+			app := filepath.Join(t.TempDir(), "Example.app")
+			if err := os.Mkdir(app, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(app, "Info.plist"), encodePlist(info), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(t.TempDir(), "Example.ipa")
+			if err := writeIPA(app, file); err != nil {
+				t.Fatal(err)
+			}
+			_, err := readAppleIPA(t.Context(), file)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("error = %v, want %q", err, tc.want)
 			}
 		})
 	}

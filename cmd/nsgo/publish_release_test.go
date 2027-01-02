@@ -1031,6 +1031,7 @@ store:
 		"CFBundleExecutable":         "OrbitNotes",
 		"CFBundlePackageType":        "APPL",
 		"CFBundleSupportedPlatforms": []any{"iPhoneOS"},
+		"DTSDKName":                  "iphoneos27.0",
 	})
 	if err := os.WriteFile(filepath.Join(appDir, "Info.plist"), plist, 0o644); err != nil {
 		t.Fatal(err)

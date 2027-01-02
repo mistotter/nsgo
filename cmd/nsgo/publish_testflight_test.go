@@ -1461,6 +1461,7 @@ func TestReadAppleIPADetectsExportCompliance(t *testing.T) {
 				"CFBundleShortVersionString": "1.2.3",
 				"CFBundleVersion":            "42",
 				"CFBundleSupportedPlatforms": []any{"iPhoneOS"},
+				"DTSDKName":                  "iphoneos27.0",
 			}
 			if includeKey {
 				plist["ITSAppUsesNonExemptEncryption"] = false

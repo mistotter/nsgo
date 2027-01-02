@@ -246,6 +246,10 @@ func readAppleUploadPlist(r io.Reader, platform string) (appleUpload, error) {
 		if !slices.Contains(platforms, any("iPhoneOS")) {
 			return appleUpload{}, errors.New("IPA must target iOS devices")
 		}
+		// App Store Connect refuses it only after the whole upload.
+		if sdk, _ := dict["DTSDKName"].(string); sdk == "" {
+			return appleUpload{}, errors.New("the IPA names no Apple SDK (DTSDKName), which the App Store asks for: build it on a Mac with Xcode, then upload it from any system")
+		}
 	}
 	_, hasExportCompliance := dict["ITSAppUsesNonExemptEncryption"]
 	return appleUpload{bundle: bundle, version: version, build: build, platform: platform, hasExportCompliance: hasExportCompliance}, nil
