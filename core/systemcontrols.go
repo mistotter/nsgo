@@ -151,10 +151,10 @@ type SystemSlider struct {
 }
 
 // SystemSliderAvailable reports whether the platform has a SystemSlider: iOS, not a watch or a TV.
-func SystemSliderAvailable(cx *Scope) bool { return systemControlsOn(cx) }
+func SystemSliderAvailable(cx *Scope) bool { return iosControlsOn(cx) }
 
 // Render implements Node.
-func (s SystemSlider) Render(cx *Scope) Node { return systemOrNothing(cx, s.TestID, s.native) }
+func (s SystemSlider) Render(cx *Scope) Node { return iosOrNothing(cx, s.TestID, s.native) }
 
 func (s SystemSlider) bounds() (lo, hi float64) {
 	lo, hi = s.Min, s.Max
@@ -261,10 +261,10 @@ type SystemStepper struct {
 }
 
 // SystemStepperAvailable reports whether the platform has a SystemStepper: iOS, not a watch or a TV.
-func SystemStepperAvailable(cx *Scope) bool { return systemControlsOn(cx) }
+func SystemStepperAvailable(cx *Scope) bool { return iosControlsOn(cx) }
 
 // Render implements Node.
-func (s SystemStepper) Render(cx *Scope) Node { return systemOrNothing(cx, s.TestID, s.native) }
+func (s SystemStepper) Render(cx *Scope) Node { return iosOrNothing(cx, s.TestID, s.native) }
 
 func (s SystemStepper) bounds() (lo, hi float64) {
 	lo, hi = s.Min, s.Max
@@ -389,10 +389,10 @@ type SystemDatePicker struct {
 }
 
 // SystemDatePickerAvailable reports whether the platform has a SystemDatePicker: iOS, not a watch or a TV.
-func SystemDatePickerAvailable(cx *Scope) bool { return systemControlsOn(cx) }
+func SystemDatePickerAvailable(cx *Scope) bool { return iosControlsOn(cx) }
 
 // Render implements Node.
-func (d SystemDatePicker) Render(cx *Scope) Node { return systemOrNothing(cx, d.TestID, d.native) }
+func (d SystemDatePicker) Render(cx *Scope) Node { return iosOrNothing(cx, d.TestID, d.native) }
 
 var (
 	systemDatePickerModes    = [...]string{SystemDatePickerDate: "date", SystemDatePickerTime: "time", SystemDatePickerDateAndTime: "dateAndTime"}

@@ -22,7 +22,7 @@ func startSystem(t *testing.T, env core.Environment, build func(*core.Scope) cor
 	}, nsgotest.Environment(env))
 }
 
-// TestSystemControls shows each control as iOS's own on a phone and in ui's look on the other systems and a watch, and keeps ui's look for what iOS's lacks.
+// TestSystemControls shows each control as the system's own on a phone and, where AppKit has it, on macOS, in ui's look on the other systems and a watch, and keeps ui's look for what the system's lacks.
 func TestSystemControls(t *testing.T) {
 	headless(t)
 	one := func() int { return 1 }
@@ -68,7 +68,15 @@ func TestSystemControls(t *testing.T) {
 		if got := startSystem(t, iosEnv, build).FindMounted("id:x").Component; got != c.want {
 			t.Errorf("%s: component %q on iOS, want %q", name, got, c.want)
 		}
-		for _, env := range []core.Environment{desktopEnv, {OS: core.OSMacOS, Idiom: core.IdiomDesktop}, {OS: core.OSAndroid, Idiom: core.IdiomPhone}, {OS: core.OSIOS, Idiom: core.IdiomWatch}} {
+		// macOS has AppKit's buttons, segmented control and progress bar alone.
+		mac := c.want
+		if mac == driver.SliderComponent || mac == driver.DatePickerComponent {
+			mac = ""
+		}
+		if got := startSystem(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}, build).FindMounted("id:x").Component; got != mac {
+			t.Errorf("%s: component %q on macOS, want %q", name, got, mac)
+		}
+		for _, env := range []core.Environment{{OS: core.OSAndroid, Idiom: core.IdiomPhone}, {OS: core.OSIOS, Idiom: core.IdiomWatch}} {
 			if got := startSystem(t, env, build).FindMounted("id:x").Component; got != "" {
 				t.Errorf("%s: component %q on %v %v, want ui's look", name, got, env.OS, env.Idiom)
 			}
