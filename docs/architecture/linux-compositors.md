@@ -42,6 +42,7 @@ Status meanings match `CapabilityState` in `internal/platform/linux/compositor_c
 | `Tray` | **Unsupported** by default; **Supported** with AppIndicator extension (`org.kde.StatusNotifierWatcher`) | **Supported** (`org.kde.StatusNotifierWatcher`) | **Supported** when panel/bar owns `org.kde.StatusNotifierWatcher` (e.g. Waybar) | **Unsupported** | **Supported** if `StatusNotifierWatcher` owned | **Supported** if `StatusNotifierWatcher` owned |
 | `ScreenColor` | **Supported** (`org.freedesktop.portal.Screenshot` v2+) | **Supported** (`org.freedesktop.portal.Screenshot` v2+) | **Supported** (`org.freedesktop.portal.Screenshot` v2+) | **Unsupported** | **Supported** (`Screenshot` v2+) | **Supported** (`Screenshot` v2+) |
 | `MaxWindowSize` (non-fixed) | **Unsupported** (GTK 4 does not expose `xdg_toplevel.set_max_size`; fixed size still works) | **Unsupported** (fixed size still works) | **Unsupported** (fixed size still works) | **Unsupported** | **Supported** (`WM_NORMAL_HINTS`) | **Supported** (`WM_NORMAL_HINTS`) |
+| `AppIcon` (runtime) | **Unsupported** (no `xdg_toplevel_icon_manager_v1`) | **Supported** (`xdg_toplevel_icon_manager_v1` v1+ and GTK 4.20+) | **Supported** if compositor advertises `xdg_toplevel_icon_manager_v1` v1+ and GTK 4.20+ (e.g. labwc) | **Unsupported** | **Supported** (`_NET_WM_ICON` on app's X11 windows) | **Supported** (`_NET_WM_ICON`) |
 
 ## Protocol requirements and minimum versions
 
@@ -52,17 +53,22 @@ Status meanings match `CapabilityState` in `internal/platform/linux/compositor_c
 | `org_kde_plasma_window_management` | `1` | `compositor_caps.go` | Detected for KWin identification; not bound by NSGo, so KWin Wayland reports `FrontmostApp` unsupported. |
 | `ext_idle_notifier_v1` | `1` | `idle_wayland.go` | Emits fixed-timeout `idled`/`resumed` notifications (`IdleNotify`), which `desktop.WatchIdle` uses where `IdleTime` is unsupported; version 2 adds input idleness that idle inhibitors do not hold off. Does not expose pre-registration elapsed idle duration and is never used to synthesize `IdleTime`. |
 | `wp_color_manager_v1` | `1` | `hdr_wayland.go` | Per-output HDR state and luminance (`HDR`, `HDRHeadroom`, `SDRWhiteLevel`, `MaxLuminance`). GPU views stay sRGB ([#7663](https://github.com/nsgo-dev/nsgo/issues/7663)). |
+| `zwlr_output_manager_v1` | `1` | `display_modes_linux.go` | Per-output display mode list on wlroots compositors for `DisplayInfo.MaxRefreshRate` at the active pixel resolution. |
+| `kde_output_device_v2` | `2` | `display_modes_linux.go` | Per-output display mode list on KWin (bound at v2 for connector `name`) for `DisplayInfo.MaxRefreshRate`. |
+| `org.gnome.Mutter.DisplayConfig` | D-Bus | `display_modes_linux.go` | `GetCurrentState` monitor mode list on GNOME Wayland for `DisplayInfo.MaxRefreshRate`. |
 | `ext_background_effect_manager_v1` | `1` | `material.go`, `popupblur.go` | Window `BackdropBlur` requires GTK 4.24+ for CSS `backdrop-filter` forwarding; `PopupBlur` (`Env.PopupMaterials`) binds it directly via `wl_region` on GTK < 4.24 and uses CSS `backdrop-filter` child regions on GTK 4.24+ so it never duplicates GTK's per-surface object. Requires the `blur` capability bit. |
 | `org_kde_kwin_blur_manager` | `1` | `popupblur.go` | Fallback behind-popup Wayland blur (`PopupBlur` / `Env.PopupMaterials`) on KWin < 6.4 and compatible compositors without `ext_background_effect_manager_v1`. |
 | `zwlr_layer_shell_v1` | `1` | `layershell.go` | Requires `libgtk4-layer-shell.so.0` to be loaded before `libwayland-client.so.0` for symbol interposition. |
 | `zwp_relative_pointer_manager_v1` + `zwp_pointer_constraints_v1` | `1` + `1` | `pointerlock_wayland.go` | Both globals are required together for `CanLockPointer`. |
 | `zxdg_exporter_v2` / `zxdg_exporter_v1` | `1` | `parent_wayland.go` | Used by GTK's `gdk_wayland_toplevel_export_handle` for `Window.PortalParent`. |
+| `xdg_toplevel_icon_manager_v1` | `1` | `appicon.go` | Runtime `desktop.SetAppIcon` on Wayland via GTK 4.20+'s `gdk_toplevel_set_icon_list` (GTK 4 does not expose `xdg_toplevel` publicly). |
 | `org.freedesktop.portal.Screenshot` | `2` | `eyedropper.go` | `PickColor` was introduced in portal interface version 2. |
 | `org.freedesktop.portal.GlobalShortcuts` | `1` | `hotkey.go` | Compositor-owned global shortcuts on Wayland and XWayland. |
 | `org.gnome.Mutter.IdleMonitor` | D-Bus | `idle.go` | First-priority `IdleTime` source on GNOME (both Wayland and Xorg). |
 | `org.freedesktop.ScreenSaver` | D-Bus | `idle.go` | `GetSessionIdleTime` (served by KDE Plasma; probed explicitly because GNOME's proxy refuses the call). |
 | EWMH `_NET_ACTIVE_WINDOW` | X11 | `frontmost.go` | Verified in `_NET_SUPPORTED` via `gdk_x11_screen_supports_net_wm_hint`; bare X11 servers without an EWMH WM report `FrontmostApp` unsupported. |
 | `_KDE_NET_WM_BLUR_BEHIND_REGION` | X11 | `popupblur.go` | Verified in `_NET_SUPPORTED` on composited RGBA X11/XWayland displays (`PopupBlur` / `Env.PopupMaterials`); sets `CARDINAL` `[x, y, w, h, ...]` physical-pixel rectangles on `GtkPopover` XIDs. |
+| `_NET_WM_ICON` | X11 | `appicon.go` | Sets format-32 `CARDINAL` multi-size square ARGB icons on app X11/XWayland windows (`desktop.SetAppIcon`) and deletes the property on reset. |
 | X11 `MIT-SCREEN-SAVER` (`libXss.so.1`) | X11 | `idle.go` | Used only in native X11 sessions; explicitly skipped under XWayland. |
 
 ## Unavailable semantics

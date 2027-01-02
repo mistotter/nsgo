@@ -17,7 +17,7 @@ import (
 // shows the chosen option's label, or Placeholder while Value matches none,
 // and the list marks it with its row's selected face. The rows are made as
 // they scroll in, so a list may be long. Options' Icon and Content go unused.
-// As Adapt.System says, on iOS it is the system's pop-up button, plain at the
+// As Adapt.System says, on macOS and iOS it is the system's pop-up button, plain at the
 // end of a FormRow, where it ends with the row's values, and in a NavPage's
 // header, and glass elsewhere, unless it is Searchable, sets OnClear
 // or an option in Options has a Group, Leading or Trailing.

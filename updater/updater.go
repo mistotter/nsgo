@@ -138,6 +138,14 @@ func Find(cx *core.Scope, background bool, done func(Update)) {
 					logging.Errorf("updater: %v", err)
 				}
 			}
+			if background && c.Err == nil && c.Version != "" {
+				if fv, fb := failedUpdate(cx); isFailedRelease(c, fv, fb) {
+					c.Version, c.URL = "", ""
+					c.Download, c.Sources, c.SHA256, c.Size, c.Patches = "", nil, "", 0, nil
+					c.Releases = nil
+					core.ClearUpdaterAvailable(cx)
+				}
+			}
 			if c.Err == nil && c.Version == "" && !c.Restart && c.Managed != ManagedDevelopment && c.Managed != ManagedChannel && c.Managed != ManagedStore && !cx.UpdateActive() && busyPrompt(cx) == nil {
 				// The running version is the newest, so a package staged for an earlier update has been installed or is out of date. One still downloading, installing or waiting for Relaunch stays.
 				discardStaged(cx)
@@ -147,6 +155,31 @@ func Find(cx *core.Scope, background bool, done func(Update)) {
 			done(updateOf(cx, c, installs(cx)))
 		}
 	})
+}
+
+// isFailedRelease reports whether c offers the exact release that previously crashed on launch and was rolled back. When both builds are known, build equality decides so a newer build of the same version is still offered; otherwise version equality decides.
+func isFailedRelease(c core.UpdateCheck, failedVersion, failedBuild string) bool {
+	if failedVersion == "" && failedBuild == "" {
+		return false
+	}
+	foundVersion := strings.TrimSpace(c.Version)
+	foundBuild := ""
+	if len(c.Releases) > 0 {
+		foundBuild = strings.TrimSpace(c.Releases[0].Build)
+		if foundVersion == "" {
+			foundVersion = strings.TrimSpace(c.Releases[0].Version)
+		}
+	}
+	if failedBuild != "" && foundBuild != "" {
+		return foundBuild == failedBuild
+	}
+	if failedVersion != "" && foundVersion != "" {
+		return foundVersion == failedVersion
+	}
+	if failedBuild != "" && foundVersion != "" {
+		return foundVersion == failedBuild
+	}
+	return false
 }
 
 // errNoPackage says Download was given an update this copy cannot install itself.

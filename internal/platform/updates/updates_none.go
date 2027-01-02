@@ -29,3 +29,5 @@ func FindInMacAppStore(_ context.Context, c Config, _ string) driver.Update {
 }
 
 func ChannelFeed(feed, _ string) string { return feed }
+
+func Newer(_, _ string) bool { return false }

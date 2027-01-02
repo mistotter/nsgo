@@ -810,6 +810,7 @@ type App struct {
 	screenCapture *fakeScreenCapture
 	// camera is the per-app fake camera frame streaming backend for headless tests (camera.go).
 	camera *fakeCamera
+	ble    *fakeBLE
 	// voice is the per-app fake full-duplex voice backend for headless tests (voice.go).
 	voice *fakeVoice
 
@@ -1187,10 +1188,12 @@ func start(t testing.TB, view func(cx *core.Scope) core.Node, fn func(app *core.
 		Windows:        windows,
 	})
 	a.camera = newFakeCamera(t, a)
+	a.ble = newFakeBLE(t, a)
 	a.gamepads = newFakeGamepads()
 	unbindGamepads := driver.BindGamepadSource(a.root, a.gamepads)
 	unbindScreenCapture := driver.BindScreenCapture(a.root, a.screenCapture.host())
 	unbindCamera := driver.BindCamera(a.root, a.camera.host())
+	unbindBLE := driver.BindBLE(a.root, a.ble.host())
 	unbindVoice := driver.BindVoice(a.root, a.voice.host())
 	unbindMiniProgramPayment := driver.BindMiniProgramPayment(a.root, a.requestMiniProgramPayment)
 	atCleanup(t, func() {
@@ -1203,6 +1206,7 @@ func start(t testing.TB, view func(cx *core.Scope) core.Node, fn func(app *core.
 		unbindGamepads()
 		unbindScreenCapture()
 		unbindCamera()
+		unbindBLE()
 		unbindVoice()
 		unbindMiniProgramPayment()
 	})
@@ -2694,9 +2698,6 @@ func (a *App) AnswerInput(text string, index int) {
 	if a.alerts[0].Input == nil {
 		a.t.Fatalf("nsgotest: the alert %q has no text field", a.alerts[0].Title)
 	}
-	if a.target == nil && !a.showsAlertFields() {
-		a.t.Fatalf("nsgotest: the alert %q shows no text field in this environment", a.alerts[0].Title)
-	}
 	a.stepName = fmt.Sprintf("answerInput(%d)", index) // without the text, which may be a secret, as Type's
 	a.answerTextAt(0, index, &text)
 	a.done()
@@ -2761,13 +2762,8 @@ func (a *App) answerTextAt(i, index int, text *string) {
 	case alert.Input != nil:
 		left = alert.Input.Value
 	}
-	shown := alert.Input != nil && a.showsAlertFields()
+	shown := alert.Input != nil
 	a.dispatchOn(tree, driver.Event{Kind: driver.EventAlert, Count: alert.ID, Index: index, Text: left, Finished: shown})
-}
-
-// showsAlertFields reports whether the headless environment's platform shows an alert's text field, as every one but watchOS does.
-func (a *App) showsAlertFields() bool {
-	return a.env == nil || a.env.Idiom != driver.IdiomWatch
 }
 
 // PictureInPictureSupport configures the headless system's PiP support

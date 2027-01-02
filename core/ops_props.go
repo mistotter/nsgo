@@ -84,6 +84,7 @@ const (
 	epResponder
 	epPanActivation
 	epPanScrollHandoff
+	epPanScrollHandoffUp
 	epPanValues
 	epPinchValue
 	epRotationValue
@@ -194,6 +195,7 @@ const (
 	epAutoFocus
 	epMultiline
 	epContinueLists
+	epNativeEdits
 	epMaxLength
 	epReturnKeyType
 	epSubmitBehavior
@@ -359,6 +361,9 @@ func PropPanActivation(pa PanActivation) ElementProp {
 }
 func PropPanScrollHandoff(v bool) ElementProp {
 	return ElementProp{kind: epPanScrollHandoff, num: boolNum(v)}
+}
+func PropPanScrollHandoffUp(v bool) ElementProp {
+	return ElementProp{kind: epPanScrollHandoffUp, num: boolNum(v)}
 }
 func PropPanValues(xy AnimatedXY) ElementProp { return ElementProp{kind: epPanValues, val: xy} }
 func PropPinchValue(v *AnimatedValue) ElementProp {
@@ -591,8 +596,9 @@ func PropKeyboardType(kt KeyboardType) ElementProp {
 func PropKeyboardAppearance(ka KeyboardAppearance) ElementProp {
 	return ElementProp{kind: epKeyboardAppearance, num: uint64(ka)}
 }
-func PropAutoFocus(v bool) ElementProp { return ElementProp{kind: epAutoFocus, num: boolNum(v)} }
-func PropMultiline(v bool) ElementProp { return ElementProp{kind: epMultiline, num: boolNum(v)} }
+func PropAutoFocus(v bool) ElementProp   { return ElementProp{kind: epAutoFocus, num: boolNum(v)} }
+func PropMultiline(v bool) ElementProp   { return ElementProp{kind: epMultiline, num: boolNum(v)} }
+func PropNativeEdits(v bool) ElementProp { return ElementProp{kind: epNativeEdits, num: boolNum(v)} }
 func PropContinueLists(v bool) ElementProp {
 	return ElementProp{kind: epContinueLists, num: boolNum(v)}
 }
@@ -1493,6 +1499,13 @@ func (t *Tree) applyElementProp(cx *Scope, n *node, prop ElementProp) elemDirty 
 		}
 		n.ownProps().PanScrollHandoff = v
 		return edTouch
+	case epPanScrollHandoffUp:
+		v := prop.num != 0
+		if n.props.PanScrollHandoffUp == v {
+			return 0
+		}
+		n.ownProps().PanScrollHandoffUp = v
+		return edTouch
 	case epPanValues:
 		xy, _ := prop.val.(AnimatedXY)
 		var b boundValues
@@ -2288,6 +2301,12 @@ func (t *Tree) applyElementProp(cx *Scope, n *node, prop ElementProp) elemDirty 
 		t.refreshBar(n)
 		t.markResolve(n)
 		return edTouch | edLayout
+	case epNativeEdits:
+		if n.kind != driver.KindInput {
+			return 0
+		}
+		n.input.nativeEdits = prop.num != 0
+		return edTouch
 	case epContinueLists:
 		if n.kind != driver.KindInput {
 			return 0

@@ -41,9 +41,10 @@ var unlinked = map[string][]string{
 		// Device attestation and its server-side App Attest verifier link only when imported.
 		"github.com/nsgo-dev/nsgo/attest", "github.com/nsgo-dev/nsgo/attest/appattest",
 	},
-	// The page decodes and encodes images with the browser's codecs, and links its 2D canvas player only when an app draws a canvas or icon. Web and mini-program builds also keep YAML, regexp, SVG/XML, updates/ed25519, mime and x/text unlinked when unused.
+	// The page decodes and encodes images with the browser's codecs, an animated cursor's frames included, and links its 2D canvas player only when an app draws a canvas or icon. Web and mini-program builds also keep YAML, regexp, SVG/XML, updates/ed25519, mime and x/text unlinked when unused.
 	"js": {
 		"image/png", "image/jpeg", "image/gif", "golang.org/x/image/webp", "golang.org/x/image/draw",
+		"compress/lzw", "golang.org/x/image/vp8", "golang.org/x/image/vp8l",
 		"github.com/nsgo-dev/nsgo/internal/platform/canvas2d",
 		"github.com/nsgo-dev/nsgo/internal/shaderir/glsl",
 		"go.yaml.in/yaml/v3", "regexp", "crypto/ed25519",
@@ -998,7 +999,7 @@ func TestIOSDownloadsLinkOnUse(t *testing.T) {
 	}
 
 	downloadSymbols := []string{"ConfigureDownloads", "HandleDownloadEvents"}
-	for _, tags := range []string{"", "nsgodev"} {
+	for _, tags := range []string{"", "nsgodev", "nsgoembed"} {
 		dir, files := listFiles(tags)
 		if !slices.Contains(files, "download.go") {
 			t.Errorf("ios tags=%q did not compile download.go", tags)
@@ -1018,7 +1019,7 @@ func TestIOSDownloadsLinkOnUse(t *testing.T) {
 		}
 	}
 
-	for _, tags := range []string{"nsgo_nodownloads", "tvos", "tvos,nsgo_nodownloads"} {
+	for _, tags := range []string{"nsgo_nodownloads", "nsgoembed,nsgo_nodownloads", "tvos", "tvos,nsgoembed", "tvos,nsgo_nodownloads"} {
 		dir, files := listFiles(tags)
 		if slices.Contains(files, "download.go") {
 			t.Errorf("ios tags=%q compiled download.go", tags)

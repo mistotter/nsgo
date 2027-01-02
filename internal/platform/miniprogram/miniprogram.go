@@ -28,8 +28,8 @@ import (
 
 // Options configure the app.
 type Options struct {
-	// Name and Version identify the running app in update replies.
-	Name, Version string
+	// Name, Version and Build identify the running app in update replies and crash reports.
+	Name, Version, Build string
 	// Development and UpdateChannel retain explicitly disabled build policy.
 	Development   bool
 	UpdateChannel string
@@ -50,13 +50,14 @@ type surface struct {
 	later  []func()
 	bridge js.Value
 	// api is the platform's APIs, with WeChat's names and options.
-	api         js.Value
-	m           *mounter
-	text        *TextEngine
-	engine      *engine.Engine
-	boundEngine atomic.Pointer[engine.Engine]
-	env         driver.Environment
-	started     time.Time
+	api           js.Value
+	m             *mounter
+	text          *TextEngine
+	engine        *engine.Engine
+	boundEngine   atomic.Pointer[engine.Engine]
+	env           driver.Environment
+	estimatedRate float64
+	started       time.Time
 	// canvas is the offscreen canvas drawings are drawn on, one at a time, and images what they draw, bounded by count and byte budget.
 	canvas js.Value
 	images canvasImageCache[*canvasImage]
@@ -193,10 +194,25 @@ func (s *surface) size() driver.Size {
 	return driver.Size{Width: driver.Points(d.Get("width").Float()), Height: driver.Points(d.Get("height").Float())}
 }
 
+func jsPositiveFloat(v js.Value) float64 {
+	if v.Type() != js.TypeNumber {
+		return 0
+	}
+	f := v.Float()
+	if f <= 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	return f
+}
+
+func (s *surface) hostReportedRefreshRate() bool {
+	return jsPositiveFloat(s.device().Get("refreshRate")) > 0
+}
+
 // environment reads the environment from the runtime's device.
 func (s *surface) environment() driver.Environment {
 	d := s.device()
-	num := func(name string) driver.Points { return driver.Points(d.Get(name).Float()) }
+	num := func(name string) driver.Points { return driver.Points(jsPositiveFloat(d.Get(name))) }
 	var model string
 	if m := d.Get("deviceModel"); m.Type() == js.TypeString {
 		model = m.String()
@@ -225,24 +241,38 @@ func (s *surface) environment() driver.Environment {
 			Size:   driver.Size{Width: driver.Points(m.Get("width").Float()), Height: driver.Points(m.Get("height").Float())},
 		}
 	}
+	rate := jsPositiveFloat(d.Get("refreshRate"))
+	maxRate := jsPositiveFloat(d.Get("maxRefreshRate"))
+	estimated := false
+	if rate == 0 && s.estimatedRate > 0 {
+		rate = s.estimatedRate
+		estimated = true
+	}
 	return buildEnvironment(env, deviceInfo{
-		Pointer:      pointer,
-		SafeArea:     driver.Edges{Top: num("safeTop"), Right: num("safeRight"), Bottom: num("safeBottom"), Left: num("safeLeft")},
-		MenuButton:   menu,
-		Dark:         d.Get("dark").Truthy(),
-		PixelRatio:   float32(d.Get("pixelRatio").Float()),
-		FontScale:    float32(d.Get("fontScale").Float()),
-		Language:     d.Get("language").String(),
-		OS:           d.Get("os").String(),
-		OSVersion:    d.Get("osVersion").String(),
-		Tablet:       d.Get("tablet").Truthy(),
-		HasCameraAPI: s.api.Get("chooseMedia").Type() == js.TypeFunction,
-		CanSpeak:     s.bridge.Get("canSpeak").Truthy(),
-		DeviceModel:  model,
-		SecureRandom: s.bridge.Get("secureRandom").Truthy(),
-		Audio:        d.Get("audio").Truthy(),
-		WebAudio:     d.Get("webAudio").Truthy(),
-		Network:      network,
+		Width:                num("width"),
+		Height:               num("height"),
+		ScreenWidth:          num("screenWidth"),
+		ScreenHeight:         num("screenHeight"),
+		RefreshRate:          rate,
+		MaxRefreshRate:       maxRate,
+		RefreshRateEstimated: estimated,
+		Pointer:              pointer,
+		SafeArea:             driver.Edges{Top: num("safeTop"), Right: num("safeRight"), Bottom: num("safeBottom"), Left: num("safeLeft")},
+		MenuButton:           menu,
+		Dark:                 d.Get("dark").Truthy(),
+		PixelRatio:           float32(d.Get("pixelRatio").Float()),
+		FontScale:            float32(d.Get("fontScale").Float()),
+		Language:             d.Get("language").String(),
+		OS:                   d.Get("os").String(),
+		OSVersion:            d.Get("osVersion").String(),
+		Tablet:               d.Get("tablet").Truthy(),
+		HasCameraAPI:         s.api.Get("chooseMedia").Type() == js.TypeFunction,
+		CanSpeak:             s.bridge.Get("canSpeak").Truthy(),
+		DeviceModel:          model,
+		SecureRandom:         s.bridge.Get("secureRandom").Truthy(),
+		Audio:                d.Get("audio").Truthy(),
+		WebAudio:             d.Get("webAudio").Truthy(),
+		Network:              network,
 	})
 }
 
@@ -293,11 +323,11 @@ func (s *surface) event(args []js.Value) {
 		m.touch(id, arg(2).Int(), phase, fingers(arg(4)), fingers(arg(5)),
 			time.Duration(arg(6).Float()*float64(time.Millisecond)))
 	case "scroll":
-		m.scrolled(id, pt(2))
+		m.nativeScrolled(id, pt(2))
 	case "dragstart":
 		m.scrollPhase(id, driver.EventScrollDragStart)
 	case "dragend":
-		m.scrollPhase(id, driver.EventScrollDragEnd)
+		m.scrollDragEnd(id, pt(2))
 	case "scrollend":
 		m.scrollPhase(id, driver.EventScrollEnd)
 	case "refresh":
@@ -362,7 +392,12 @@ func (s *surface) event(args []js.Value) {
 		}
 		s.engine.SetEnvironment(s.env)
 	case "alert":
-		s.m.answerAlert(uint32(arg(2).Int()), arg(3).Int())
+		var text string
+		var shown bool
+		if len(args) > 4 && arg(4).Type() == js.TypeString {
+			text, shown = arg(4).String(), true
+		}
+		s.m.answerAlert(uint32(arg(2).Int()), arg(3).Int(), text, shown)
 	}
 }
 

@@ -163,8 +163,12 @@ func pinTop(scroll objc.ID) bool {
 	}
 	at := objc.Send[apple.CGPoint](scroll, selContentOffset)
 	top := -objc.Send[edgeInsets](scroll, sel("adjustedContentInset")).Top
-	if at.Y != top {
-		scroll.Send(sel("setContentOffset:"), apple.CGPoint{X: at.X, Y: top})
+	target := top
+	if g.view != nil && g.view.handoffUp && g.at.Y < 0 {
+		target = top + float64(g.offset)
+	}
+	if at.Y != target {
+		scroll.Send(sel("setContentOffset:"), apple.CGPoint{X: at.X, Y: target})
 	}
 	return true
 }
@@ -397,7 +401,9 @@ func (g *panGate) report(phase driver.GesturePhase, velocity driver.Point) {
 	if phase == driver.GestureBegan || phase == driver.GestureChanged {
 		at = g.handedOff(at)
 	} else if g.scroll != 0 {
-		at.Y = max(at.Y-g.offset, 0)
+		if !(g.view != nil && g.view.handoffUp && at.Y < 0) {
+			at.Y = max(at.Y-g.offset, 0)
+		}
 	}
 	g.view.report(driver.Event{
 		Kind:           driver.EventPan,
@@ -491,6 +497,11 @@ func (g *panGate) handedOff(d driver.Point) driver.Point {
 	if g.scroll == 0 {
 		return d
 	}
+	if g.view != nil && g.view.handoffUp && d.Y < 0 {
+		g.consuming = true
+		pinTop(g.scroll)
+		return d
+	}
 	g.consuming = d.Y > g.offset
 	pinTop(g.scroll)
 	d.Y = max(d.Y-g.offset, 0)
@@ -537,8 +548,9 @@ func transformed(self, r objc.ID, kind driver.EventKind, value objc.SEL) {
 	if v == nil {
 		return
 	}
+	state := objc.Send[int](r, selState)
 	var phase driver.GesturePhase
-	switch objc.Send[int](r, selState) {
+	switch state {
 	case stateBegan:
 		phase = driver.GestureBegan
 	case stateChanged:
@@ -555,7 +567,7 @@ func transformed(self, r objc.ID, kind driver.EventKind, value objc.SEL) {
 	if kind == driver.EventPinch {
 		at := objc.Send[apple.CGPoint](r, selLocationInView, self)
 		touches := objc.Send[uint](r, sel("numberOfTouches"))
-		v.pinchAt = pinchLocation(touches, driver.Point{X: driver.Points(at.X), Y: driver.Points(at.Y)}, v.pinchAt)
+		v.pinchAt = pinchLocation(state, touches, driver.Point{X: driver.Points(at.X), Y: driver.Points(at.Y)}, v.pinchAt)
 		ev.Point = v.pinchAt
 	}
 	v.report(ev)

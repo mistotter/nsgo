@@ -20,6 +20,10 @@ func ResolveUpdates(c updates.Config, _ func(driver.UpdateOrigin) driver.UpdateA
 
 func startUpdater(opts Options) { updateConfig = opts.Updates }
 
+func (*surface) confirmUpdateStartup() {}
+
+func resetUpdateStartup() {}
+
 func updatesMenu() bool { return false }
 
 func updatesMenuTarget() objc.ID { return 0 }

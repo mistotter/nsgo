@@ -349,6 +349,15 @@ func writeGradient(w *writer, g *driver.CanvasGradient) {
 	}
 }
 
+// What msgNativeFocus and extNativeFocus carry, as Protocol.java's NATIVE_FOCUS_*.
+const (
+	nativeFocusFocus    = 1
+	nativeFocusBlur     = 2
+	nativeFocusReply    = 0
+	nativeFocusNext     = 1
+	nativeFocusPrevious = 2
+)
+
 // What a msgSurface reports, after the surface's ID, as Protocol.java's SURFACE_*.
 const (
 	// surfaceState is the window's size and place in points, then the environment as msgEnvironment's; the first attaches the tree.
@@ -538,7 +547,7 @@ func writeViewPropsWithCurrent(w *writer, p *driver.ViewProps, sendScrollTarget,
 		w.u32(uint32(p.ScrollTarget))
 	}
 	if sendPanScrollHandoff {
-		w.flags(p.PanScrollHandoff)
+		w.flags(p.PanScrollHandoff, p.PanScrollHandoffUp)
 	}
 	if sendActiveDescendant {
 		w.u32(uint32(p.ActiveDescendant))
@@ -580,6 +589,12 @@ func writeViewPropsWithCurrent(w *writer, p *driver.ViewProps, sendScrollTarget,
 	}
 	if w.dragFiles {
 		writeDragFiles(w, p)
+	}
+	if w.accessibilityPosition {
+		w.u32(uint32(max(p.Position.RowIndex, 0)))
+		w.u32(uint32(max(p.Position.RowCount, 0)))
+		w.u32(uint32(max(p.Position.PosInSet, 0)))
+		w.u32(uint32(max(p.Position.SetSize, 0)))
 	}
 }
 
@@ -724,12 +739,18 @@ type writer struct {
 	selectionActions bool
 	// dragFiles is set for a runtime that negotiated featDragFiles (ViewProps).
 	dragFiles bool
+	// accessibilityPosition is set for a runtime that negotiated featAccessibilityPosition (ViewProps).
+	accessibilityPosition bool
 	// menuIcon encodes a menu entry's icon for a runtime that negotiated featMenuIcons, else nil (writeMenuEntries).
 	menuIcon func(driver.MenuIcon) []byte
 	// selectionCount is set for a runtime that negotiated featShownText (ItemSelection).
 	selectionCount bool
 	// imageSize is set for a runtime that negotiated featImageSize (writeDrawImageFlags).
 	imageSize bool
+	// canvasDither is set for a runtime that negotiated featCanvasDither (writeDrawing).
+	canvasDither bool
+	// batchAckSeq, when nonzero, is written at the end of the batch footer so a runtime that negotiated featBatchAck replies with msgBatchApplied once the UI thread mounts the batch.
+	batchAckSeq uint64
 }
 
 func (w *writer) byte(b byte)            { w.buf = append(w.buf, b) }
@@ -1485,6 +1506,10 @@ func readEvent(r *reader, ids *eventIDs) (uint32, driver.Event, string, uint64) 
 		// A canvas node action carries its node ID in data and optional progress flag in finished.
 		ev.CanvasNode, ev.HasValue, ev.Finished, data = data, ev.Finished, false, ""
 	}
+	if ev.Kind == driver.EventBuffered {
+		// A video's buffered progress carries Known in finished and Fraction in value.
+		ev.HasValue, ev.Finished = ev.Finished, false
+	}
 	if ev.Kind == driver.EventCompositionChange && data != "" {
 		readComposition(&ev, data)
 		data = ""
@@ -1969,7 +1994,15 @@ func writeTextPrepare(w *writer, t *driver.AttributedText, surface uint32) {
 	writeStyle(w, &t.Style, true)
 	w.u32(uint32(t.MaxLines))
 	w.u32(uint32(len(t.Spans)))
+	attachments := t.Attachments
 	for _, sp := range t.Spans {
+		// An inline view owns its span. Padding spacers share the text's decoration.
+		for len(attachments) > 0 && attachments[0].Offset < sp.Start {
+			attachments = attachments[1:]
+		}
+		if len(attachments) > 0 && attachments[0].Offset == sp.Start && !attachments[0].Spacer {
+			sp.Style.Decoration = 0
+		}
 		w.u32(uint32(sp.Start)) // UTF-8 offsets; Java converts them
 		w.u32(uint32(sp.End))
 		writeStyle(w, &sp.Style, false)
@@ -2002,12 +2035,15 @@ func writeTextPrepare(w *writer, t *driver.AttributedText, surface uint32) {
 		sp := &t.Spans[i]
 		w.flags(sp.Hidden, sp.LinkOnly())
 	}
-	// A first-line indent and then where lines break follow them only when the text has either, so a runtime that predates them reads every other text unchanged.
-	if t.Style.Indent > 0 || t.Style.LineBreak != 0 {
+	// A first-line indent, where lines break, and writing mode follow only when needed, so a runtime that predates them reads every other text unchanged.
+	if t.Style.Indent > 0 || t.Style.LineBreak != 0 || t.Style.WritingMode != 0 {
 		w.points(max(t.Style.Indent, 0))
 	}
-	if t.Style.LineBreak != 0 {
+	if t.Style.LineBreak != 0 || t.Style.WritingMode != 0 {
 		w.byte(byte(t.Style.LineBreak))
+	}
+	if t.Style.WritingMode != 0 {
+		w.byte(byte(t.Style.WritingMode))
 	}
 	// The surface ID comes after everything else, which a runtime that predates it never reads; the base style's flag says it is there.
 	w.u32(surface)

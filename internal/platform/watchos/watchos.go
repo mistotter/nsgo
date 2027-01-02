@@ -75,23 +75,27 @@ type surface struct {
 	commitPool apple.CommitPool
 	watchTree
 	watchTouch
-	sensors     apple.Sensors
-	accessCover accessCover
-	auths       authSessions
-	perms       watchPermissions
+	sensors        apple.Sensors
+	accessCover    accessCover
+	auths          authSessions
+	perms          watchPermissions
+	backgroundTime watchBackgroundTime
 
-	opts        Options
-	test        *testOpen
-	inputGate   testInputGate
-	app         engine.App
-	engine      *engine.Engine
-	batches     queue.Batches
-	devGeometry driver.GeometryObserver
-	env         driver.Environment
-	envPin      func(driver.Environment) driver.Environment
-	started     bool
-	size        driver.Size
-	language    string
+	opts             Options
+	test             *testOpen
+	inputGate        testInputGate
+	app              engine.App
+	engine           *engine.Engine
+	batches          queue.Batches
+	devGeometry      driver.GeometryObserver
+	env              driver.Environment
+	envPin           func(driver.Environment) driver.Environment
+	started          bool
+	size             driver.Size
+	refreshRate      float64
+	refreshEstimated bool
+	rateSampler      driver.RefreshRateSampler
+	language         string
 
 	animator *driver.Animator
 	// frameWanted is set while the app waits for a display frame, by the
@@ -152,6 +156,7 @@ func Run(root engine.App, opts Options) {
 func newSurface(root engine.App, opts Options) *surface {
 	s := &surface{opts: opts, app: root}
 	s.initTree(time.Now())
+	s.initBackgroundTime()
 	s.animator = driver.NewAnimator(func(e driver.Event) { s.engine.Dispatch(e) })
 	return s
 }
@@ -205,7 +210,7 @@ func runHost() {
 
 func hostSize(w, h, scale, top, left, bottom, right float64, flags uint32) {
 	size := driver.Size{Width: driver.Points(w), Height: driver.Points(h)}
-	env := s.environment(scale, driver.Edges{Top: driver.Points(top), Left: driver.Points(left),
+	env := s.environment(size, scale, driver.Edges{Top: driver.Points(top), Left: driver.Points(left),
 		Bottom: driver.Points(bottom), Right: driver.Points(right)}, flags)
 	if !s.started {
 		s.size, s.env = size, env
@@ -222,6 +227,7 @@ func hostSize(w, h, scale, top, left, bottom, right float64, flags uint32) {
 	if size != s.size {
 		s.size = size
 		s.engine.Resize(size, driver.Geometry{})
+		s.startDisplayRateSample()
 	}
 	if !env.Equal(s.env) {
 		s.env = env
@@ -235,6 +241,7 @@ var hostReady chan struct{}
 // start starts the engine at the surface's size; test, when set, is what
 // a test host opens it with.
 func (s *surface) start(test *testOpen) {
+	s.backgroundTime.releaseAll()
 	opts := engine.Options{ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, OpenAsset: imageload.OpenAsset, Size: s.size, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, Thread: apple.RaiseThread, Appearance: s.opts.Appearance,
 		Host: engine.HostOptions{OnError: s.opts.OnError}, Secrets: apple.Keychain{}}
 	opts.SetDirs(engine.AppDirs(s.opts.ID))
@@ -255,13 +262,14 @@ func (s *surface) start(test *testOpen) {
 	s.engine = engine.Start(s, s.app, opts)
 	e := s.engine
 	apple.SetNotificationPress(e.Dispatch)
+	s.startDisplayRateSample()
 }
 
 // environment is what the host told of the surface, with the system's.
-func (s *surface) environment(scale float64, safe driver.Edges, flags uint32) driver.Environment {
+func (s *surface) environment(size driver.Size, scale float64, safe driver.Edges, flags uint32) driver.Environment {
 	locale, rtl := apple.Locale()
 	thermal, lowPower := apple.ProcessPower()
-	env := buildEnvironment(scale, safe, flags, locale, rtl, apple.LocaleSettings(), osVersion(), s.env.Lifecycle)
+	env := buildEnvironment(size, scale, safe, flags, locale, rtl, apple.LocaleSettings(), osVersion(), s.env.Lifecycle, s.refreshRate, s.refreshEstimated)
 	env.DeviceModel = apple.ModelIdentifier()
 	env.HardwareConcurrency = runtime.NumCPU()
 	env.DeviceMemoryGB = apple.PhysicalMemoryGB()
@@ -300,12 +308,20 @@ func hostLifecycle(state uint8) {
 		return
 	}
 	s.env.Lifecycle = l
+	if l == driver.LifecycleActive {
+		s.startDisplayRateSample()
+	} else {
+		s.stopDisplayRateSample()
+	}
 	if s.engine != nil {
 		s.engine.SetEnvironment(s.env)
 		// watchOS suspends an app in the background and ends it unheard,
-		// so the OnQuit handlers run as it goes there.
+		// so the OnQuit handlers run as it goes there under a short
+		// expiring activity that also keeps the process alive until the
+		// app's LifecycleBackground commit (such as HoldBackgroundTime)
+		// is mounted.
 		if l == driver.LifecycleBackground {
-			s.engine.Hide()
+			s.hideForBackground()
 		}
 	}
 }
@@ -314,7 +330,7 @@ func hostLifecycle(state uint8) {
 func (s *surface) notify(it *driver.MountItem) {
 	dispatchWatchNotification(it, watchNotificationBackend{
 		permission: apple.NotificationPermission,
-		show:       apple.ShowNotification,
+		show:       showWatchNotification,
 		close:      apple.CloseNotification,
 	}, s.engine.Dispatch)
 }
@@ -389,6 +405,26 @@ func (s *surface) tick(on bool) {
 	purego.SyscallN(tickFn, v)
 }
 
+// startDisplayRateSample measures a short run of TimelineView(.animation)
+// frames while the app is active so idle watches do not keep ticking.
+func (s *surface) startDisplayRateSample() {
+	if s.engine == nil || s.env.Lifecycle != driver.LifecycleActive || s.rateSampler.Active() {
+		return
+	}
+	s.rateSampler.Start()
+	s.tick(true)
+}
+
+func (s *surface) stopDisplayRateSample() {
+	if !s.rateSampler.Active() {
+		return
+	}
+	s.rateSampler.Stop()
+	if !s.frameWanted.Load() && !s.animator.Running() && len(s.motions) == 0 {
+		s.tick(false)
+	}
+}
+
 // hostFrame steps a frame of the host's TimelineView, whose date, when the frame shows, is shown seconds since 2001 on the wall clock.
 func hostFrame(shown float64) {
 	defer s.reportGeometry()
@@ -396,12 +432,24 @@ func hostFrame(shown float64) {
 	s.animator.Step(now)
 	s.applyAnimated()
 	s.stepMotions()
+	if s.rateSampler.Active() {
+		if rate, done := s.rateSampler.Sample(time.Duration(shown * float64(time.Second))); done && rate > 0 {
+			if rate != s.refreshRate || !s.refreshEstimated {
+				s.refreshRate = rate
+				s.refreshEstimated = true
+				s.env.Displays, s.env.DisplayID = buildDisplay(s.size, float64(s.env.PixelRatio), s.refreshRate, s.refreshEstimated)
+				if s.engine != nil {
+					s.engine.SetEnvironment(s.env)
+				}
+			}
+		}
+	}
 	if s.frameWanted.Swap(false) {
 		s.engine.FrameAt(driver.DisplayTime(time.Duration(shown*float64(time.Second)), time.Since(referenceDate)))
 	}
 	s.flush()
 	apple.YieldFrame()
-	if !s.frameWanted.Load() && !s.animator.Running() && len(s.motions) == 0 {
+	if !s.frameWanted.Load() && !s.animator.Running() && len(s.motions) == 0 && !s.rateSampler.Active() {
 		s.tick(false)
 		// The app asked for a frame as the frames stopped, seeing them
 		// still running.
@@ -518,6 +566,12 @@ func (s *surface) apply(b *driver.MountBatch) {
 			continue
 		case driver.ItemNotificationPermission, driver.ItemShowNotification, driver.ItemCloseNotification:
 			s.notify(it)
+			continue
+		case driver.ItemHoldBackgroundTime:
+			s.holdBackgroundTime(it.Count, it.Value)
+			continue
+		case driver.ItemReleaseBackgroundTime:
+			s.releaseBackgroundTime(it.Count)
 			continue
 		case driver.ItemBadge:
 			// A watch app's icon has no badge.
@@ -737,7 +791,11 @@ func (s *surface) create(kind driver.ViewKind, id driver.NodeID) *view {
 		})
 		v.image.Dispatch = func(e driver.Event) { v.report(e) }
 	case driver.KindInput:
-		v.field = &field.State{ID: id, Dispatch: func(e driver.Event) { s.engine.Dispatch(e) }}
+		v.field = &field.State{ID: id, Dispatch: func(e driver.Event) {
+			// The system text input reports text alone, never a selection.
+			e.ShownSelection = nil
+			s.engine.Dispatch(e)
+		}}
 	case driver.KindWeb, driver.KindVideo, driver.KindNative, driver.KindShader:
 		// watchOS has no web views, video players, non-symbol native
 		// components or Metal shaders: they keep empty boxes in the layout
@@ -790,8 +848,9 @@ func (s *surface) deleteView(v *view, tr *driver.LayoutTransition, now time.Time
 	}
 }
 
-// close reaps any active leaving ghosts on surface teardown.
+// close reaps any active leaving ghosts and ends background holds on surface teardown.
 func (s *surface) close() {
+	s.backgroundTime.close()
 	s.crown.reset()
 	s.closeLeaving(s.destroyPayload)
 }
@@ -1092,11 +1151,15 @@ func (s *surface) alert(a *driver.AlertConfig) {
 	s.alerts.show(&s.w, a)
 }
 
-func hostAlert(id uint32, index int32) {
+func hostAlert(id uint32, index int32, finished uint8, data *byte, n int) {
 	if s == nil || !s.inputGate.allowDirect(s.test != nil) {
 		return
 	}
-	s.alerts.answer(id, index, s.engine.Dispatch)
+	text := ""
+	if data != nil && n > 0 {
+		text = string(unsafe.Slice(data, n))
+	}
+	s.alerts.answer(id, index, text, finished != 0, s.engine.Dispatch)
 }
 
 // hostAuth copies the callback or failure while the host's UTF-8 is alive.

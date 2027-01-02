@@ -72,3 +72,13 @@ func TestClearUpdaterAvailablePreservesProgressAndNotifiesSubscribers(t *testing
 		t.Fatalf("second ClearUpdaterAvailable ran effect (%d times)", runs)
 	}
 }
+
+func TestUpdaterReportsKeepFailedBuildFoundAtLaunch(t *testing.T) {
+	root := NewRoot(RootOptions{Updater: UpdaterState{Managed: UpdaterSelf, FailedVersion: "1.1.0", FailedBuild: "2"}})
+	defer root.Dispose()
+	tree := NewTree(root, ApproxTextEngine{})
+	tree.Dispatch(driver.Event{Kind: driver.EventUpdate, Data: &driver.UpdaterState{Managed: driver.UpdateManagedSelf, LastCheck: time.Unix(7, 0)}})
+	if got := UpdaterStatus(root); got.FailedVersion != "1.1.0" || got.FailedBuild != "2" {
+		t.Fatalf("a report without failed version clobbered it: %+v", got)
+	}
+}

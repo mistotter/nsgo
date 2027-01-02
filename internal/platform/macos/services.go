@@ -463,6 +463,35 @@ var trackMenu = func(menu objc.ID, at apple.CGPoint, view objc.ID) {
 	menu.Send(sel("popUpMenuPositioningItem:atLocation:inView:"), objc.ID(0), at, view)
 }
 
+// trackPopUpMenu shows a pop-up menu positioned at item at a point of view and returns once it closes. Tests replace it.
+var trackPopUpMenu = func(menu, item objc.ID, at apple.CGPoint, view objc.ID) {
+	menu.Send(sel("popUpMenuPositioningItem:atLocation:inView:"), item, at, view)
+}
+
+// showButtonMenu tracks a SystemButton's menu and reports EventMenuClosed for viewID once it closes.
+func (s *surface) showButtonMenu(menu, posItem objc.ID, p driver.Point, from driver.Bounds, viewID driver.NodeID, popUp bool) {
+	if s.tracking {
+		s.nextPopups = append(s.nextPopups, func() { s.showButtonMenu(menu, posItem, p, from, viewID, popUp) })
+		return
+	}
+	if s.popup == menu && !finished {
+		s.aimPopup(menu)
+		s.tracking = true
+		if popUp {
+			trackPopUpMenu(menu, posItem, apple.CGPoint{X: float64(p.X), Y: float64(p.Y)}, s.native)
+		} else {
+			trackMenu(menu, s.popupAt(menu, p, from), s.native)
+		}
+		s.tracking = false
+	}
+	if s.popup == menu {
+		s.popup = 0
+	}
+	menu.Send(selRelease)
+	s.engine.Dispatch(driver.Event{Kind: driver.EventMenuClosed, ID: viewID})
+	s.drainNextPopups()
+}
+
 // showPopup tracks menu unless another replaced it, once the menu
 // tracking before it has returned, then reports it closed.
 func (s *surface) showPopup(menu objc.ID, p driver.Point, from driver.Bounds, id uint32) {

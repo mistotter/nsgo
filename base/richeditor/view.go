@@ -441,11 +441,18 @@ type rv struct {
 	focused                       *core.Signal[bool]
 	composing, sink               *core.Signal[string]
 	compSel                       core.TextRange
-	compNotified                  bool
-	compReplacement               compositionReplacement
-	compHasSel                    bool
-	compClauses                   []core.CompositionClause
-	typed                         string
+	compBefore                    *core.InputSnapshot
+	// The previous native edit's insertion and resulting caret while
+	// a different window is on its way. A deletion leaves an empty range.
+	recentText  string
+	recentRange core.TextRange
+	nativeMove  bool
+
+	compNotified    bool
+	compReplacement compositionReplacement
+	compHasSel      bool
+	compClauses     []core.CompositionClause
+	typed           string
 	// Ignore a pending platform commit only until the composition ends. The next ordinary edit may contain exactly the same text.
 	resettingComposition bool
 	// startingComposition suppresses endCompositionForApp during the initial
@@ -544,6 +551,7 @@ func (p View) Render(cx *core.Scope) core.Node {
 			cx.Untrack(func() {
 				stop()
 				v.endCompositionForApp()
+				v.recentText, v.nativeMove = "", false
 				v.s.views = slices.DeleteFunc(v.s.views, func(o *viewHandle) bool { return o == h })
 				v.s = next
 				next.views = append(next.views, h)
@@ -645,13 +653,19 @@ func (p View) Render(cx *core.Scope) core.Node {
 					OnScrollDragStart: func(core.ScrollEvent) { v.revealReq = revealReq{} },
 					OnLayout:          func(b core.Bounds) { v.viewport.Set(b.Size) },
 					Children:          []core.Node{v.contentBox(), v.detailsButtons()}},
+				v.handles(),
 			}},
 			v.bubbleMenu(),
 			v.linkHint(),
 			v.dragPreview(),
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				v.sessionRev.Get()
-				return core.Show{When: func() bool { return v.focused.Get() && v.composing.Get() == "" }, Then: func(cx *core.Scope) core.Node {
+				// AppKit and UIKit keep marked keys. Keep the bindings ready for
+				// the first key after confirmation, even before the next mount.
+				return core.Show{When: func() bool {
+					os := cx.Env().OS()
+					return v.focused.Get() && (os == core.OSMacOS || os == core.OSIOS || v.composing.Get() == "")
+				}, Then: func(cx *core.Scope) core.Node {
 					v.keys(cx)
 					return core.Group{}
 				}}
@@ -665,7 +679,8 @@ func (p View) Render(cx *core.Scope) core.Node {
 // unless it says else, so its document never takes a share of the room from
 // what grows beside it.
 func rootStyle(p View) (core.Style, func() core.Style) {
-	style := core.Style{Overflow: core.Hidden}.Merge(p.Style)
+	// The root stays unclipped so touch selection handles can draw above the scroll viewport.
+	style := core.Style{}.Merge(p.Style)
 	grown := func(st core.Style) core.Style {
 		if st.FlexGrow > 0 && st.FlexBasis.IsAuto() && style.FlexBasis.IsAuto() {
 			st.FlexBasis = core.Pt(0)
@@ -1168,6 +1183,7 @@ func (v *rv) changed(st *State, trs []*Transaction) {
 			v.endCompositionForApp()
 		}
 		if st.Doc != v.lastDoc || !st.Selection.Eq(v.lastSel) {
+			v.recentText, v.nativeMove = "", false
 			v.syncSink()
 		}
 	}
@@ -2046,7 +2062,7 @@ func (v *rv) contentBox() core.Node {
 			OnTerminate: func(core.ResponderEvent) { v.terminateContentResponder() },
 		}
 	}
-	box.Children = []core.Node{v.selectionLayer(), v.kidViews(v.root), v.placeholder(), v.caret(), v.gapCursor(), v.dropCursor(), v.tableControls(), v.handles(), v.blockHandle()}
+	box.Children = []core.Node{v.selectionLayer(), v.kidViews(v.root), v.placeholder(), v.caret(), v.gapCursor(), v.dropCursor(), v.tableControls(), v.blockHandle()}
 	return box
 }
 
