@@ -948,7 +948,7 @@ func (f GPUFeatures) ExtendedFormatUsage(format GPUTextureFormat) GPUFormatUsage
 	case !f.ExtendedFormats || format.is16Bit():
 		return f.FormatUsages[format]
 	case format == GPUFormatStencil8:
-		return GPUFormatRenderable
+		return GPUFormatRenderable | GPUFormatMultisampled
 	default:
 		return gpuFormatEveryUsage
 	}
@@ -1270,6 +1270,35 @@ type GPUDepthStencilState struct {
 	DepthBias           int32
 	DepthBiasSlopeScale float32
 	DepthBiasClamp      float32
+}
+
+// UsesStencilTest reports whether s configures stencil testing or stencil writes beyond the pass-through default (always pass, keep, default masks).
+func (s *GPUDepthStencilState) UsesStencilTest() bool {
+	if s == nil {
+		return false
+	}
+	for _, f := range [2]GPUStencilFaceState{s.StencilFront, s.StencilBack} {
+		if (f.Compare != GPUCompareUndefined && f.Compare != GPUCompareAlways) || f.FailOp != GPUStencilKeep || f.DepthFailOp != GPUStencilKeep || f.PassOp != GPUStencilKeep {
+			return true
+		}
+	}
+	return (s.StencilReadMask != 0 && s.StencilReadMask != 0xFF) || (s.StencilWriteMask != 0 && s.StencilWriteMask != 0xFF)
+}
+
+// EffectiveStencilReadMask returns s.StencilReadMask masked to 8 bits, defaulting 0 to 0xFF.
+func (s *GPUDepthStencilState) EffectiveStencilReadMask() uint32 {
+	if s == nil || s.StencilReadMask == 0 {
+		return 0xFF
+	}
+	return s.StencilReadMask & 0xFF
+}
+
+// EffectiveStencilWriteMask returns s.StencilWriteMask masked to 8 bits, defaulting 0 to 0xFF.
+func (s *GPUDepthStencilState) EffectiveStencilWriteMask() uint32 {
+	if s == nil || s.StencilWriteMask == 0 {
+		return 0xFF
+	}
+	return s.StencilWriteMask & 0xFF
 }
 
 // GPUBlendComponent describes one channel (color or alpha) blend equation.

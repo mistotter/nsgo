@@ -161,14 +161,15 @@ func TestWGLViewsReportUnsyncedPresentModes(t *testing.T) {
 // idleGL is an OpenGL context that only restores its state between frames; any other call panics.
 type idleGL struct{ glgpu.API }
 
-func (idleGL) GetIntegerv(uint32) int32       { return 0 }
-func (idleGL) GetError() uint32               { return 0 }
-func (idleGL) BindVertexArray(uint32)         {}
-func (idleGL) UseProgram(uint32)              {}
-func (idleGL) BindFramebuffer(uint32, uint32) {}
-func (idleGL) Disable(uint32)                 {}
-func (idleGL) ColorMask(r, g, b, a bool)      {}
-func (idleGL) DepthMask(bool)                 {}
+func (idleGL) GetIntegerv(uint32) int32           { return 0 }
+func (idleGL) GetError() uint32                   { return 0 }
+func (idleGL) BindVertexArray(uint32)             {}
+func (idleGL) UseProgram(uint32)                  {}
+func (idleGL) BindFramebuffer(uint32, uint32)     {}
+func (idleGL) Disable(uint32)                     {}
+func (idleGL) ColorMask(r, g, b, a bool)          {}
+func (idleGL) DepthMask(bool)                     {}
+func (idleGL) StencilMaskSeparate(uint32, uint32) {}
 
 // TestWGLUnsyncedFrameWithoutSurfacePassWaitsForGPU checks that a view's unsynchronized frame with no pass to the surface, such as one of compute and offscreen passes, completes its fence only after glFinish: nothing is read back from it to wait for the GPU, and the fence is all that bounds the OnFrame loop. A VSync frame, which the display paces, does not wait.
 func TestWGLUnsyncedFrameWithoutSurfacePassWaitsForGPU(t *testing.T) {

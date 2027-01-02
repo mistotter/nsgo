@@ -933,6 +933,8 @@ func glFormatUsages(caps byte) map[driver.GPUTextureFormat]driver.GPUFormatUsage
 		delete(usages, driver.GPUFormatR16Float)
 		delete(usages, driver.GPUFormatRG16Float)
 	}
+	// Android's Java GLES runtime does not map FormatStencil8 yet.
+	delete(usages, driver.GPUFormatStencil8)
 	return usages
 }
 

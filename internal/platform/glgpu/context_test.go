@@ -30,20 +30,22 @@ type mockAttribCall struct {
 }
 
 type mockDrawCall struct {
-	kind          string
-	mode          uint32
-	first         int32
-	count         int32
-	instanceCount int32
-	typ           uint32
-	offset        uintptr
-	baseVertex    int32
-	vao           uint32
-	ibo           uint32
-	indirectBuf   uint32
-	prog          uint32
-	fbo           uint32
-	tex0          uint32
+	kind           string
+	mode           uint32
+	first          int32
+	count          int32
+	instanceCount  int32
+	typ            uint32
+	offset         uintptr
+	baseVertex     int32
+	vao            uint32
+	ibo            uint32
+	indirectBuf    uint32
+	prog           uint32
+	fbo            uint32
+	tex0           uint32
+	stencilEnabled bool
+	depthEnabled   bool
 }
 
 type mockUBOBind struct {
@@ -131,6 +133,9 @@ type mockGL struct {
 	frontFace      uint32
 	depthMask      bool
 	depthFunc      uint32
+	stencilFuncs   map[uint32][3]uint32 // face -> {fn, uint32(ref), mask}
+	stencilOps     map[uint32][3]uint32 // face -> {sfail, dpfail, dppass}
+	stencilMasks   map[uint32]uint32    // face -> mask
 	polyOffset     [2]float32
 	colorMask      [4]bool
 	blendFuncs     [4]uint32
@@ -138,6 +143,7 @@ type mockGL struct {
 	blendColor     [4]float32
 	clearColor     [4]float32
 	clearDepth     float32
+	clearStencil   int32
 	clearMasks     []uint32
 	drawBufs       []uint32
 	fboAttachments map[[2]uint32]uint32 // (fbo, attach) -> texID
@@ -481,6 +487,17 @@ func (m *mockGL) GenRenderbuffer() uint32 {
 }
 func (m *mockGL) DeleteRenderbuffer(id uint32)       { delete(m.liveRenderbuffers, id) }
 func (m *mockGL) BindRenderbuffer(target, id uint32) { m.boundRB = id }
+func (m *mockGL) RenderbufferStorage(target, internalFormat uint32, width, height int32) {
+	m.allocate()
+	if m.boundRB != 0 {
+		m.liveRenderbuffers[m.boundRB] = mockRenderbuffer{
+			samples:        1,
+			internalFormat: internalFormat,
+			width:          width,
+			height:         height,
+		}
+	}
+}
 func (m *mockGL) RenderbufferStorageMultisample(target uint32, samples int32, internalFormat uint32, width, height int32) {
 	m.allocate()
 	if m.boundRB != 0 {
@@ -592,6 +609,24 @@ func (m *mockGL) CullFace(mode uint32)               { m.cullFace = mode }
 func (m *mockGL) FrontFace(mode uint32)              { m.frontFace = mode }
 func (m *mockGL) DepthMask(flag bool)                { m.depthMask = flag }
 func (m *mockGL) DepthFunc(fn uint32)                { m.depthFunc = fn }
+func (m *mockGL) StencilFuncSeparate(face, fn uint32, ref int32, mask uint32) {
+	if m.stencilFuncs == nil {
+		m.stencilFuncs = map[uint32][3]uint32{}
+	}
+	m.stencilFuncs[face] = [3]uint32{fn, uint32(ref), mask}
+}
+func (m *mockGL) StencilOpSeparate(face, sfail, dpfail, dppass uint32) {
+	if m.stencilOps == nil {
+		m.stencilOps = map[uint32][3]uint32{}
+	}
+	m.stencilOps[face] = [3]uint32{sfail, dpfail, dppass}
+}
+func (m *mockGL) StencilMaskSeparate(face, mask uint32) {
+	if m.stencilMasks == nil {
+		m.stencilMasks = map[uint32]uint32{}
+	}
+	m.stencilMasks[face] = mask
+}
 func (m *mockGL) PolygonOffset(factor, units float32) {
 	m.polyOffset = [2]float32{factor, units}
 }
@@ -605,7 +640,7 @@ func (m *mockGL) BlendEquationSeparate(modeRGB, modeAlpha uint32) {
 func (m *mockGL) BlendColor(r, g, b, a float32) { m.blendColor = [4]float32{r, g, b, a} }
 func (m *mockGL) ClearColor(r, g, b, a float32) { m.clearColor = [4]float32{r, g, b, a} }
 func (m *mockGL) ClearDepthf(d float32)         { m.clearDepth = d }
-func (m *mockGL) ClearStencil(int32)            {}
+func (m *mockGL) ClearStencil(s int32)          { m.clearStencil = s }
 func (m *mockGL) Clear(mask uint32) {
 	m.clearMasks = append(m.clearMasks, mask)
 	m.execLog = append(m.execLog, "clear")
@@ -619,6 +654,8 @@ func (m *mockGL) DrawArrays(mode uint32, first, count int32) {
 	m.drawCalls = append(m.drawCalls, mockDrawCall{
 		kind: "arrays", mode: mode, first: first, count: count,
 		vao: m.boundVAO, prog: m.boundProg, fbo: m.boundFBO, tex0: m.boundTextures[0],
+		stencilEnabled: m.enabledCaps[gpuGLStencilTest],
+		depthEnabled:   m.enabledCaps[gpuGLDepthTest],
 	})
 }
 func (m *mockGL) DrawArraysInstanced(mode uint32, first, count, instanceCount int32) {
@@ -2841,5 +2878,106 @@ func TestSwapchainMSAARefused(t *testing.T) {
 	}
 	if !ensure(20, 10) || msaa.FBO() == 0 {
 		t.Error("the framebuffer was not made at a new size")
+	}
+}
+
+func TestGLStencilStateAndFormatStencil8(t *testing.T) {
+	gl := newMockGL()
+	ctx := newGLGPUContext(gl, false, 1, driver.DefaultGPULimits(), driver.GPUFeatures{
+		MSAA4x:       true,
+		StencilTest:  true,
+		FormatUsages: FormatUsages(nil, 3, 3, false),
+	})
+	defer ctx.destroyAll()
+
+	ir := compileTestWGSL(t, testTexturedLitWGSL)
+	const (
+		colorID   driver.GPUID = 1
+		stencilID driver.GPUID = 2
+		pipeID    driver.GPUID = 3
+	)
+	_, errs := ctx.executeFrame(driver.GPUFrame{
+		Ops: []driver.GPUResourceOp{
+			{Kind: driver.GPUOpCreateTexture, ID: colorID, Texture: &driver.GPUTextureDesc{Width: 16, Height: 16, Format: driver.GPUFormatRGBA8Unorm, Usage: driver.GPUTextureRenderAttachment}},
+			{Kind: driver.GPUOpCreateTexture, ID: stencilID, Texture: &driver.GPUTextureDesc{Width: 16, Height: 16, Format: driver.GPUFormatStencil8, Usage: driver.GPUTextureRenderAttachment}},
+			{Kind: driver.GPUOpCreatePipeline, ID: pipeID, Pipeline: &driver.GPUPipelineDesc{
+				Vertex:   driver.GPUShaderStage{IR: ir, EntryPoint: "vs_main"},
+				Fragment: driver.GPUShaderStage{IR: ir, EntryPoint: "fs_main"},
+				DepthStencil: &driver.GPUDepthStencilState{
+					Format:       driver.GPUFormatStencil8,
+					DepthWrite:   true,
+					DepthCompare: driver.GPUCompareLess,
+					StencilFront: driver.GPUStencilFaceState{
+						Compare:     driver.GPUCompareEqual,
+						FailOp:      driver.GPUStencilZero,
+						DepthFailOp: driver.GPUStencilInvert,
+						PassOp:      driver.GPUStencilReplace,
+					},
+					StencilBack: driver.GPUStencilFaceState{
+						Compare:     driver.GPUCompareNotEqual,
+						FailOp:      driver.GPUStencilIncrementWrap,
+						DepthFailOp: driver.GPUStencilDecrementWrap,
+						PassOp:      driver.GPUStencilIncrementClamp,
+					},
+					StencilReadMask:  0x0F,
+					StencilWriteMask: 0x3F,
+				},
+				Targets: []driver.GPUColorTargetState{{Format: driver.GPUFormatRGBA8Unorm}},
+			}},
+		},
+		Passes: []driver.GPUPass{{
+			ColorAttachments: []driver.GPUColorAttachment{{Texture: colorID, LoadOp: driver.GPULoadClear, StoreOp: driver.GPUStoreStore}},
+			DepthStencil: &driver.GPUDepthStencilAttachment{
+				Texture:        stencilID,
+				StencilLoadOp:  driver.GPULoadClear,
+				StencilStoreOp: driver.GPUStoreStore,
+				ClearStencil:   0xA0,
+			},
+			Commands: []driver.GPUCommand{
+				{Kind: driver.GPUCmdSetPipeline, ID: pipeID},
+				{Kind: driver.GPUCmdSetStencilReference, U0: 0x105},
+				{Kind: driver.GPUCmdDraw, U0: 3},
+			},
+		}},
+	}, 0, 16, 16)
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors: %+v", errs)
+	}
+	stTex := ctx.textures[stencilID]
+	if stTex == nil || !stTex.isRB || stTex.internalFmt != gpuGLStencilIndex8 {
+		t.Fatalf("FormatStencil8 texture = %+v, want GL_STENCIL_INDEX8 renderbuffer", stTex)
+	}
+	if gl.clearStencil != 0xA0 {
+		t.Errorf("clearStencil = %#x, want 0xa0", gl.clearStencil)
+	}
+	if len(gl.drawCalls) != 1 {
+		t.Fatalf("drawCalls = %d, want 1", len(gl.drawCalls))
+	}
+	if gl.drawCalls[0].depthEnabled {
+		t.Error("FormatStencil8 pipeline must disable GL_DEPTH_TEST at draw time")
+	}
+	if !gl.drawCalls[0].stencilEnabled {
+		t.Error("stencil pipeline must enable GL_STENCIL_TEST at draw time")
+	}
+	if gl.enabledCaps[gpuGLStencilTest] {
+		t.Error("frame end must restore GL_STENCIL_TEST disabled")
+	}
+	if got, want := gl.stencilFuncs[gpuGLFront], [3]uint32{gpuGLEqual, 0x05, 0x0F}; got != want {
+		t.Errorf("front stencilFunc = %v, want %v", got, want)
+	}
+	if got, want := gl.stencilFuncs[gpuGLBack], [3]uint32{gpuGLNotEqual, 0x05, 0x0F}; got != want {
+		t.Errorf("back stencilFunc = %v, want %v", got, want)
+	}
+	if got, want := gl.stencilOps[gpuGLFront], [3]uint32{gpuGLZero, gpuGLInvert, gpuGLReplace}; got != want {
+		t.Errorf("front stencilOp = %v, want %v", got, want)
+	}
+	if got, want := gl.stencilOps[gpuGLBack], [3]uint32{gpuGLIncrWrap, gpuGLDecrWrap, gpuGLIncr}; got != want {
+		t.Errorf("back stencilOp = %v, want %v", got, want)
+	}
+	if gl.stencilMasks[gpuGLFront] != 0x3F || gl.stencilMasks[gpuGLBack] != 0x3F {
+		t.Errorf("stencilMasks = %v, want 0x3f for front and back", gl.stencilMasks)
+	}
+	if gl.stencilMasks[gpuGLFrontAndBack] != 0xFF {
+		t.Errorf("clear stencil mask = %#x, want 0xff before glClear", gl.stencilMasks[gpuGLFrontAndBack])
 	}
 }

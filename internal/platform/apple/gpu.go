@@ -516,7 +516,7 @@ func appleSupportsCompressedFormat(f driver.GPUTextureFormat) bool {
 	}).SupportsCompressedFormat(f)
 }
 
-// metalFormatUsages is what dev does with the extended formats, by Apple's Metal feature set tables. Stencil8 is left out, because no attachment here is stencil alone.
+// metalFormatUsages is what dev does with the extended formats, by Apple's Metal feature set tables.
 func metalFormatUsages(dev objc.ID) map[driver.GPUTextureFormat]driver.GPUFormatUsage {
 	const all = driver.GPUFormatSampled | driver.GPUFormatFilterable | driver.GPUFormatRenderable | driver.GPUFormatBlendable | driver.GPUFormatMultisampled
 	r32 := driver.GPUFormatSampled | driver.GPUFormatRenderable | driver.GPUFormatBlendable
@@ -543,6 +543,7 @@ func metalFormatUsages(dev objc.ID) map[driver.GPUTextureFormat]driver.GPUFormat
 		driver.GPUFormatRG11B10Float:   all,
 		driver.GPUFormatR32Float:       r32,
 		driver.GPUFormatRGBA32Float:    rgba32,
+		driver.GPUFormatStencil8:       driver.GPUFormatRenderable | driver.GPUFormatMultisampled,
 		driver.GPUFormatR16Unorm:       unorm16,
 		driver.GPUFormatRG16Unorm:      unorm16,
 		driver.GPUFormatRGBA16Unorm:    unorm16,
@@ -596,6 +597,7 @@ func (r *gpuRender) readyEvent(width, height int) *driver.GPUEvent {
 		TextureCompressionETC2: etc2,
 		TextureCompressionASTC: astc,
 		FormatUsages:           metalFormatUsages(dev),
+		StencilTest:            true,
 		RayQuery:               metalSupportsRayQuery(dev),
 		RayQueryHardware:       metalSupportsHardwareRayQuery(dev),
 		PresentImmediate:       r.unsyncable,
@@ -1111,6 +1113,7 @@ const (
 	mtlPixelFormatASTC4x4SRGB         = 186
 	mtlPixelFormatASTC4x4LDR          = 204
 	mtlPixelFormatDepth32Float        = 252
+	mtlPixelFormatStencil8            = 253
 	mtlPixelFormatDepth32FloatStencil = 260
 
 	mtlGPUFamilyApple2 = 1002
@@ -1219,6 +1222,8 @@ func gpuPixelFormat(f driver.GPUTextureFormat) uint {
 		return mtlPixelFormatDepth32Float
 	case driver.GPUFormatDepth24PlusStencil8:
 		return mtlPixelFormatDepth32FloatStencil
+	case driver.GPUFormatStencil8:
+		return mtlPixelFormatStencil8
 	default:
 		return 0
 	}
@@ -1230,6 +1235,41 @@ func gpuCompare(c driver.GPUCompareFunc, undefined uint) uint {
 		return undefined
 	}
 	return uint(c) - 1
+}
+
+// gpuStencilOp maps a stencil operation onto MTLStencilOperation.
+func gpuStencilOp(op driver.GPUStencilOperation) uint {
+	switch op {
+	case driver.GPUStencilKeep:
+		return 0 // MTLStencilOperationKeep
+	case driver.GPUStencilZero:
+		return 1 // MTLStencilOperationZero
+	case driver.GPUStencilReplace:
+		return 2 // MTLStencilOperationReplace
+	case driver.GPUStencilIncrementClamp:
+		return 3 // MTLStencilOperationIncrementClamp
+	case driver.GPUStencilDecrementClamp:
+		return 4 // MTLStencilOperationDecrementClamp
+	case driver.GPUStencilInvert:
+		return 5 // MTLStencilOperationInvert
+	case driver.GPUStencilIncrementWrap:
+		return 6 // MTLStencilOperationIncrementWrap
+	case driver.GPUStencilDecrementWrap:
+		return 7 // MTLStencilOperationDecrementWrap
+	default:
+		return 0
+	}
+}
+
+func gpuNewStencilDescriptor(face driver.GPUStencilFaceState, readMask, writeMask uint32) objc.ID {
+	sd := objc.ID(Class("MTLStencilDescriptor")).Send(selNew)
+	sd.Send(sel("setStencilCompareFunction:"), gpuCompare(face.Compare, 7))
+	sd.Send(sel("setStencilFailureOperation:"), gpuStencilOp(face.FailOp))
+	sd.Send(sel("setDepthFailureOperation:"), gpuStencilOp(face.DepthFailOp))
+	sd.Send(sel("setDepthStencilPassOperation:"), gpuStencilOp(face.PassOp))
+	sd.Send(sel("setReadMask:"), readMask)
+	sd.Send(sel("setWriteMask:"), writeMask)
+	return sd
 }
 
 func gpuNewTexture(dev objc.ID, desc driver.GPUTextureDesc) objc.ID {
@@ -1270,7 +1310,7 @@ func gpuNewTexture(dev objc.ID, desc driver.GPUTextureDesc) objc.ID {
 		usage |= mtlTextureUsageShaderRead | mtlTextureUsageShaderWrite
 	}
 	// Metal on an AMD GPU keeps showing the depth a pass cleared after a blit into a depth texture that is a render target alone (#7368).
-	if desc.Format.IsDepth() && desc.Usage&driver.GPUTextureCopyDst != 0 {
+	if desc.Format.IsDepthStencil() && desc.Usage&driver.GPUTextureCopyDst != 0 {
 		usage |= mtlTextureUsageShaderRead
 	}
 	d.Send(sel("setUsage:"), usage)
@@ -1780,8 +1820,19 @@ func gpuNewPipeline(dev objc.ID, devGen uint64, p *driver.GPUPipelineDesc) (*gpu
 	// A pipeline without depth gets the descriptor's default, which always passes and writes nothing: Metal rejects a nil depth state.
 	d := objc.ID(Class("MTLDepthStencilDescriptor")).Send(selNew)
 	if ds := p.DepthStencil; ds != nil {
-		d.Send(sel("setDepthCompareFunction:"), gpuCompare(ds.DepthCompare, 1))
-		d.Send(sel("setDepthWriteEnabled:"), ds.DepthWrite)
+		if ds.Format != driver.GPUFormatStencil8 {
+			d.Send(sel("setDepthCompareFunction:"), gpuCompare(ds.DepthCompare, 1))
+			d.Send(sel("setDepthWriteEnabled:"), ds.DepthWrite)
+		}
+		if ds.UsesStencilTest() {
+			rm, wm := ds.EffectiveStencilReadMask(), ds.EffectiveStencilWriteMask()
+			front := gpuNewStencilDescriptor(ds.StencilFront, rm, wm)
+			back := gpuNewStencilDescriptor(ds.StencilBack, rm, wm)
+			d.Send(sel("setFrontFaceStencil:"), front)
+			d.Send(sel("setBackFaceStencil:"), back)
+			front.Send(selRelease)
+			back.Send(selRelease)
+		}
 	}
 	gp.depthState = dev.Send(sel("newDepthStencilStateWithDescriptor:"), d)
 	d.Send(selRelease)
@@ -1828,9 +1879,13 @@ func (p *gpuPipeline) makeState(depth uint) (objc.ID, error) {
 			a.Send(sel("setAlphaBlendOperation:"), uint(b.Alpha.Operation))
 		}
 	}
-	d.Send(sel("setDepthAttachmentPixelFormat:"), depth)
-	if depth == mtlPixelFormatDepth32FloatStencil {
+	if depth == mtlPixelFormatStencil8 {
 		d.Send(sel("setStencilAttachmentPixelFormat:"), depth)
+	} else {
+		d.Send(sel("setDepthAttachmentPixelFormat:"), depth)
+		if depth == mtlPixelFormatDepth32FloatStencil {
+			d.Send(sel("setStencilAttachmentPixelFormat:"), depth)
+		}
 	}
 	if len(p.desc.VertexBuffers) > 0 {
 		vd := objc.ID(Class("MTLVertexDescriptor")).Send(sel("vertexDescriptor"))
@@ -2197,7 +2252,7 @@ func (r *gpuRender) sizeSurface(width, height int) {
 	if r.cfg.SampleCount > 1 {
 		r.msaa = alloc(driver.GPUTextureDesc{Format: r.format, Usage: driver.GPUTextureRenderAttachment, SampleCount: r.cfg.SampleCount})
 	}
-	if r.cfg.DepthFormat.IsDepth() {
+	if r.cfg.DepthFormat.IsDepthStencil() {
 		r.depth = alloc(driver.GPUTextureDesc{Format: r.cfg.DepthFormat, Usage: driver.GPUTextureRenderAttachment, SampleCount: r.cfg.SampleCount})
 	}
 	r.freshColor, r.freshDepth = true, true
@@ -2731,16 +2786,18 @@ func (r *gpuRender) pass(f *frameRun, passIdx int, p *driver.GPUPass) {
 				ps.width, ps.height = mipSize(depth.desc, 0)
 			}
 			ps.depthFormat = gpuPixelFormat(depth.desc.Format)
-			a := desc.Send(sel("depthAttachment"))
-			a.Send(sel("setTexture:"), depth.object)
-			a.Send(sel("setLoadAction:"), gpuLoad(ds.DepthLoadOp, depthFresh))
-			a.Send(sel("setStoreAction:"), gpuStore(ds.DepthStoreOp, false))
-			clearDepth := float64(ds.ClearDepth)
-			if ds.DepthLoadOp != driver.GPULoadClear {
-				clearDepth = 1
+			if depth.desc.Format.IsDepth() {
+				a := desc.Send(sel("depthAttachment"))
+				a.Send(sel("setTexture:"), depth.object)
+				a.Send(sel("setLoadAction:"), gpuLoad(ds.DepthLoadOp, depthFresh))
+				a.Send(sel("setStoreAction:"), gpuStore(ds.DepthStoreOp, false))
+				clearDepth := float64(ds.ClearDepth)
+				if ds.DepthLoadOp != driver.GPULoadClear {
+					clearDepth = 1
+				}
+				a.Send(sel("setClearDepth:"), clearDepth)
 			}
-			a.Send(sel("setClearDepth:"), clearDepth)
-			if ps.depthFormat == mtlPixelFormatDepth32FloatStencil {
+			if depth.desc.Format.HasStencil() {
 				s := desc.Send(sel("stencilAttachment"))
 				s.Send(sel("setTexture:"), depth.object)
 				s.Send(sel("setLoadAction:"), gpuLoad(ds.StencilLoadOp, depthFresh))
@@ -2858,7 +2915,7 @@ func (r *gpuRender) command(ps *passState, c driver.GPUCommand) error {
 		}
 		ps.index, ps.indexOffset, ps.indexFormat = b, c.Offset, c.IndexFormat
 	case driver.GPUCmdSetStencilReference:
-		Msg(e, selSetStencilReferenceValue, uintptr(c.U0))
+		Msg(e, selSetStencilReferenceValue, uintptr(c.U0&0xFF))
 	case driver.GPUCmdSetBlendConstant:
 		e.Send(sel("setBlendColorRed:green:blue:alpha:"), c.F0, c.F1, c.F2, c.F3)
 	case driver.GPUCmdDraw, driver.GPUCmdDrawInstanced, driver.GPUCmdDrawIndexed, driver.GPUCmdDrawIndexedInstanced, driver.GPUCmdDrawIndirect, driver.GPUCmdDrawIndexedIndirect:

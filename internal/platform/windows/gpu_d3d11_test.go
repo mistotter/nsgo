@@ -279,8 +279,46 @@ func TestD3D11InputLayoutSamplerAndPipelineStates(t *testing.T) {
 		DepthWrite:   true,
 		DepthCompare: driver.GPUCompareLessEqual,
 	})
-	if dss.depthEnable != 1 || dss.depthWriteMask != d3d11DepthWriteMaskAll || dss.depthFunc != d3d11CompareLessEqual {
+	if dss.depthEnable != 1 || dss.depthWriteMask != d3d11DepthWriteMaskAll || dss.depthFunc != d3d11CompareLessEqual || dss.stencilEnable != 0 {
 		t.Errorf("dss = %+v", dss)
+	}
+
+	stencilDS := d3dDepthStencilDescriptor(&driver.GPUDepthStencilState{
+		Format:       driver.GPUFormatStencil8,
+		DepthWrite:   true,
+		DepthCompare: driver.GPUCompareLess,
+		StencilFront: driver.GPUStencilFaceState{
+			Compare:     driver.GPUCompareEqual,
+			FailOp:      driver.GPUStencilZero,
+			DepthFailOp: driver.GPUStencilInvert,
+			PassOp:      driver.GPUStencilIncrementClamp,
+		},
+		StencilBack: driver.GPUStencilFaceState{
+			Compare:     driver.GPUCompareNotEqual,
+			FailOp:      driver.GPUStencilDecrementClamp,
+			DepthFailOp: driver.GPUStencilIncrementWrap,
+			PassOp:      driver.GPUStencilDecrementWrap,
+		},
+		StencilReadMask:  0x0F,
+		StencilWriteMask: 0xF0,
+	})
+	if stencilDS.depthEnable != 0 || stencilDS.depthWriteMask != d3d11DepthWriteMaskZero || stencilDS.depthFunc != d3d11CompareAlways {
+		t.Errorf("FormatStencil8 must disable depth: %+v", stencilDS)
+	}
+	if stencilDS.stencilEnable != 1 || stencilDS.stencilReadMask != 0x0F || stencilDS.stencilWriteMask != 0xF0 {
+		t.Errorf("stencil masks/enable = %+v", stencilDS)
+	}
+	if stencilDS.frontFace != (d3d11DepthStencilOpDesc{d3d11StencilOpZero, d3d11StencilOpInvert, d3d11StencilOpIncrSat, d3d11CompareEqual}) {
+		t.Errorf("stencil front = %+v", stencilDS.frontFace)
+	}
+	if stencilDS.backFace != (d3d11DepthStencilOpDesc{d3d11StencilOpDecrSat, d3d11StencilOpIncr, d3d11StencilOpDecr, d3d11CompareNotEqual}) {
+		t.Errorf("stencil back = %+v", stencilDS.backFace)
+	}
+	if td, _, _, dsv := d3dTexture2DDescriptor(driver.GPUTextureDesc{Width: 16, Height: 16, Format: driver.GPUFormatStencil8, Usage: driver.GPUTextureRenderAttachment}); td.format != dxgiFmtD24UnormS8Uint || td.bindFlags != d3d11BindDepthStencil || dsv.format != dxgiFmtD24UnormS8Uint {
+		t.Errorf("FormatStencil8 texture desc = (%+v, %+v)", td, dsv)
+	}
+	if !d3d11FeaturesForFeatureLevel(d3dFeatureLevel11_0).StencilTest {
+		t.Error("d3d11FeaturesForFeatureLevel should report StencilTest")
 	}
 
 	bs := d3dBlendDescriptor([]driver.GPUColorTargetState{{

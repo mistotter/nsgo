@@ -110,6 +110,7 @@ func TestPreciseMath(t *testing.T) {
 // nsgotest.NoGPUCompute shows an app what an OpenGL ES 3.0 context without extensions does, but for what WebGL 2 lacks.
 func TestES3WithoutExtensionsIsTheTestedBaseline(t *testing.T) {
 	want := driver.BaselineGLES3GPUFeatures()
+	want.FormatUsages[driver.GPUFormatStencil8] = driver.GPUFormatRenderable | driver.GPUFormatMultisampled
 	if got := FormatUsages(nil, 3, 0, true); !maps.Equal(got, want.FormatUsages) {
 		t.Errorf("FormatUsages = %v, want %v", got, want.FormatUsages)
 	}

@@ -56,6 +56,7 @@ const (
 	glRenderbuffer          uint32 = 0x8D41
 	glColorAttachment0      uint32 = 0x8CE0
 	glDepthAttachment       uint32 = 0x8D00
+	glStencilAttachment     uint32 = 0x8D20
 	glDepthStencilAttach    uint32 = 0x821A
 	glColorBufferBit        uint32 = 0x4000
 	glDepthBufferBit        uint32 = 0x0100
@@ -97,9 +98,17 @@ const (
 	glBack                  uint32 = 0x0405
 	glCullFaceEnable        uint32 = 0x0B44
 	glDepthTest             uint32 = 0x0B71
+	glStencilTest           uint32 = 0x0B90
 	glScissorTest           uint32 = 0x0C11
 	glBlendEnable           uint32 = 0x0BE2
 	glPolygonOffsetFill     uint32 = 0x8037
+	glKeep                  uint32 = 0x1E00
+	glReplace               uint32 = 0x1E01
+	glIncr                  uint32 = 0x1E02
+	glDecr                  uint32 = 0x1E03
+	glInvert                uint32 = 0x150A
+	glIncrWrap              uint32 = 0x8507
+	glDecrWrap              uint32 = 0x8508
 	glNever                 uint32 = 0x0200
 	glLess                  uint32 = 0x0201
 	glEqual                 uint32 = 0x0202
@@ -173,6 +182,7 @@ const (
 	glDepthComponent24      uint32 = 0x81A6
 	glDepth24Stencil8       uint32 = 0x88F0
 	glDepthComponent32F     uint32 = 0x8CAC
+	glStencilIndex8         uint32 = 0x8D48
 	glVertexShader          uint32 = 0x8B31
 	glFragmentShader        uint32 = 0x8B30
 	glCompileStatus         uint32 = 0x8B81
@@ -268,6 +278,8 @@ func glFormatInfo(f driver.GPUTextureFormat) glTextureFormatInfo {
 		return glTextureFormatInfo{glDepth24Stencil8, glDepthStencilEnum, glUnsignedInt248, 4, true, true, false}
 	case driver.GPUFormatDepth32Float:
 		return glTextureFormatInfo{glDepthComponent32F, glDepthComponent, glFloat, 4, true, false, false}
+	case driver.GPUFormatStencil8:
+		return glTextureFormatInfo{glStencilIndex8, 0, 0, 1, false, true, false}
 	default:
 		// RGBA8Unorm and BGRA8Unorm both map to RGBA8 in WebGL 2.
 		return glTextureFormatInfo{glRGBA8, glRGBA, glUnsignedByte, 4, false, false, false}
@@ -395,6 +407,36 @@ func glCompareFunc(c driver.GPUCompareFunc) uint32 {
 		return glAlways
 	default:
 		return glLess
+	}
+}
+
+func glStencilCompareFunc(c driver.GPUCompareFunc) uint32 {
+	if c == driver.GPUCompareUndefined {
+		return glAlways
+	}
+	return glCompareFunc(c)
+}
+
+func glStencilOp(op driver.GPUStencilOperation) uint32 {
+	switch op {
+	case driver.GPUStencilKeep:
+		return glKeep
+	case driver.GPUStencilZero:
+		return glZero
+	case driver.GPUStencilReplace:
+		return glReplace
+	case driver.GPUStencilInvert:
+		return glInvert
+	case driver.GPUStencilIncrementClamp:
+		return glIncr
+	case driver.GPUStencilDecrementClamp:
+		return glDecr
+	case driver.GPUStencilIncrementWrap:
+		return glIncrWrap
+	case driver.GPUStencilDecrementWrap:
+		return glDecrWrap
+	default:
+		return glKeep
 	}
 }
 
@@ -996,6 +1038,7 @@ func (e gl2Extensions) features(anisotropy, timerQueries bool) driver.GPUFeature
 		TextureCompressionETC2: e.compETC,
 		TextureCompressionASTC: e.compASTC,
 		FormatUsages:           e.formatUsages(),
+		StencilTest:            true,
 	}
 	// If only a subset of BC extensions is present (for instance S3TC without BPTC), enumerate the exact supported compressed formats.
 	if !(bcAll && e.compRGTC) && (e.compS3TC || e.compS3TCSRGB || e.compBPTC || e.compRGTC) {
@@ -1046,6 +1089,7 @@ func (e gl2Extensions) formatUsages() map[driver.GPUTextureFormat]driver.GPUForm
 		driver.GPUFormatRG11B10Float:   rg11b10,
 		driver.GPUFormatR32Float:       float32,
 		driver.GPUFormatRGBA32Float:    float32,
+		driver.GPUFormatStencil8:       driver.GPUFormatRenderable | driver.GPUFormatMultisampled,
 		driver.GPUFormatR16Float:       rg11b10,
 		driver.GPUFormatRG16Float:      rg11b10,
 	}

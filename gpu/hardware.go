@@ -69,8 +69,8 @@ func NewHardwareRendererFromConfig(width, height int, cfg HardwareRendererConfig
 	if width <= 0 || height <= 0 {
 		return nil, Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("renderer size %dx%d must be positive", width, height)}
 	}
-	if cfg.DepthFormat != FormatUndefined && !cfg.DepthFormat.IsDepth() {
-		return nil, Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("%s is not a depth format", cfg.DepthFormat)}
+	if cfg.DepthFormat != FormatUndefined && !cfg.DepthFormat.IsDepthStencil() {
+		return nil, Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("%s is not a depth or stencil format", cfg.DepthFormat)}
 	}
 	host, ok := driver.GPUHeadlessHost.(driver.GPUHeadlessMaker)
 	if !ok {

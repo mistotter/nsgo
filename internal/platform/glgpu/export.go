@@ -20,12 +20,15 @@ const (
 	GLUnsignedInt2101010 = gpuGLUnsignedInt2101010R
 
 	GLFramebuffer         = gpuGLFramebuffer
+	GLRenderbuffer        = gpuGLRenderbuffer
 	GLReadFramebuffer     = gpuGLReadFramebuffer
 	GLDrawFramebuffer     = gpuGLDrawFramebuffer
 	GLFramebufferBinding  = gpuGLFramebufferBinding
 	GLColorAttachment0    = gpuGLColorAttachment0
 	GLDepthAttachment     = gpuGLDepthAttachment
+	GLStencilAttachment   = gpuGLStencilAttachment
 	GLDepthStencilAttach  = gpuGLDepthStencilAttach
+	GLStencilIndex8       = gpuGLStencilIndex8
 	GLFramebufferComplete = gpuGLFramebufferComplete
 	GLColorBufferBit      = gpuGLColorBufferBit
 

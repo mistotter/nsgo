@@ -77,3 +77,12 @@ func TestHeadlessGLCopiesEveryLayer(t *testing.T) {
 		})
 	}
 }
+
+// TestHeadlessGLStencil holds OpenGL and OpenGL ES to the software device on pipeline stencil testing and FormatStencil8 (#5791).
+func TestHeadlessGLStencil(t *testing.T) {
+	for name, forceES := range map[string]bool{"opengl": false, "opengles": true} {
+		t.Run(name, func(t *testing.T) {
+			gputest.CheckStencil(t, newTestGLRenderer(t, gputest.Width, gputest.Height, forceES))
+		})
+	}
+}

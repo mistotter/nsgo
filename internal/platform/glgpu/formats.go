@@ -2,7 +2,7 @@ package glgpu
 
 import "github.com/nsgo-dev/nsgo/internal/driver"
 
-// FormatUsages is what a context does with the extended formats, by its extensions and version. Stencil8 is left out, because no attachment here is stencil alone, and so are 4x attachments of the float and 16-bit formats, which a context may refuse.
+// FormatUsages is what a context does with the extended formats, by its extensions and version. 4x attachments of the float and 16-bit formats are left out, because a context may refuse them.
 func FormatUsages(exts map[string]bool, major, minor int32, es bool) map[driver.GPUTextureFormat]driver.GPUFormatUsage {
 	const all = driver.GPUFormatSampled | driver.GPUFormatFilterable | driver.GPUFormatRenderable | driver.GPUFormatBlendable
 	float32, rg11b10 := all, all
@@ -24,6 +24,7 @@ func FormatUsages(exts map[string]bool, major, minor int32, es bool) map[driver.
 		driver.GPUFormatRG11B10Float:   rg11b10,
 		driver.GPUFormatR32Float:       float32,
 		driver.GPUFormatRGBA32Float:    float32,
+		driver.GPUFormatStencil8:       driver.GPUFormatRenderable | driver.GPUFormatMultisampled,
 		// OpenGL ES draws to half floats where it does to RG11B10Float.
 		driver.GPUFormatR16Float:  rg11b10,
 		driver.GPUFormatRG16Float: rg11b10,

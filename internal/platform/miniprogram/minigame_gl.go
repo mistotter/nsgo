@@ -704,6 +704,8 @@ func (sg *screenWebGL) size(t *glTarget, w, h int, format driver.GPUTextureForma
 		storage, attachment = "DEPTH24_STENCIL8", "DEPTH_STENCIL_ATTACHMENT"
 	case driver.GPUFormatDepth32Float:
 		storage, attachment = "DEPTH_COMPONENT32F", "DEPTH_ATTACHMENT"
+	case driver.GPUFormatStencil8:
+		storage, attachment = "STENCIL_INDEX8", "STENCIL_ATTACHMENT"
 	}
 	if storage != "" {
 		if !t.depth.Truthy() {

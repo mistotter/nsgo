@@ -38,6 +38,7 @@ type glGPUView struct {
 	hdrFBO        uint32
 	hdrTex        uint32
 	hdrDepth      uint32
+	hdrDepthIsRB  bool
 	hdrFmt        driver.GPUTextureFormat
 	hdrDepthFmt   driver.GPUTextureFormat
 	hdrW, hdrH    int
@@ -81,6 +82,7 @@ var (
 	glGenRenderbuffers                func(n int32, out *uint32)
 	glDeleteRenderbuffers             func(n int32, ids *uint32)
 	glBindRenderbuffer                func(target, id uint32)
+	glRenderbufferStorage             func(target, internalFormat uint32, width, height int32)
 	glRenderbufferStorageMultisample  func(target uint32, samples int32, internalFormat uint32, width, height int32)
 	glFramebufferRenderbuffer         func(target, attachment, renderbufferTarget, renderbuffer uint32)
 	glDrawBuffers                     func(n int32, bufs *uint32)
@@ -95,6 +97,9 @@ var (
 	glFrontFace                       func(mode uint32)
 	glDepthMask                       func(flag uint8)
 	glDepthFunc                       func(fn uint32)
+	glStencilFuncSeparate             func(face, fn uint32, ref int32, mask uint32)
+	glStencilOpSeparate               func(face, sfail, dpfail, dppass uint32)
+	glStencilMaskSeparate             func(face, mask uint32)
 	glPolygonOffset                   func(factor, units float32)
 	glColorMask                       func(r, g, b, a uint8)
 	glBlendFuncSeparate               func(srcRGB, dstRGB, srcA, dstA uint32)
@@ -242,6 +247,7 @@ func loadGPUFuncs() bool {
 			opt(&glGenRenderbuffers, "glGenRenderbuffers")
 			opt(&glDeleteRenderbuffers, "glDeleteRenderbuffers")
 			opt(&glBindRenderbuffer, "glBindRenderbuffer")
+			opt(&glRenderbufferStorage, "glRenderbufferStorage")
 			opt(&glRenderbufferStorageMultisample, "glRenderbufferStorageMultisample")
 			opt(&glFramebufferRenderbuffer, "glFramebufferRenderbuffer")
 			fn(&glDrawBuffers, "glDrawBuffers")
@@ -256,6 +262,9 @@ func loadGPUFuncs() bool {
 			fn(&glFrontFace, "glFrontFace")
 			fn(&glDepthMask, "glDepthMask")
 			fn(&glDepthFunc, "glDepthFunc")
+			fn(&glStencilFuncSeparate, "glStencilFuncSeparate")
+			fn(&glStencilOpSeparate, "glStencilOpSeparate")
+			fn(&glStencilMaskSeparate, "glStencilMaskSeparate")
 			fn(&glPolygonOffset, "glPolygonOffset")
 			fn(&glColorMask, "glColorMask")
 			fn(&glBlendFuncSeparate, "glBlendFuncSeparate")
@@ -563,6 +572,11 @@ func (e epoxyGL) BindRenderbuffer(target, id uint32) {
 		glBindRenderbuffer(target, id)
 	}
 }
+func (e epoxyGL) RenderbufferStorage(target, internalFormat uint32, width, height int32) {
+	if glRenderbufferStorage != nil {
+		glRenderbufferStorage(target, internalFormat, width, height)
+	}
+}
 func (e epoxyGL) RenderbufferStorageMultisample(target uint32, samples int32, internalFormat uint32, width, height int32) {
 	if glRenderbufferStorageMultisample != nil {
 		glRenderbufferStorageMultisample(target, samples, internalFormat, width, height)
@@ -605,13 +619,22 @@ func (e epoxyGL) DepthRangef(near, far float32) {
 		glDepthRangef(near, far)
 	}
 }
-func (e epoxyGL) Enable(cap uint32)                   { glEnable(cap) }
-func (e epoxyGL) Disable(cap uint32)                  { glDisable(cap) }
-func (e epoxyGL) Scissor(x, y, width, height int32)   { glScissor(x, y, width, height) }
-func (e epoxyGL) CullFace(mode uint32)                { glCullFace(mode) }
-func (e epoxyGL) FrontFace(mode uint32)               { glFrontFace(mode) }
-func (e epoxyGL) DepthMask(flag bool)                 { glDepthMask(boolU8(flag)) }
-func (e epoxyGL) DepthFunc(fn uint32)                 { glDepthFunc(fn) }
+func (e epoxyGL) Enable(cap uint32)                 { glEnable(cap) }
+func (e epoxyGL) Disable(cap uint32)                { glDisable(cap) }
+func (e epoxyGL) Scissor(x, y, width, height int32) { glScissor(x, y, width, height) }
+func (e epoxyGL) CullFace(mode uint32)              { glCullFace(mode) }
+func (e epoxyGL) FrontFace(mode uint32)             { glFrontFace(mode) }
+func (e epoxyGL) DepthMask(flag bool)               { glDepthMask(boolU8(flag)) }
+func (e epoxyGL) DepthFunc(fn uint32)               { glDepthFunc(fn) }
+func (e epoxyGL) StencilFuncSeparate(face, fn uint32, ref int32, mask uint32) {
+	glStencilFuncSeparate(face, fn, ref, mask)
+}
+func (e epoxyGL) StencilOpSeparate(face, sfail, dpfail, dppass uint32) {
+	glStencilOpSeparate(face, sfail, dpfail, dppass)
+}
+func (e epoxyGL) StencilMaskSeparate(face, mask uint32) {
+	glStencilMaskSeparate(face, mask)
+}
 func (e epoxyGL) PolygonOffset(factor, units float32) { glPolygonOffset(factor, units) }
 func (e epoxyGL) ColorMask(r, g, b, a bool) {
 	glColorMask(boolU8(r), boolU8(g), boolU8(b), boolU8(a))
@@ -920,8 +943,8 @@ func (w *window) setGPU(v *view, cfg driver.GPUViewConfig) {
 			const both = 1 | 2 // GDK_GL_API_GL | GDK_GL_API_GLES
 			gtkGLAreaSetAllowedAPIs(g.area, both)
 		}
-		gtkGLAreaSetHasDepthBuffer(g.area, boolInt(cfg.DepthFormat != driver.GPUFormatUndefined))
-		gtkGLAreaSetHasStencilBuffer(g.area, boolInt(cfg.DepthFormat == driver.GPUFormatDepth24PlusStencil8))
+		gtkGLAreaSetHasDepthBuffer(g.area, boolInt(cfg.DepthFormat.IsDepth()))
+		gtkGLAreaSetHasStencilBuffer(g.area, boolInt(cfg.DepthFormat.HasStencil()))
 		// Keep the last rendered framebuffer across HUD/window repaints; SubmitGPU calls gtk_gl_area_queue_render for each frame that presents to the swapchain.
 		gtkGLAreaSetAutoRender(g.area, 0)
 		// Connect signals before parenting g.area so a realize firing synchronously inside hostUnder on an already-realized view is never missed.
@@ -935,8 +958,8 @@ func (w *window) setGPU(v *view, cfg driver.GPUViewConfig) {
 	}
 	prevCfg := v.gpu.cfg
 	v.gpu.cfg = cfg
-	gtkGLAreaSetHasDepthBuffer(v.gpu.area, boolInt(cfg.DepthFormat != driver.GPUFormatUndefined))
-	gtkGLAreaSetHasStencilBuffer(v.gpu.area, boolInt(cfg.DepthFormat == driver.GPUFormatDepth24PlusStencil8))
+	gtkGLAreaSetHasDepthBuffer(v.gpu.area, boolInt(cfg.DepthFormat.IsDepth()))
+	gtkGLAreaSetHasStencilBuffer(v.gpu.area, boolInt(cfg.DepthFormat.HasStencil()))
 	scaleChanged := prevCfg.ResolutionScale != cfg.ResolutionScale
 	if prevCfg.SampleCount != cfg.SampleCount || prevCfg.DepthFormat != cfg.DepthFormat || prevCfg.ColorFormat != cfg.ColorFormat || scaleChanged {
 		if scaleChanged && v.gpu.realized {
@@ -1239,6 +1262,7 @@ func (w *window) initGPUContext(v *view, g *glGPUView, context uintptr) bool {
 		TextureCompressionASTC: astc,
 		CompressedFormats:      compFormats,
 		FormatUsages:           glgpu.FormatUsages(exts, major, minor, es),
+		StencilTest:            true,
 	}
 	importer := newEGLImporter()
 	feat.ImportDMABuf = importer != nil
@@ -1391,6 +1415,7 @@ func glAdapterInfo(es bool) driver.GPUAdapterInfo {
 func (g *glGPUView) releaseHDRTarget() {
 	if g.ctx == nil {
 		g.hdrFBO, g.hdrTex, g.hdrDepth, g.hdrW, g.hdrH = 0, 0, 0, 0, 0
+		g.hdrDepthIsRB = false
 		g.hdrFmt, g.hdrDepthFmt = driver.GPUFormatUndefined, driver.GPUFormatUndefined
 		return
 	}
@@ -1403,8 +1428,13 @@ func (g *glGPUView) releaseHDRTarget() {
 		g.hdrTex = 0
 	}
 	if g.hdrDepth != 0 {
-		g.ctx.GL().DeleteTexture(g.hdrDepth)
+		if g.hdrDepthIsRB {
+			g.ctx.GL().DeleteRenderbuffer(g.hdrDepth)
+		} else {
+			g.ctx.GL().DeleteTexture(g.hdrDepth)
+		}
 		g.hdrDepth = 0
+		g.hdrDepthIsRB = false
 	}
 	g.hdrW, g.hdrH = 0, 0
 	g.hdrFmt, g.hdrDepthFmt = driver.GPUFormatUndefined, driver.GPUFormatUndefined
@@ -1418,7 +1448,7 @@ func (g *glGPUView) ensureSwapTarget(dw, dh int, needOffscreen bool) uint32 {
 		return 0
 	}
 	depthFmt := g.cfg.DepthFormat
-	if !depthFmt.IsDepth() {
+	if !depthFmt.IsDepthStencil() {
 		depthFmt = driver.GPUFormatUndefined
 	}
 	if g.hdrFBO != 0 && g.hdrW == dw && g.hdrH == dh && g.hdrFmt == g.surfaceFormat && g.hdrDepthFmt == depthFmt {
@@ -1441,18 +1471,29 @@ func (g *glGPUView) ensureSwapTarget(dw, dh int, needOffscreen bool) uint32 {
 		return 0
 	}
 
-	var depthTex uint32
+	var depthObj uint32
+	var depthIsRB bool
 	if depthFmt != driver.GPUFormatUndefined {
-		dInternal, dPixel, dType, _, dok := glgpu.TextureFormatInfo(depthFmt)
-		if dok {
-			depthTex = gl.GenTexture()
-			gl.BindTexture(glgpu.GLTexture2D, depthTex)
+		if depthFmt == driver.GPUFormatStencil8 {
+			depthObj = gl.GenRenderbuffer()
+			depthIsRB = true
+			gl.BindRenderbuffer(glgpu.GLRenderbuffer, depthObj)
+			gl.RenderbufferStorage(glgpu.GLRenderbuffer, glgpu.GLStencilIndex8, int32(dw), int32(dh))
+			gl.BindRenderbuffer(glgpu.GLRenderbuffer, 0)
+			if g.ctx.RanOutOfMemory() {
+				gl.DeleteRenderbuffer(depthObj)
+				gl.DeleteTexture(tex)
+				return 0
+			}
+		} else if dInternal, dPixel, dType, _, dok := glgpu.TextureFormatInfo(depthFmt); dok {
+			depthObj = gl.GenTexture()
+			gl.BindTexture(glgpu.GLTexture2D, depthObj)
 			gl.TexImage2D(glgpu.GLTexture2D, 0, dInternal, int32(dw), int32(dh), 0, dPixel, dType, nil)
 			gl.TexParameteri(glgpu.GLTexture2D, glgpu.GLTextureMinFit, glgpu.GLNearest)
 			gl.TexParameteri(glgpu.GLTexture2D, glgpu.GLTextureMagFit, glgpu.GLNearest)
 			gl.BindTexture(glgpu.GLTexture2D, 0)
 			if g.ctx.RanOutOfMemory() {
-				gl.DeleteTexture(depthTex)
+				gl.DeleteTexture(depthObj)
 				gl.DeleteTexture(tex)
 				return 0
 			}
@@ -1462,25 +1503,34 @@ func (g *glGPUView) ensureSwapTarget(dw, dh int, needOffscreen bool) uint32 {
 	fbo := gl.GenFramebuffer()
 	gl.BindFramebuffer(glgpu.GLFramebuffer, fbo)
 	gl.FramebufferTexture2D(glgpu.GLFramebuffer, glgpu.GLColorAttachment0, glgpu.GLTexture2D, tex, 0)
-	if depthTex != 0 {
-		attach := uint32(glgpu.GLDepthAttachment)
-		if depthFmt == driver.GPUFormatDepth24PlusStencil8 {
-			attach = glgpu.GLDepthStencilAttach
+	if depthObj != 0 {
+		if depthIsRB {
+			gl.FramebufferRenderbuffer(glgpu.GLFramebuffer, glgpu.GLStencilAttachment, glgpu.GLRenderbuffer, depthObj)
+		} else {
+			attach := uint32(glgpu.GLDepthAttachment)
+			if depthFmt == driver.GPUFormatDepth24PlusStencil8 {
+				attach = glgpu.GLDepthStencilAttach
+			}
+			gl.FramebufferTexture2D(glgpu.GLFramebuffer, attach, glgpu.GLTexture2D, depthObj, 0)
 		}
-		gl.FramebufferTexture2D(glgpu.GLFramebuffer, attach, glgpu.GLTexture2D, depthTex, 0)
 	}
 	if gl.CheckFramebufferStatus(glgpu.GLFramebuffer) != glgpu.GLFramebufferComplete {
 		gl.BindFramebuffer(glgpu.GLFramebuffer, 0)
 		gl.DeleteFramebuffer(fbo)
-		if depthTex != 0 {
-			gl.DeleteTexture(depthTex)
+		if depthObj != 0 {
+			if depthIsRB {
+				gl.DeleteRenderbuffer(depthObj)
+			} else {
+				gl.DeleteTexture(depthObj)
+			}
 		}
 		gl.DeleteTexture(tex)
 		return 0
 	}
 	g.hdrFBO = fbo
 	g.hdrTex = tex
-	g.hdrDepth = depthTex
+	g.hdrDepth = depthObj
+	g.hdrDepthIsRB = depthIsRB
 	g.hdrFmt = g.surfaceFormat
 	g.hdrDepthFmt = depthFmt
 	g.hdrW, g.hdrH = dw, dh
@@ -1543,6 +1593,7 @@ func (w *window) loseGPU(v *view, g *glGPUView, reason driver.GPUDeviceLostReaso
 	completeGPUFrames(frames)
 	g.hasRendered = false
 	g.hdrFBO, g.hdrTex, g.hdrDepth, g.hdrW, g.hdrH = 0, 0, 0, 0, 0
+	g.hdrDepthIsRB = false
 	g.hdrFmt, g.hdrDepthFmt = driver.GPUFormatUndefined, driver.GPUFormatUndefined
 	g.msaa.Reset()
 	g.resetStatus = nil

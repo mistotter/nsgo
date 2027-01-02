@@ -35,6 +35,7 @@ type headlessGPU struct {
 	dpy, ctx, pbuffer uintptr
 	gl                *glgpu.Context
 	fbo, color, depth uint32
+	depthIsRB         bool
 	msaa              glgpu.SwapchainMSAA
 	width, height     int32
 	lost              bool // whether it reported GPUEventDeviceLost
@@ -353,6 +354,7 @@ func (h *headlessGPU) start(cfg driver.GPUViewConfig, opts headlessOptions) erro
 		TextureCompressionASTC: astc,
 		CompressedFormats:      compFormats,
 		FormatUsages:           glgpu.FormatUsages(exts, major, minor, es),
+		StencilTest:            true,
 	}
 	importer := newEGLImporter()
 	feat.ImportDMABuf = importer != nil
@@ -443,7 +445,17 @@ func (h *headlessGPU) makeSurface(cfg driver.GPUViewConfig) error {
 	h.fbo = gl.GenFramebuffer()
 	gl.BindFramebuffer(glgpu.GLFramebuffer, h.fbo)
 	gl.FramebufferTexture2D(glgpu.GLFramebuffer, glgpu.GLColorAttachment0, glgpu.GLTexture2D, h.color, 0)
-	if depth.IsDepth() {
+	if depth == driver.GPUFormatStencil8 {
+		h.depth = gl.GenRenderbuffer()
+		h.depthIsRB = true
+		gl.BindRenderbuffer(glgpu.GLRenderbuffer, h.depth)
+		gl.RenderbufferStorage(glgpu.GLRenderbuffer, glgpu.GLStencilIndex8, h.width, h.height)
+		gl.BindRenderbuffer(glgpu.GLRenderbuffer, 0)
+		if err := outOfMemory(); err != nil {
+			return err
+		}
+		gl.FramebufferRenderbuffer(glgpu.GLFramebuffer, glgpu.GLStencilAttachment, glgpu.GLRenderbuffer, h.depth)
+	} else if depth.IsDepth() {
 		h.depth = texture(depth)
 		if err := outOfMemory(); err != nil {
 			return err
@@ -473,9 +485,14 @@ func (h *headlessGPU) stop() {
 		if h.fbo != 0 {
 			gl.DeleteFramebuffer(h.fbo)
 		}
-		for _, t := range []uint32{h.color, h.depth} {
-			if t != 0 {
-				gl.DeleteTexture(t)
+		if h.color != 0 {
+			gl.DeleteTexture(h.color)
+		}
+		if h.depth != 0 {
+			if h.depthIsRB {
+				gl.DeleteRenderbuffer(h.depth)
+			} else {
+				gl.DeleteTexture(h.depth)
 			}
 		}
 		h.gl = nil

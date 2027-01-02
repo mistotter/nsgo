@@ -21,6 +21,9 @@ func TestDescriptorMappingsAndPixelHelpers(t *testing.T) {
 	if fi := glFormatInfo(driver.GPUFormatDepth24PlusStencil8); !fi.IsDepth || !fi.HasStencil || fi.InternalFormat != glDepth24Stencil8 {
 		t.Errorf("glFormatInfo(Depth24PlusStencil8) = %+v", fi)
 	}
+	if fi := glFormatInfo(driver.GPUFormatStencil8); fi.IsDepth || !fi.HasStencil || fi.InternalFormat != glStencilIndex8 {
+		t.Errorf("glFormatInfo(Stencil8) = %+v", fi)
+	}
 	if fi := glFormatInfo(driver.GPUFormatRGBA16Float); fi.IsDepth || fi.InternalFormat != glRGBA16F || fi.Type != glHalfFloat {
 		t.Errorf("glFormatInfo(RGBA16Float) = %+v", fi)
 	}
@@ -656,6 +659,8 @@ func TestCompileWebGL2ShadersCachedArtifactsFastPath(t *testing.T) {
 func TestFeaturesWithoutExtensionsAreTheTestedBaseline(t *testing.T) {
 	want := driver.BaselineGLES3GPUFeatures()
 	want.IndirectFirstInstance = true // The backend reads the arguments, where OpenGL ES 3.0 cannot.
+	want.StencilTest = true           // WebGL 2 supports stencil testing; Android's Java runtime does not yet.
+	want.FormatUsages[driver.GPUFormatStencil8] = driver.GPUFormatRenderable | driver.GPUFormatMultisampled
 	if got := (gl2Extensions{}).features(false, false); !reflect.DeepEqual(got, want) {
 		t.Errorf("a context without extensions has %+v\nwant %+v; change driver.BaselineGLES3GPUFeatures with the backend", got, want)
 	}

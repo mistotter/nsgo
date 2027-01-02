@@ -219,6 +219,8 @@ func wgslTextureFormat(f driver.GPUTextureFormat) string {
 		return "depth24plus-stencil8"
 	case driver.GPUFormatDepth32Float:
 		return "depth32float"
+	case driver.GPUFormatStencil8:
+		return "stencil8"
 	default:
 		return "rgba8unorm"
 	}
@@ -278,6 +280,8 @@ func driverFormatFromWebGPU(s string) driver.GPUTextureFormat {
 		return driver.GPUFormatDepth24PlusStencil8
 	case "depth32float":
 		return driver.GPUFormatDepth32Float
+	case "stencil8":
+		return driver.GPUFormatStencil8
 	default:
 		return driver.GPUFormatRGBA8Unorm
 	}
@@ -342,6 +346,73 @@ func webgpuCompareFunc(c driver.GPUCompareFunc) string {
 	default:
 		return "less"
 	}
+}
+
+func webgpuStencilCompareFunc(c driver.GPUCompareFunc) string {
+	if c == driver.GPUCompareUndefined {
+		return "always"
+	}
+	return webgpuCompareFunc(c)
+}
+
+func webgpuStencilOp(op driver.GPUStencilOperation) string {
+	switch op {
+	case driver.GPUStencilKeep:
+		return "keep"
+	case driver.GPUStencilZero:
+		return "zero"
+	case driver.GPUStencilReplace:
+		return "replace"
+	case driver.GPUStencilInvert:
+		return "invert"
+	case driver.GPUStencilIncrementClamp:
+		return "increment-clamp"
+	case driver.GPUStencilDecrementClamp:
+		return "decrement-clamp"
+	case driver.GPUStencilIncrementWrap:
+		return "increment-wrap"
+	case driver.GPUStencilDecrementWrap:
+		return "decrement-wrap"
+	default:
+		return "keep"
+	}
+}
+
+func webgpuStencilFaceState(f driver.GPUStencilFaceState) map[string]any {
+	return map[string]any{
+		"compare":     webgpuStencilCompareFunc(f.Compare),
+		"failOp":      webgpuStencilOp(f.FailOp),
+		"depthFailOp": webgpuStencilOp(f.DepthFailOp),
+		"passOp":      webgpuStencilOp(f.PassOp),
+	}
+}
+
+func webgpuDepthStencilState(ds *driver.GPUDepthStencilState, defaultFormat string) map[string]any {
+	dfStr := defaultFormat
+	if ds.Format.IsDepthStencil() {
+		dfStr = wgslTextureFormat(ds.Format)
+	}
+	if dfStr == "" {
+		dfStr = "depth24plus"
+	}
+	state := map[string]any{
+		"format": dfStr,
+	}
+	if dfStr != "stencil8" {
+		state["depthWriteEnabled"] = ds.DepthWrite
+		state["depthCompare"] = webgpuCompareFunc(ds.DepthCompare)
+		state["depthBias"] = int(ds.DepthBias)
+		state["depthBiasSlopeScale"] = float64(ds.DepthBiasSlopeScale)
+	} else {
+		state["depthWriteEnabled"] = false
+	}
+	if ds.UsesStencilTest() {
+		state["stencilFront"] = webgpuStencilFaceState(ds.StencilFront)
+		state["stencilBack"] = webgpuStencilFaceState(ds.StencilBack)
+		state["stencilReadMask"] = int(ds.EffectiveStencilReadMask())
+		state["stencilWriteMask"] = int(ds.EffectiveStencilWriteMask())
+	}
+	return state
 }
 
 func webgpuVertexFormat(f driver.GPUVertexFormat) string {

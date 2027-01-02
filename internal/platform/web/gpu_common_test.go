@@ -85,6 +85,7 @@ func TestWebGPUDescriptorMappings(t *testing.T) {
 		{driver.GPUFormatDepth24Plus, "depth24plus"},
 		{driver.GPUFormatDepth24PlusStencil8, "depth24plus-stencil8"},
 		{driver.GPUFormatDepth32Float, "depth32float"},
+		{driver.GPUFormatStencil8, "stencil8"},
 		{driver.GPUFormatBC1RGBAUnorm, "bc1-rgba-unorm"},
 		{driver.GPUFormatBC1RGBAUnormSRGB, "bc1-rgba-unorm-srgb"},
 		{driver.GPUFormatBC3RGBAUnorm, "bc3-rgba-unorm"},
@@ -138,6 +139,47 @@ func TestWebGPUDescriptorMappings(t *testing.T) {
 	// Vertex formats, topology, cull, blend, compare, lost reason.
 	if got := webgpuVertexFormat(driver.GPUVertexFloat32x3); got != "float32x3" {
 		t.Errorf("webgpuVertexFormat = %q", got)
+	}
+
+	// Stencil operations and DepthStencilState mapping (including stencil8 disabling depth).
+	for _, tc := range []struct {
+		op   driver.GPUStencilOperation
+		want string
+	}{
+		{driver.GPUStencilKeep, "keep"},
+		{driver.GPUStencilZero, "zero"},
+		{driver.GPUStencilReplace, "replace"},
+		{driver.GPUStencilInvert, "invert"},
+		{driver.GPUStencilIncrementClamp, "increment-clamp"},
+		{driver.GPUStencilDecrementClamp, "decrement-clamp"},
+		{driver.GPUStencilIncrementWrap, "increment-wrap"},
+		{driver.GPUStencilDecrementWrap, "decrement-wrap"},
+	} {
+		if got := webgpuStencilOp(tc.op); got != tc.want {
+			t.Errorf("webgpuStencilOp(%d) = %q, want %q", tc.op, got, tc.want)
+		}
+	}
+	stOnly := webgpuDepthStencilState(&driver.GPUDepthStencilState{
+		Format:           driver.GPUFormatStencil8,
+		DepthWrite:       true,
+		DepthCompare:     driver.GPUCompareLess,
+		StencilFront:     driver.GPUStencilFaceState{Compare: driver.GPUCompareEqual, PassOp: driver.GPUStencilReplace},
+		StencilBack:      driver.GPUStencilFaceState{FailOp: driver.GPUStencilInvert},
+		StencilReadMask:  0x0F,
+		StencilWriteMask: 0,
+	}, "depth24plus")
+	if stOnly["format"] != "stencil8" || stOnly["depthWriteEnabled"] != false {
+		t.Errorf("stencil8 depthStencil = %+v", stOnly)
+	}
+	if _, hasDepthCompare := stOnly["depthCompare"]; hasDepthCompare {
+		t.Errorf("stencil8 must omit depthCompare, got %+v", stOnly)
+	}
+	if stOnly["stencilReadMask"] != 0x0F || stOnly["stencilWriteMask"] != 0xFF {
+		t.Errorf("stencil masks = %+v", stOnly)
+	}
+	backFace := stOnly["stencilBack"].(map[string]any)
+	if backFace["compare"] != "always" || backFace["failOp"] != "invert" {
+		t.Errorf("stencilBack = %+v", backFace)
 	}
 	if got := webgpuVertexFormat(driver.GPUVertexUnorm8x4); got != "unorm8x4" {
 		t.Errorf("webgpuVertexFormat unorm8x4 = %q", got)

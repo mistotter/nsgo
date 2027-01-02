@@ -125,6 +125,7 @@ const (
 	gpuGLDepthComponent24  = 0x81A6
 	gpuGLDepth24Stencil8   = 0x88F0
 	gpuGLDepthComponent32F = 0x8CAC
+	gpuGLStencilIndex8     = 0x8D48
 
 	// Framebuffers and renderbuffers.
 	gpuGLFramebuffer         = 0x8D40
@@ -153,13 +154,24 @@ const (
 	// Rasterizer, depth, stencil, scissor, and blending.
 	gpuGLCullFace          = 0x0B44
 	gpuGLDepthTest         = 0x0B71
+	gpuGLStencilTest       = 0x0B90
 	gpuGLBlend             = 0x0BE2
 	gpuGLScissorTest       = 0x0C11
 	gpuGLPolygonOffsetFill = 0x8037
 	gpuGLFront             = 0x0404
 	gpuGLBack              = 0x0405
+	gpuGLFrontAndBack      = 0x0408
 	gpuGLCW                = 0x0900
 	gpuGLCCW               = 0x0901
+
+	// Stencil operations.
+	gpuGLKeep     = 0x1E00
+	gpuGLReplace  = 0x1E01
+	gpuGLIncr     = 0x1E02
+	gpuGLDecr     = 0x1E03
+	gpuGLInvert   = 0x150A
+	gpuGLIncrWrap = 0x8507
+	gpuGLDecrWrap = 0x8508
 
 	// Compare functions.
 	gpuGLNever    = 0x0200
@@ -295,6 +307,7 @@ type glAPI interface {
 	GenRenderbuffer() uint32
 	DeleteRenderbuffer(id uint32)
 	BindRenderbuffer(target, id uint32)
+	RenderbufferStorage(target, internalFormat uint32, width, height int32)
 	RenderbufferStorageMultisample(target uint32, samples int32, internalFormat uint32, width, height int32)
 	FramebufferRenderbuffer(target, attachment, renderbufferTarget, renderbuffer uint32)
 	DrawBuffers(bufs []uint32)
@@ -313,6 +326,9 @@ type glAPI interface {
 	FrontFace(mode uint32)
 	DepthMask(flag bool)
 	DepthFunc(fn uint32)
+	StencilFuncSeparate(face, fn uint32, ref int32, mask uint32)
+	StencilOpSeparate(face, sfail, dpfail, dppass uint32)
+	StencilMaskSeparate(face, mask uint32)
 	PolygonOffset(factor, units float32)
 	ColorMask(r, g, b, a bool)
 	BlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha uint32)
@@ -686,7 +702,7 @@ func (m *glSwapchainMSAA) ensure(c *glGPUContext, width, height int32, samples i
 	gl.RenderbufferStorageMultisample(gpuGLRenderbuffer, int32(samples), uint32(colorInternal), width, height)
 
 	var depthRB uint32
-	if depthFmt.IsDepth() {
+	if depthFmt.IsDepthStencil() {
 		if depthInternal, _, _, _, ok := glTextureFormatInfo(depthFmt); ok {
 			depthRB = gl.GenRenderbuffer()
 			gl.BindRenderbuffer(gpuGLRenderbuffer, depthRB)
@@ -706,11 +722,7 @@ func (m *glSwapchainMSAA) ensure(c *glGPUContext, width, height int32, samples i
 	gl.BindFramebuffer(gpuGLFramebuffer, fbo)
 	gl.FramebufferRenderbuffer(gpuGLFramebuffer, gpuGLColorAttachment0, gpuGLRenderbuffer, colorRB)
 	if depthRB != 0 {
-		attach := uint32(gpuGLDepthAttachment)
-		if depthFmt == driver.GPUFormatDepth24PlusStencil8 {
-			attach = gpuGLDepthStencilAttach
-		}
-		gl.FramebufferRenderbuffer(gpuGLFramebuffer, attach, gpuGLRenderbuffer, depthRB)
+		gl.FramebufferRenderbuffer(gpuGLFramebuffer, glDepthStencilAttachment(depthFmt), gpuGLRenderbuffer, depthRB)
 	}
 	if gl.CheckFramebufferStatus(gpuGLFramebuffer) != gpuGLFramebufferComplete {
 		gl.BindFramebuffer(gpuGLFramebuffer, 0)
@@ -1074,8 +1086,10 @@ func (c *glGPUContext) executeFrameResolved(frame driver.GPUFrame, msaa *glSwapc
 	c.gl.UseProgram(0)
 	c.gl.BindFramebuffer(gpuGLFramebuffer, resolveFBO)
 	c.gl.Disable(gpuGLScissorTest)
+	c.gl.Disable(gpuGLStencilTest)
 	c.gl.ColorMask(true, true, true, true)
 	c.gl.DepthMask(true)
+	c.gl.StencilMaskSeparate(gpuGLFrontAndBack, 0xFF)
 	return readbacks, errs
 }
 
@@ -1377,8 +1391,44 @@ func glTextureFormatInfo(f driver.GPUTextureFormat) (internalFmt int32, pixelFmt
 		return gpuGLDepth24Stencil8, gpuGLDepthStencil, gpuGLUnsignedInt248, false, true
 	case driver.GPUFormatDepth32Float:
 		return gpuGLDepthComponent32F, gpuGLDepthComponent, gpuGLFloat, false, true
+	case driver.GPUFormatStencil8:
+		return gpuGLStencilIndex8, 0, 0, false, true
 	default:
 		return 0, 0, 0, false, false
+	}
+}
+
+func glDepthStencilAttachment(f driver.GPUTextureFormat) uint32 {
+	switch {
+	case !f.IsDepth() && f.HasStencil():
+		return gpuGLStencilAttachment
+	case f.HasStencil():
+		return gpuGLDepthStencilAttach
+	default:
+		return gpuGLDepthAttachment
+	}
+}
+
+func glStencilOp(op driver.GPUStencilOperation) uint32 {
+	switch op {
+	case driver.GPUStencilKeep:
+		return gpuGLKeep
+	case driver.GPUStencilZero:
+		return gpuGLZero
+	case driver.GPUStencilReplace:
+		return gpuGLReplace
+	case driver.GPUStencilInvert:
+		return gpuGLInvert
+	case driver.GPUStencilIncrementClamp:
+		return gpuGLIncr
+	case driver.GPUStencilDecrementClamp:
+		return gpuGLDecr
+	case driver.GPUStencilIncrementWrap:
+		return gpuGLIncrWrap
+	case driver.GPUStencilDecrementWrap:
+		return gpuGLDecrWrap
+	default:
+		return gpuGLKeep
 	}
 }
 
@@ -1391,17 +1441,21 @@ func (c *glGPUContext) createTexture(id driver.GPUID, desc *driver.GPUTextureDes
 		return &glGPUError{code: driver.GPUErrorInvalidDescriptor, message: fmt.Sprintf("unsupported texture format %d", desc.Format)}
 	}
 	samples := max(desc.SampleCount, 1)
-	if samples > 1 {
-		if !c.features.MSAA4x {
+	if samples > 1 || desc.Format == driver.GPUFormatStencil8 {
+		if samples > 1 && !c.features.MSAA4x {
 			return &glGPUError{code: driver.GPUErrorUnsupported, message: "4x MSAA textures are not supported on this device"}
 		}
-		if desc.Format.IsCompressed() {
+		if samples > 1 && desc.Format.IsCompressed() {
 			return &glGPUError{code: driver.GPUErrorInvalidDescriptor, message: "compressed textures cannot be multisampled"}
 		}
 		c.deleteTexture(id)
 		rb := c.gl.GenRenderbuffer()
 		c.gl.BindRenderbuffer(gpuGLRenderbuffer, rb)
-		c.gl.RenderbufferStorageMultisample(gpuGLRenderbuffer, int32(samples), uint32(internalFmt), int32(desc.Width), int32(desc.Height))
+		if samples > 1 {
+			c.gl.RenderbufferStorageMultisample(gpuGLRenderbuffer, int32(samples), uint32(internalFmt), int32(desc.Width), int32(desc.Height))
+		} else {
+			c.gl.RenderbufferStorage(gpuGLRenderbuffer, uint32(internalFmt), int32(desc.Width), int32(desc.Height))
+		}
 		c.gl.BindRenderbuffer(gpuGLRenderbuffer, 0)
 		c.textures[id] = &glGPUTexture{
 			glID:        rb,
@@ -1410,6 +1464,8 @@ func (c *glGPUContext) createTexture(id driver.GPUID, desc *driver.GPUTextureDes
 			target:      gpuGLRenderbuffer,
 			dim:         desc.Dimension,
 			format:      desc.Format,
+			internalFmt: uint32(internalFmt),
+			usage:       desc.Usage,
 			width:       desc.Width,
 			height:      desc.Height,
 			depth:       1,
@@ -2367,9 +2423,13 @@ func (c *glGPUContext) execCopy(op driver.GPUCopyOp, defaultFBO uint32) *glGPUEr
 		c.gl.BindFramebuffer(gpuGLDrawFramebuffer, dFBO)
 		attachment, mask := uint32(gpuGLColorAttachment0), uint32(gpuGLColorBufferBit)
 		if src.format.IsDepthStencil() {
-			attachment, mask = gpuGLDepthAttachment, gpuGLDepthBufferBit
-			if src.format.HasStencil() {
-				attachment, mask = gpuGLDepthStencilAttach, mask|gpuGLStencilBufferBit
+			switch {
+			case !src.format.IsDepth():
+				attachment, mask = gpuGLStencilAttachment, gpuGLStencilBufferBit
+			case src.format.HasStencil():
+				attachment, mask = gpuGLDepthStencilAttach, gpuGLDepthBufferBit|gpuGLStencilBufferBit
+			default:
+				attachment, mask = gpuGLDepthAttachment, gpuGLDepthBufferBit
 			}
 			// What an earlier copy left attached need not fit a depth buffer.
 			c.gl.FramebufferTexture2D(gpuGLReadFramebuffer, gpuGLColorAttachment0, gpuGLTexture2D, 0, 0)
@@ -2602,6 +2662,7 @@ type glPassState struct {
 	vertexBuffers  map[uint32]boundBuffer
 	indexBuffer    boundBuffer
 	indexFormat    driver.GPUIndexFormat
+	stencilRef     uint32
 }
 
 func passHasSurfaceColor(pass driver.GPUPass) bool {
@@ -2797,11 +2858,7 @@ func (c *glGPUContext) execPass(pass driver.GPUPass, defaultFBO uint32, msaa *gl
 				c.gl.BindFramebuffer(gpuGLFramebuffer, defaultFBO)
 				return &glGPUError{code: driver.GPUErrorInvalidDescriptor, message: fmt.Sprintf("render pass unknown depth texture %d", pass.DepthStencil.Texture)}
 			}
-			attach := uint32(gpuGLDepthAttachment)
-			if dt.format == driver.GPUFormatDepth24PlusStencil8 {
-				attach = gpuGLDepthStencilAttach
-			}
-			c.attachTextureToFBO(gpuGLFramebuffer, attach, dt, 0, 0)
+			c.attachTextureToFBO(gpuGLFramebuffer, glDepthStencilAttachment(dt.format), dt, 0, 0)
 			if !firstSize {
 				targetW = int32(max(dt.width, 1))
 				targetH = int32(max(dt.height, 1))
@@ -2824,6 +2881,7 @@ func (c *glGPUContext) execPass(pass driver.GPUPass, defaultFBO uint32, msaa *gl
 	c.gl.DepthRangef(0, 1)
 	c.gl.ColorMask(true, true, true, true)
 	c.gl.DepthMask(true)
+	c.gl.StencilMaskSeparate(gpuGLFrontAndBack, 0xFF)
 
 	var clearMask uint32
 	if len(pass.ColorAttachments) > 1 {
@@ -2901,7 +2959,7 @@ func (c *glGPUContext) execPass(pass driver.GPUPass, defaultFBO uint32, msaa *gl
 				return &glGPUError{code: driver.GPUErrorInvalidDescriptor, message: fmt.Sprintf("unknown pipeline %d", cmd.ID)}
 			}
 			state.pipe = p
-			c.applyPipelineState(p, rows)
+			c.applyPipelineState(p, rows, state.stencilRef)
 
 		case driver.GPUCmdSetBindGroup:
 			state.bindGroups[cmd.Slot] = cmd.ID
@@ -2918,7 +2976,10 @@ func (c *glGPUContext) execPass(pass driver.GPUPass, defaultFBO uint32, msaa *gl
 			c.gl.BlendColor(cmd.F0, cmd.F1, cmd.F2, cmd.F3)
 
 		case driver.GPUCmdSetStencilReference:
-			// Reserved for stencil test follow-ups.
+			state.stencilRef = cmd.U0 & 0xFF
+			if state.pipe != nil {
+				c.applyStencilRef(state.pipe, state.stencilRef)
+			}
 
 		case driver.GPUCmdDraw:
 			if state.pipe == nil {
@@ -3225,6 +3286,7 @@ func (c *glGPUContext) drawSurfaceBlit(dstFBO, texID uint32, dstW, dstH int32, f
 	c.gl.BindFramebuffer(gpuGLFramebuffer, dstFBO)
 	c.gl.Disable(gpuGLScissorTest)
 	c.gl.Disable(gpuGLDepthTest)
+	c.gl.Disable(gpuGLStencilTest)
 	c.gl.Disable(gpuGLCullFace)
 	c.gl.Disable(gpuGLBlend)
 	c.gl.Disable(gpuGLPolygonOffsetFill)
@@ -3358,8 +3420,19 @@ func glIndexType(f driver.GPUIndexFormat) (glType uint32, elemBytes uint64) {
 	return gpuGLUnsignedShort, 2
 }
 
+// applyStencilRef updates the active pipeline's front and back stencil compare reference value.
+func (c *glGPUContext) applyStencilRef(p *glGPUPipeline, stencilRef uint32) {
+	ds := p.desc.DepthStencil
+	if ds == nil || !ds.UsesStencilTest() {
+		return
+	}
+	readMask := ds.EffectiveStencilReadMask()
+	c.gl.StencilFuncSeparate(gpuGLFront, glCompareFunc(ds.StencilFront.Compare), int32(stencilRef&0xFF), readMask)
+	c.gl.StencilFuncSeparate(gpuGLBack, glCompareFunc(ds.StencilBack.Compare), int32(stencilRef&0xFF), readMask)
+}
+
 // applyPipelineState makes p current in a pass whose target's glsl.RowsUniform is rows.
-func (c *glGPUContext) applyPipelineState(p *glGPUPipeline, rows int32) {
+func (c *glGPUContext) applyPipelineState(p *glGPUPipeline, rows int32, stencilRef uint32) {
 	c.gl.UseProgram(p.prog)
 	c.gl.Uniform1i(p.rowsLoc, rows)
 
@@ -3380,21 +3453,41 @@ func (c *glGPUContext) applyPipelineState(p *glGPUPipeline, rows int32) {
 		c.gl.Disable(gpuGLCullFace)
 	}
 
-	// Depth state.
+	// Depth and stencil state.
 	if ds := p.desc.DepthStencil; ds != nil {
-		c.gl.Enable(gpuGLDepthTest)
-		c.gl.DepthMask(ds.DepthWrite)
-		c.gl.DepthFunc(glCompareFunc(ds.DepthCompare))
-		if ds.DepthBias != 0 || ds.DepthBiasSlopeScale != 0 {
-			c.gl.Enable(gpuGLPolygonOffsetFill)
-			c.gl.PolygonOffset(ds.DepthBiasSlopeScale, float32(ds.DepthBias))
+		if ds.Format != driver.GPUFormatStencil8 {
+			c.gl.Enable(gpuGLDepthTest)
+			c.gl.DepthMask(ds.DepthWrite)
+			c.gl.DepthFunc(glCompareFunc(ds.DepthCompare))
+			if ds.DepthBias != 0 || ds.DepthBiasSlopeScale != 0 {
+				c.gl.Enable(gpuGLPolygonOffsetFill)
+				c.gl.PolygonOffset(ds.DepthBiasSlopeScale, float32(ds.DepthBias))
+			} else {
+				c.gl.Disable(gpuGLPolygonOffsetFill)
+			}
 		} else {
+			c.gl.Disable(gpuGLDepthTest)
+			c.gl.DepthMask(false)
 			c.gl.Disable(gpuGLPolygonOffsetFill)
+		}
+		if ds.UsesStencilTest() {
+			c.gl.Enable(gpuGLStencilTest)
+			readMask := ds.EffectiveStencilReadMask()
+			writeMask := ds.EffectiveStencilWriteMask()
+			c.gl.StencilFuncSeparate(gpuGLFront, glCompareFunc(ds.StencilFront.Compare), int32(stencilRef&0xFF), readMask)
+			c.gl.StencilFuncSeparate(gpuGLBack, glCompareFunc(ds.StencilBack.Compare), int32(stencilRef&0xFF), readMask)
+			c.gl.StencilOpSeparate(gpuGLFront, glStencilOp(ds.StencilFront.FailOp), glStencilOp(ds.StencilFront.DepthFailOp), glStencilOp(ds.StencilFront.PassOp))
+			c.gl.StencilOpSeparate(gpuGLBack, glStencilOp(ds.StencilBack.FailOp), glStencilOp(ds.StencilBack.DepthFailOp), glStencilOp(ds.StencilBack.PassOp))
+			c.gl.StencilMaskSeparate(gpuGLFront, writeMask)
+			c.gl.StencilMaskSeparate(gpuGLBack, writeMask)
+		} else {
+			c.gl.Disable(gpuGLStencilTest)
 		}
 	} else {
 		c.gl.Disable(gpuGLDepthTest)
 		c.gl.DepthMask(false)
 		c.gl.Disable(gpuGLPolygonOffsetFill)
+		c.gl.Disable(gpuGLStencilTest)
 	}
 
 	if len(p.desc.Targets) > 1 && c.indexed != nil {

@@ -215,7 +215,7 @@ func ContextAttributes(cfg driver.GPUViewConfig) map[string]any {
 		"alpha":                 true,
 		"premultipliedAlpha":    true,
 		"depth":                 cfg.DepthFormat.IsDepth(),
-		"stencil":               cfg.DepthFormat == driver.GPUFormatDepth24PlusStencil8,
+		"stencil":               cfg.DepthFormat.HasStencil(),
 		"antialias":             false,
 		"preserveDrawingBuffer": true,
 	}
@@ -237,7 +237,7 @@ func New(gl js.Value, ctrl *Controller, emit func(*driver.GPUEvent), opts Option
 		width:        max(ctrl.Width, 1),
 		height:       max(ctrl.Height, 1),
 		hasDepth:     ctrl.Config.DepthFormat.IsDepth(),
-		hasStencil:   ctrl.Config.DepthFormat == driver.GPUFormatDepth24PlusStencil8,
+		hasStencil:   ctrl.Config.DepthFormat.HasStencil(),
 		buffers:      map[driver.GPUID]*gl2Buffer{},
 		textures:     map[driver.GPUID]*gl2Texture{},
 		samplers:     map[driver.GPUID]*gl2Sampler{},
@@ -613,9 +613,12 @@ func (b *Backend) makeMSAA() bool {
 	gl.Call("bindFramebuffer", int(glFramebuffer), m.fbo)
 	m.color = renderbuffer(glRGBA8)
 	gl.Call("framebufferRenderbuffer", int(glFramebuffer), int(glColorAttachment0), int(glRenderbuffer), m.color)
-	if b.hasDepth {
+	if b.hasDepth || b.hasStencil {
 		attachment := glDepthAttachment
-		if b.hasStencil {
+		switch {
+		case !b.hasDepth:
+			attachment = glStencilAttachment
+		case b.hasStencil:
 			attachment = glDepthStencilAttach
 		}
 		m.depth = renderbuffer(glFormatInfo(b.ctrl.Config.DepthFormat).InternalFormat)
@@ -693,6 +696,7 @@ func (b *Backend) drawSurfaceBlit(dstFBO, tex js.Value, dstW, dstH int, flip boo
 	gl.Call("bindFramebuffer", int(glFramebuffer), dstFBO)
 	gl.Call("disable", int(glScissorTest))
 	gl.Call("disable", int(glDepthTest))
+	gl.Call("disable", int(glStencilTest))
 	gl.Call("disable", int(glCullFaceEnable))
 	gl.Call("disable", int(glBlendEnable))
 	gl.Call("disable", int(glPolygonOffsetFill))
@@ -1064,10 +1068,14 @@ func (b *Backend) execOp(op driver.GPUResourceOp) {
 		samples := max(desc.SampleCount, 1)
 		mips := max(desc.MipLevels, 1)
 		layers := max(desc.Layers, 1)
-		if samples > 1 {
+		if samples > 1 || desc.Format == driver.GPUFormatStencil8 {
 			rb := gl.Call("createRenderbuffer")
 			gl.Call("bindRenderbuffer", int(glRenderbuffer), rb)
-			gl.Call("renderbufferStorageMultisample", int(glRenderbuffer), samples, int(info.InternalFormat), int(desc.Width), int(desc.Height))
+			if samples > 1 {
+				gl.Call("renderbufferStorageMultisample", int(glRenderbuffer), samples, int(info.InternalFormat), int(desc.Width), int(desc.Height))
+			} else {
+				gl.Call("renderbufferStorage", int(glRenderbuffer), int(info.InternalFormat), int(desc.Width), int(desc.Height))
+			}
 			gl.Call("bindRenderbuffer", int(glRenderbuffer), js.Null())
 			b.textures[op.ID] = &gl2Texture{glRB: rb, isRB: true, info: info, desc: desc}
 			return
@@ -1515,9 +1523,13 @@ func (b *Backend) execCopy(cp driver.GPUCopyOp) {
 		gl.Call("bindFramebuffer", int(glDrawFramebuffer), dfbo)
 		attachment, mask := glColorAttachment0, glColorBufferBit
 		if src.desc.Format.IsDepthStencil() {
-			attachment, mask = glDepthAttachment, glDepthBufferBit
-			if src.desc.Format.HasStencil() {
-				attachment, mask = glDepthStencilAttach, mask|glStencilBufferBit
+			switch {
+			case !src.desc.Format.IsDepth():
+				attachment, mask = glStencilAttachment, glStencilBufferBit
+			case src.desc.Format.HasStencil():
+				attachment, mask = glDepthStencilAttach, glDepthBufferBit|glStencilBufferBit
+			default:
+				attachment, mask = glDepthAttachment, glDepthBufferBit
 			}
 			// The color images of earlier copies may be of another size.
 			b.attachTextureToFBO(glReadFramebuffer, glColorAttachment0, nil, 0, 0)
@@ -1725,23 +1737,24 @@ func (b *Backend) execPass(pass driver.GPUPass) {
 			b.passFBOColorCount = len(drawBufs)
 			gl.Call("drawBuffers", drawBufs)
 		}
+		// Detach any previous depth/stencil attachment first so switching between depth-only, depth+stencil, and stencil-only never leaves a mismatched leftover.
+		b.attachTextureToFBO(glFramebuffer, glDepthStencilAttach, nil, 0, 0)
 		if pass.DepthStencil != nil && pass.DepthStencil.Texture != 0 {
 			dtex := b.textures[pass.DepthStencil.Texture]
 			att := glDepthAttachment
-			if dtex != nil && dtex.info.HasStencil {
-				att = glDepthStencilAttach
-			} else {
-				// A stencil an earlier pass left attached is of another image, which leaves the framebuffer incomplete.
-				b.attachTextureToFBO(glFramebuffer, glDepthStencilAttach, nil, 0, 0)
+			if dtex != nil {
+				switch {
+				case !dtex.info.IsDepth && dtex.info.HasStencil:
+					att = glStencilAttachment
+				case dtex.info.HasStencil:
+					att = glDepthStencilAttach
+				}
 			}
 			b.attachTextureToFBO(glFramebuffer, att, dtex, 0, 0)
 			if len(pass.ColorAttachments) == 0 && dtex != nil {
 				targetW = max(int(dtex.desc.Width), 1)
 				targetH = max(int(dtex.desc.Height), 1)
 			}
-		} else {
-			gl.Call("framebufferTexture2D", int(glFramebuffer), int(glDepthStencilAttach), int(glTexture2D), js.Null(), 0)
-			gl.Call("framebufferTexture2D", int(glFramebuffer), int(glDepthAttachment), int(glTexture2D), js.Null(), 0)
 		}
 	}
 
@@ -1756,6 +1769,7 @@ func (b *Backend) execPass(pass driver.GPUPass) {
 	// Ensure write masks do not block clears.
 	gl.Call("colorMask", true, true, true, true)
 	gl.Call("depthMask", true)
+	gl.Call("stencilMask", 0xFF)
 
 	if !renderOffscreen {
 		var bits uint32
@@ -1765,7 +1779,7 @@ func (b *Backend) execPass(pass driver.GPUPass) {
 			bits |= glColorBufferBit
 		}
 		if pass.DepthStencil != nil {
-			if pass.DepthStencil.DepthLoadOp == driver.GPULoadClear {
+			if b.hasDepth && pass.DepthStencil.DepthLoadOp == driver.GPULoadClear {
 				gl.Call("clearDepth", float64(pass.DepthStencil.ClearDepth))
 				bits |= glDepthBufferBit
 			}
@@ -1785,19 +1799,19 @@ func (b *Backend) execPass(pass driver.GPUPass) {
 			}
 		}
 		if pass.DepthStencil != nil && pass.DepthStencil.Texture != 0 {
-			var bits uint32
-			if pass.DepthStencil.DepthLoadOp == driver.GPULoadClear {
-				gl.Call("clearDepth", float64(pass.DepthStencil.ClearDepth))
-				bits |= glDepthBufferBit
-			}
-			if pass.DepthStencil.StencilLoadOp == driver.GPULoadClear {
-				if dtex := b.textures[pass.DepthStencil.Texture]; dtex != nil && dtex.info.HasStencil {
+			if dtex := b.textures[pass.DepthStencil.Texture]; dtex != nil {
+				var bits uint32
+				if dtex.info.IsDepth && pass.DepthStencil.DepthLoadOp == driver.GPULoadClear {
+					gl.Call("clearDepth", float64(pass.DepthStencil.ClearDepth))
+					bits |= glDepthBufferBit
+				}
+				if dtex.info.HasStencil && pass.DepthStencil.StencilLoadOp == driver.GPULoadClear {
 					gl.Call("clearStencil", int(pass.DepthStencil.ClearStencil))
 					bits |= glStencilBufferBit
 				}
-			}
-			if bits != 0 {
-				gl.Call("clear", int(bits))
+				if bits != 0 {
+					gl.Call("clear", int(bits))
+				}
 			}
 		}
 	}
@@ -1828,6 +1842,7 @@ func (b *Backend) execPass(pass driver.GPUPass) {
 		boundGroups = map[uint32]gl2BoundGroup{}
 		boundVBs    = map[uint32]gl2BoundVB{}
 		boundIB     gl2BoundIB
+		stencilRef  uint32
 	)
 
 	for _, c := range pass.Commands {
@@ -1846,7 +1861,7 @@ func (b *Backend) execPass(pass driver.GPUPass) {
 				continue
 			}
 			activePipe = p
-			b.applyPipelineState(p, rows)
+			b.applyPipelineState(p, rows, stencilRef)
 
 		case driver.GPUCmdSetBindGroup:
 			boundGroups[c.Slot] = gl2BoundGroup{id: c.ID, dynamicOffsets: c.DynamicOffsets}
@@ -1856,6 +1871,12 @@ func (b *Backend) execPass(pass driver.GPUPass) {
 
 		case driver.GPUCmdSetIndexBuffer:
 			boundIB = gl2BoundIB{id: c.ID, format: c.IndexFormat, offset: c.Offset}
+
+		case driver.GPUCmdSetStencilReference:
+			stencilRef = c.U0 & 0xFF
+			if activePipe != nil {
+				b.applyStencilRef(activePipe, stencilRef)
+			}
 
 		case driver.GPUCmdSetBlendConstant:
 			gl.Call("blendColor", float64(c.F0), float64(c.F1), float64(c.F2), float64(c.F3))
@@ -1974,8 +1995,19 @@ func (b *Backend) execPass(pass driver.GPUPass) {
 	gl.Call("bindFramebuffer", int(glFramebuffer), b.target)
 }
 
+// applyStencilRef updates the active pipeline's front and back stencil compare reference value.
+func (b *Backend) applyStencilRef(p *gl2Pipeline, stencilRef uint32) {
+	ds := p.desc.DepthStencil
+	if ds == nil || !ds.UsesStencilTest() {
+		return
+	}
+	readMask := int(ds.EffectiveStencilReadMask())
+	b.gl.Call("stencilFuncSeparate", int(glFront), int(glStencilCompareFunc(ds.StencilFront.Compare)), int(stencilRef&0xFF), readMask)
+	b.gl.Call("stencilFuncSeparate", int(glBack), int(glStencilCompareFunc(ds.StencilBack.Compare)), int(stencilRef&0xFF), readMask)
+}
+
 // applyPipelineState makes p current in a pass whose target's glsl.RowsUniform is rows.
-func (b *Backend) applyPipelineState(p *gl2Pipeline, rows int) {
+func (b *Backend) applyPipelineState(p *gl2Pipeline, rows int, stencilRef uint32) {
 	gl := b.gl
 	gl.Call("useProgram", p.prog)
 	gl.Call("uniform1i", p.rowsLoc, rows)
@@ -1989,21 +2021,41 @@ func (b *Backend) applyPipelineState(p *gl2Pipeline, rows int) {
 		gl.Call("disable", int(glCullFaceEnable))
 	}
 
-	// Depth testing and polygon offset.
+	// Depth testing, polygon offset, and stencil testing.
 	if ds := p.desc.DepthStencil; ds != nil {
-		gl.Call("enable", int(glDepthTest))
-		gl.Call("depthFunc", int(glCompareFunc(ds.DepthCompare)))
-		gl.Call("depthMask", ds.DepthWrite)
-		if ds.DepthBias != 0 || ds.DepthBiasSlopeScale != 0 {
-			gl.Call("enable", int(glPolygonOffsetFill))
-			gl.Call("polygonOffset", float64(ds.DepthBiasSlopeScale), float64(ds.DepthBias))
+		if ds.Format != driver.GPUFormatStencil8 {
+			gl.Call("enable", int(glDepthTest))
+			gl.Call("depthFunc", int(glCompareFunc(ds.DepthCompare)))
+			gl.Call("depthMask", ds.DepthWrite)
+			if ds.DepthBias != 0 || ds.DepthBiasSlopeScale != 0 {
+				gl.Call("enable", int(glPolygonOffsetFill))
+				gl.Call("polygonOffset", float64(ds.DepthBiasSlopeScale), float64(ds.DepthBias))
+			} else {
+				gl.Call("disable", int(glPolygonOffsetFill))
+			}
 		} else {
+			gl.Call("disable", int(glDepthTest))
+			gl.Call("depthMask", false)
 			gl.Call("disable", int(glPolygonOffsetFill))
+		}
+		if ds.UsesStencilTest() {
+			gl.Call("enable", int(glStencilTest))
+			readMask := int(ds.EffectiveStencilReadMask())
+			writeMask := int(ds.EffectiveStencilWriteMask())
+			gl.Call("stencilFuncSeparate", int(glFront), int(glStencilCompareFunc(ds.StencilFront.Compare)), int(stencilRef&0xFF), readMask)
+			gl.Call("stencilFuncSeparate", int(glBack), int(glStencilCompareFunc(ds.StencilBack.Compare)), int(stencilRef&0xFF), readMask)
+			gl.Call("stencilOpSeparate", int(glFront), int(glStencilOp(ds.StencilFront.FailOp)), int(glStencilOp(ds.StencilFront.DepthFailOp)), int(glStencilOp(ds.StencilFront.PassOp)))
+			gl.Call("stencilOpSeparate", int(glBack), int(glStencilOp(ds.StencilBack.FailOp)), int(glStencilOp(ds.StencilBack.DepthFailOp)), int(glStencilOp(ds.StencilBack.PassOp)))
+			gl.Call("stencilMaskSeparate", int(glFront), writeMask)
+			gl.Call("stencilMaskSeparate", int(glBack), writeMask)
+		} else {
+			gl.Call("disable", int(glStencilTest))
 		}
 	} else {
 		gl.Call("disable", int(glDepthTest))
 		gl.Call("depthMask", false)
 		gl.Call("disable", int(glPolygonOffsetFill))
+		gl.Call("disable", int(glStencilTest))
 	}
 
 	// Blending and color write mask. The calls without an index set every draw buffer, so they also undo applyColorTargets.

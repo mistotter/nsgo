@@ -3191,7 +3191,10 @@ func (d *Device) CreateRenderTarget(cx *core.Scope, desc RenderTargetDesc) (*Ren
 			closeAll()
 			return nil, Error{Code: ErrInvalidDescriptor, Message: "RenderTargetDesc.DepthFormat must be a depth or stencil format"}
 		}
-		depthUsage := TextureRenderAttachment | TextureSampled | TextureCopySrc
+		depthUsage := TextureRenderAttachment | TextureCopySrc
+		if desc.DepthFormat.IsDepth() {
+			depthUsage |= TextureSampled
+		}
 		if samples > 1 {
 			depthUsage = TextureRenderAttachment
 		}
@@ -3772,7 +3775,11 @@ func (d *Device) preparePipelineDesc(desc PipelineDesc) (driver.GPUPipelineDesc,
 		}
 		cmp := desc.DepthStencil.DepthCompare
 		if cmp == CompareUndefined {
-			cmp = CompareLess
+			if desc.DepthStencil.Format == FormatStencil8 {
+				cmp = CompareAlways
+			} else {
+				cmp = CompareLess
+			}
 		}
 		dDS = &driver.GPUDepthStencilState{
 			Format:       driver.GPUTextureFormat(desc.DepthStencil.Format),

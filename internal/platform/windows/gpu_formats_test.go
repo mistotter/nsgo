@@ -22,11 +22,13 @@ func TestD3DFormatUsagesFollowTheDevice(t *testing.T) {
 		dxgiFmtR32G32B32A32Float: target,
 		dxgiFmtR16Unorm:          target | d3d11FormatShaderSample | d3d11FormatBlendable,
 		dxgiFmtR16G16Float:       sampled | d3d11FormatShaderSample,
+		dxgiFmtD24UnormS8Uint:    d3d11FormatTexture2D | d3d11FormatDepthStencil | d3d11FormatMultisampleTarget,
 	})
 	want := map[driver.GPUTextureFormat]driver.GPUFormatUsage{
 		driver.GPUFormatRG11B10Float: driver.GPUFormatSampled | driver.GPUFormatFilterable,
 		driver.GPUFormatR32Float:     driver.GPUFormatSampled | driver.GPUFormatRenderable | driver.GPUFormatBlendable | driver.GPUFormatMultisampled,
 		driver.GPUFormatRGBA32Float:  driver.GPUFormatSampled | driver.GPUFormatRenderable,
+		driver.GPUFormatStencil8:     driver.GPUFormatRenderable | driver.GPUFormatMultisampled,
 		driver.GPUFormatR16Unorm:     driver.GPUFormatSampled | driver.GPUFormatFilterable | driver.GPUFormatRenderable | driver.GPUFormatBlendable | driver.GPUFormatMultisampled,
 		driver.GPUFormatRG16Float:    driver.GPUFormatSampled | driver.GPUFormatFilterable,
 	}

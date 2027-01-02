@@ -92,6 +92,9 @@ func (g *fakeWGLGL) FrontFace(uint32)                                           
 func (g *fakeWGLGL) ColorMask(bool, bool, bool, bool)                           {}
 func (g *fakeWGLGL) DepthMask(bool)                                             {}
 func (g *fakeWGLGL) DepthFunc(uint32)                                           {}
+func (g *fakeWGLGL) StencilFuncSeparate(uint32, uint32, int32, uint32)          {}
+func (g *fakeWGLGL) StencilOpSeparate(uint32, uint32, uint32, uint32)           {}
+func (g *fakeWGLGL) StencilMaskSeparate(uint32, uint32)                         {}
 func (g *fakeWGLGL) PolygonOffset(float32, float32)                             {}
 func (g *fakeWGLGL) BlendFuncSeparate(uint32, uint32, uint32, uint32)           {}
 func (g *fakeWGLGL) BlendEquationSeparate(uint32, uint32)                       {}
@@ -104,6 +107,7 @@ func (g *fakeWGLGL) DeleteSampler(uint32)                                       
 func (g *fakeWGLGL) DeleteVertexArray(uint32)                                   {}
 func (g *fakeWGLGL) DeleteProgram(uint32)                                       {}
 func (g *fakeWGLGL) DeleteRenderbuffer(uint32)                                  {}
+func (g *fakeWGLGL) RenderbufferStorage(uint32, uint32, int32, int32)           {}
 func (g *fakeWGLGL) ClearColor(r, gr, b, a float32) {
 	g.mu.Lock()
 	g.clearRGBA = [4]byte{byte(r*255 + 0.5), byte(gr*255 + 0.5), byte(b*255 + 0.5), byte(a*255 + 0.5)}

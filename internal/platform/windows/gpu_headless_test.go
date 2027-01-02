@@ -34,6 +34,9 @@ func TestD3D11KeepsTheChannelOrder(t *testing.T) { onEveryD3D11(t, gputest.Check
 // TestD3D11CopiesEveryLayer holds Direct3D 11, on the machine's adapter and on WARP, to copying every layer, face and slice asked for (#6699).
 func TestD3D11CopiesEveryLayer(t *testing.T) { onEveryD3D11(t, gputest.CheckCopies) }
 
+// TestD3D11Stencil holds Direct3D 11, on the machine's adapter and on WARP, to the software device on pipeline stencil testing and FormatStencil8 (#5791).
+func TestD3D11Stencil(t *testing.T) { onEveryD3D11(t, gputest.CheckStencil) }
+
 // onEveryD3D11 runs check on Direct3D 11 on the machine's adapter and on WARP.
 func onEveryD3D11(t *testing.T, check func(*testing.T, gputest.Renderer)) {
 	if err := d3dCompile.Find(); err != nil {

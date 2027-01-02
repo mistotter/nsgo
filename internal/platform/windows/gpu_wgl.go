@@ -213,6 +213,7 @@ type wglGL struct {
 	genRenderbuffers               uintptr
 	deleteRenderbuffers            uintptr
 	bindRenderbuffer               uintptr
+	renderbufferStorage            uintptr
 	renderbufferStorageMultisample uintptr
 	framebufferRenderbuffer        uintptr
 	drawBuffers                    uintptr
@@ -229,6 +230,9 @@ type wglGL struct {
 	frontFace                      uintptr
 	depthMask                      uintptr
 	depthFunc                      uintptr
+	stencilFuncSeparate            uintptr
+	stencilOpSeparate              uintptr
+	stencilMaskSeparate            uintptr
 	polygonOffset                  uintptr
 	colorMask                      uintptr
 	blendFuncSeparate              uintptr
@@ -372,6 +376,7 @@ func loadWGLProcs() (*wglGL, error) {
 	req(&g.genRenderbuffers, "glGenRenderbuffers")
 	req(&g.deleteRenderbuffers, "glDeleteRenderbuffers")
 	req(&g.bindRenderbuffer, "glBindRenderbuffer")
+	req(&g.renderbufferStorage, "glRenderbufferStorage")
 	req(&g.renderbufferStorageMultisample, "glRenderbufferStorageMultisample")
 	req(&g.framebufferRenderbuffer, "glFramebufferRenderbuffer")
 	req(&g.drawBuffers, "glDrawBuffers")
@@ -389,6 +394,9 @@ func loadWGLProcs() (*wglGL, error) {
 	req(&g.frontFace, "glFrontFace")
 	req(&g.depthMask, "glDepthMask")
 	req(&g.depthFunc, "glDepthFunc")
+	req(&g.stencilFuncSeparate, "glStencilFuncSeparate")
+	req(&g.stencilOpSeparate, "glStencilOpSeparate")
+	req(&g.stencilMaskSeparate, "glStencilMaskSeparate")
 	req(&g.polygonOffset, "glPolygonOffset")
 	req(&g.colorMask, "glColorMask")
 	req(&g.blendFuncSeparate, "glBlendFuncSeparate")
@@ -705,6 +713,9 @@ func (g *wglGL) DeleteRenderbuffer(id uint32) {
 func (g *wglGL) BindRenderbuffer(target, id uint32) {
 	syscall.SyscallN(g.bindRenderbuffer, uintptr(target), uintptr(id))
 }
+func (g *wglGL) RenderbufferStorage(target, internalFormat uint32, width, height int32) {
+	syscall.SyscallN(g.renderbufferStorage, uintptr(target), uintptr(internalFormat), uintptr(width), uintptr(height))
+}
 func (g *wglGL) RenderbufferStorageMultisample(target uint32, samples int32, internalFormat uint32, width, height int32) {
 	syscall.SyscallN(g.renderbufferStorageMultisample, uintptr(target), uintptr(samples), uintptr(internalFormat), uintptr(width), uintptr(height))
 }
@@ -750,6 +761,15 @@ func (g *wglGL) CullFace(mode uint32)  { syscall.SyscallN(g.cullFace, uintptr(mo
 func (g *wglGL) FrontFace(mode uint32) { syscall.SyscallN(g.frontFace, uintptr(mode)) }
 func (g *wglGL) DepthMask(flag bool)   { syscall.SyscallN(g.depthMask, wglBool(flag)) }
 func (g *wglGL) DepthFunc(fn uint32)   { syscall.SyscallN(g.depthFunc, uintptr(fn)) }
+func (g *wglGL) StencilFuncSeparate(face, fn uint32, ref int32, mask uint32) {
+	syscall.SyscallN(g.stencilFuncSeparate, uintptr(face), uintptr(fn), uintptr(ref), uintptr(mask))
+}
+func (g *wglGL) StencilOpSeparate(face, sfail, dpfail, dppass uint32) {
+	syscall.SyscallN(g.stencilOpSeparate, uintptr(face), uintptr(sfail), uintptr(dpfail), uintptr(dppass))
+}
+func (g *wglGL) StencilMaskSeparate(face, mask uint32) {
+	syscall.SyscallN(g.stencilMaskSeparate, uintptr(face), uintptr(mask))
+}
 func (g *wglGL) PolygonOffset(factor, units float32) {
 	callProcF(g.polygonOffset, 0b11, f32(factor), f32(units))
 }
@@ -1011,6 +1031,7 @@ type wglRunner struct {
 	api               *wglGL
 	gl                *glgpu.Context
 	fbo, color, depth uint32
+	depthIsRB         bool
 	msaa              glgpu.SwapchainMSAA
 	single            bool // whether the device's surface has 1 sample a pixel, whatever cfg asks for
 	cfg               driver.GPUViewConfig
@@ -1178,6 +1199,7 @@ func (r *wglRunner) start() error {
 		TextureCompressionASTC: astc,
 		CompressedFormats:      compFormats,
 		FormatUsages:           glgpu.FormatUsages(exts, major, minor, false),
+		StencilTest:            true,
 	}
 	cu := cuda.ForCurrentGL()
 	feat.ImportCUDA = cu != nil
@@ -1240,8 +1262,13 @@ func (r *wglRunner) releaseSurface() {
 		r.color = 0
 	}
 	if r.depth != 0 {
-		gl.DeleteTexture(r.depth)
+		if r.depthIsRB {
+			gl.DeleteRenderbuffer(r.depth)
+		} else {
+			gl.DeleteTexture(r.depth)
+		}
 		r.depth = 0
+		r.depthIsRB = false
 	}
 }
 
@@ -1275,7 +1302,17 @@ func (r *wglRunner) rebuildSurface(w, h int32) error {
 	r.fbo = gl.GenFramebuffer()
 	gl.BindFramebuffer(glgpu.GLFramebuffer, r.fbo)
 	gl.FramebufferTexture2D(glgpu.GLFramebuffer, glgpu.GLColorAttachment0, glgpu.GLTexture2D, r.color, 0)
-	if depth := r.cfg.DepthFormat; depth.IsDepth() {
+	if depth := r.cfg.DepthFormat; depth == driver.GPUFormatStencil8 {
+		r.depth = gl.GenRenderbuffer()
+		r.depthIsRB = true
+		gl.BindRenderbuffer(glgpu.GLRenderbuffer, r.depth)
+		gl.RenderbufferStorage(glgpu.GLRenderbuffer, glgpu.GLStencilIndex8, r.width, r.height)
+		gl.BindRenderbuffer(glgpu.GLRenderbuffer, 0)
+		if err := outOfMemory(); err != nil {
+			return err
+		}
+		gl.FramebufferRenderbuffer(glgpu.GLFramebuffer, glgpu.GLStencilAttachment, glgpu.GLRenderbuffer, r.depth)
+	} else if depth.IsDepth() {
 		r.depth = makeTex(depth)
 		if err := outOfMemory(); err != nil {
 			return err

@@ -283,7 +283,7 @@ func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value) {
 	}
 	depthFmt := g.ctrl.Config.DepthFormat
 	depthFmtStr := ""
-	if depthFmt.IsDepth() {
+	if depthFmt.IsDepthStencil() {
 		depthFmtStr = wgslTextureFormat(depthFmt)
 	}
 
@@ -375,6 +375,7 @@ func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value) {
 		TimestampQueries:    b.timestampQueries,
 		Texture3D:           true,
 		FormatUsages:        b.formatUsages,
+		StencilTest:         true,
 	}
 	if df := device.Get("features"); df.Truthy() {
 		features.TextureCompressionBC = df.Call("has", "texture-compression-bc").Bool()
@@ -388,7 +389,7 @@ func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value) {
 	}
 }
 
-// webgpuFormatUsages is what device does with the extended formats, by the WebGPU specification's texture format capabilities. Stencil8 is left out, because no attachment here is stencil alone.
+// webgpuFormatUsages is what device does with the extended formats, by the WebGPU specification's texture format capabilities.
 func webgpuFormatUsages(device js.Value) map[driver.GPUTextureFormat]driver.GPUFormatUsage {
 	const all = driver.GPUFormatSampled | driver.GPUFormatFilterable | driver.GPUFormatRenderable | driver.GPUFormatBlendable | driver.GPUFormatMultisampled
 	// A pass cannot resolve either 32-bit float format.
@@ -408,6 +409,7 @@ func webgpuFormatUsages(device js.Value) map[driver.GPUTextureFormat]driver.GPUF
 		driver.GPUFormatRG11B10Float:   rg11b10,
 		driver.GPUFormatR32Float:       float32,
 		driver.GPUFormatRGBA32Float:    float32,
+		driver.GPUFormatStencil8:       driver.GPUFormatRenderable | driver.GPUFormatMultisampled,
 		driver.GPUFormatR16Float:       all,
 		driver.GPUFormatRG16Float:      all,
 	}
@@ -816,7 +818,7 @@ func (b *webgpuBackend) execOp(op driver.GPUResourceOp) {
 			"sampleCount":   samples,
 			"dimension":     webgpuTextureDimension(desc.Dimension),
 			"format":        wgslTextureFormat(desc.Format),
-			"usage":         int(webgpuTextureUsage(desc.Usage, samples, desc.Format.IsDepth())),
+			"usage":         int(webgpuTextureUsage(desc.Usage, samples, desc.Format.IsDepthStencil())),
 		}
 		if desc.Label != "" {
 			texDesc["label"] = desc.Label
@@ -1063,7 +1065,7 @@ func (b *webgpuBackend) buildBindGroup(bg *webgpuBindGroup) {
 					// CreateTextureFromSource); rebuildBindGroupsForTexture will build bg once ready.
 					return
 				}
-				if tex.desc.Dimension != driver.GPUDim2D || tex.desc.Format.IsDepth() || tex.desc.SampleCount > 1 || b.unfilterable(tex.desc.Format) || e.MipLevel != 0 || e.ArrayLayer != 0 {
+				if tex.desc.Dimension != driver.GPUDim2D || tex.desc.Format.IsDepthStencil() || tex.desc.SampleCount > 1 || b.unfilterable(tex.desc.Format) || e.MipLevel != 0 || e.ArrayLayer != 0 {
 					deferToPipeline = true
 					break
 				}
@@ -1339,20 +1341,7 @@ func (b *webgpuBackend) createPipeline(id driver.GPUID, desc driver.GPUPipelineD
 	}
 
 	if desc.DepthStencil != nil {
-		dfStr := b.depthFormatStr
-		if desc.DepthStencil.Format.IsDepth() {
-			dfStr = wgslTextureFormat(desc.DepthStencil.Format)
-		}
-		if dfStr == "" {
-			dfStr = "depth24plus"
-		}
-		pipeDesc["depthStencil"] = map[string]any{
-			"format":              dfStr,
-			"depthWriteEnabled":   desc.DepthStencil.DepthWrite,
-			"depthCompare":        webgpuCompareFunc(desc.DepthStencil.DepthCompare),
-			"depthBias":           int(desc.DepthStencil.DepthBias),
-			"depthBiasSlopeScale": float64(desc.DepthStencil.DepthBiasSlopeScale),
-		}
+		pipeDesc["depthStencil"] = webgpuDepthStencilState(desc.DepthStencil, b.depthFormatStr)
 	}
 
 	gpuPipe := b.device.Call("createRenderPipeline", pipeDesc)
@@ -1745,12 +1734,14 @@ func (b *webgpuBackend) execPass(enc js.Value, pass driver.GPUPass, swapTex *js.
 		}
 		if dView.Truthy() {
 			dsObj := map[string]any{
-				"view":            dView,
-				"depthLoadOp":     webgpuLoadOp(ds.DepthLoadOp),
-				"depthStoreOp":    webgpuStoreOp(ds.DepthStoreOp),
-				"depthClearValue": float64(ds.ClearDepth),
+				"view": dView,
 			}
-			if dFmt == driver.GPUFormatDepth24PlusStencil8 {
+			if dFmt.IsDepth() {
+				dsObj["depthLoadOp"] = webgpuLoadOp(ds.DepthLoadOp)
+				dsObj["depthStoreOp"] = webgpuStoreOp(ds.DepthStoreOp)
+				dsObj["depthClearValue"] = float64(ds.ClearDepth)
+			}
+			if dFmt.HasStencil() {
 				dsObj["stencilLoadOp"] = webgpuLoadOp(ds.StencilLoadOp)
 				dsObj["stencilStoreOp"] = webgpuStoreOp(ds.StencilStoreOp)
 				dsObj["stencilClearValue"] = int(ds.ClearStencil)
@@ -1807,7 +1798,7 @@ func (b *webgpuBackend) execPass(enc js.Value, pass driver.GPUPass, swapTex *js.
 				rp.Call("setIndexBuffer", buf.gpuBuf, webgpuIndexFormat(c.IndexFormat), int(c.Offset))
 			}
 		case driver.GPUCmdSetStencilReference:
-			rp.Call("setStencilReference", int(c.U0))
+			rp.Call("setStencilReference", int(c.U0&0xFF))
 		case driver.GPUCmdSetBlendConstant:
 			rp.Call("setBlendConstant", map[string]any{"r": float64(c.F0), "g": float64(c.F1), "b": float64(c.F2), "a": float64(c.F3)})
 		case driver.GPUCmdDraw:

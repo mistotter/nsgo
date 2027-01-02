@@ -179,7 +179,14 @@ const (
 	d3d11DepthWriteMaskAll  uint32 = 1
 
 	// D3D11_STENCIL_OP (d3d11.h).
-	d3d11StencilOpKeep uint32 = 1
+	d3d11StencilOpKeep    uint32 = 1
+	d3d11StencilOpZero    uint32 = 2
+	d3d11StencilOpReplace uint32 = 3
+	d3d11StencilOpIncrSat uint32 = 4
+	d3d11StencilOpDecrSat uint32 = 5
+	d3d11StencilOpInvert  uint32 = 6
+	d3d11StencilOpIncr    uint32 = 7
+	d3d11StencilOpDecr    uint32 = 8
 
 	// D3D11_BLEND (d3d11.h).
 	d3d11BlendZero           uint32 = 1
@@ -428,6 +435,7 @@ func d3d11FeaturesForFeatureLevel(featureLevel uint32) driver.GPUFeatures {
 		Texture3D:            true,
 		InstanceStepRate:     true,
 		TextureCompressionBC: true,
+		StencilTest:          true,
 
 		IndirectFirstInstance: true,
 		PreciseMath:           true,
@@ -707,6 +715,9 @@ func d3dTextureFormats(f driver.GPUTextureFormat, sampled bool) (texFmt, srvFmt,
 			return dxgiFmtR24G8Typeless, dxgiFmtR24UnormX8Typeless, dxgiFmtUnknown, dxgiFmtD24UnormS8Uint
 		}
 		return dxgiFmtD24UnormS8Uint, dxgiFmtUnknown, dxgiFmtUnknown, dxgiFmtD24UnormS8Uint
+	case driver.GPUFormatStencil8:
+		// Direct3D 11 has no stencil-only DXGI format; back FormatStencil8 with D24_UNORM_S8_UINT and leave depth disabled on stencil-only pipelines.
+		return dxgiFmtD24UnormS8Uint, dxgiFmtUnknown, dxgiFmtUnknown, dxgiFmtD24UnormS8Uint
 	default:
 		return dxgiFmtR8G8B8A8Unorm, dxgiFmtR8G8B8A8Unorm, dxgiFmtR8G8B8A8Unorm, dxgiFmtUnknown
 	}
@@ -721,7 +732,7 @@ func d3dTexture2DDescriptor(desc driver.GPUTextureDesc) (d3d11Texture2DDesc, d3d
 	}
 	samples := uint32(max(desc.SampleCount, 1))
 	sampled := desc.Usage&driver.GPUTextureSampled != 0
-	isDepth := desc.Format.IsDepth()
+	isDepth := desc.Format.IsDepthStencil()
 
 	texFmt, srvFmt, rtvFmt, dsvFmt := d3dTextureFormats(desc.Format, sampled)
 
@@ -813,7 +824,7 @@ func d3dTexture2DDescriptor(desc driver.GPUTextureDesc) (d3d11Texture2DDesc, d3d
 
 // d3dTexture2DUAVDescriptor builds a D3D11_UNORDERED_ACCESS_VIEW_DESC for a 2D or 2D-array storage texture.
 func d3dTexture2DUAVDescriptor(desc driver.GPUTextureDesc, td d3d11Texture2DDesc) d3d11UAVDesc {
-	if desc.Usage&driver.GPUTextureStorage == 0 || td.bindFlags&d3d11BindUnorderedAccess == 0 || desc.Format.IsDepth() || td.sampleCount > 1 {
+	if desc.Usage&driver.GPUTextureStorage == 0 || td.bindFlags&d3d11BindUnorderedAccess == 0 || desc.Format.IsDepthStencil() || td.sampleCount > 1 {
 		return d3d11UAVDesc{}
 	}
 	texFmt, _, _, _ := d3dTextureFormats(desc.Format, false)
@@ -1104,6 +1115,42 @@ func d3dRasterizerDescriptor(prim driver.GPUPrimitiveState, ds *driver.GPUDepthS
 	}
 }
 
+func d3dStencilOp(op driver.GPUStencilOperation) uint32 {
+	switch op {
+	case driver.GPUStencilKeep:
+		return d3d11StencilOpKeep
+	case driver.GPUStencilZero:
+		return d3d11StencilOpZero
+	case driver.GPUStencilReplace:
+		return d3d11StencilOpReplace
+	case driver.GPUStencilInvert:
+		return d3d11StencilOpInvert
+	case driver.GPUStencilIncrementClamp:
+		return d3d11StencilOpIncrSat
+	case driver.GPUStencilDecrementClamp:
+		return d3d11StencilOpDecrSat
+	case driver.GPUStencilIncrementWrap:
+		return d3d11StencilOpIncr
+	case driver.GPUStencilDecrementWrap:
+		return d3d11StencilOpDecr
+	default:
+		return d3d11StencilOpKeep
+	}
+}
+
+func d3dStencilFaceDesc(f driver.GPUStencilFaceState) d3d11DepthStencilOpDesc {
+	cmp := d3dCompareFunc(f.Compare)
+	if f.Compare == driver.GPUCompareUndefined {
+		cmp = d3d11CompareAlways
+	}
+	return d3d11DepthStencilOpDesc{
+		stencilFailOp:      d3dStencilOp(f.FailOp),
+		stencilDepthFailOp: d3dStencilOp(f.DepthFailOp),
+		stencilPassOp:      d3dStencilOp(f.PassOp),
+		stencilFunc:        cmp,
+	}
+}
+
 // d3dDepthStencilDescriptor builds a D3D11_DEPTH_STENCIL_DESC.
 func d3dDepthStencilDescriptor(ds *driver.GPUDepthStencilState) d3d11DepthStencilDesc {
 	op := d3d11DepthStencilOpDesc{
@@ -1123,22 +1170,40 @@ func d3dDepthStencilDescriptor(ds *driver.GPUDepthStencilState) d3d11DepthStenci
 			backFace:         op,
 		}
 	}
+	depthEnable := int32(1)
 	writeMask := d3d11DepthWriteMaskZero
-	if ds.DepthWrite {
-		writeMask = d3d11DepthWriteMaskAll
-	}
 	cmp := d3dCompareFunc(ds.DepthCompare)
-	if ds.DepthCompare == driver.GPUCompareUndefined {
-		cmp = d3d11CompareLess
+	if ds.Format == driver.GPUFormatStencil8 {
+		depthEnable = 0
+		cmp = d3d11CompareAlways
+	} else {
+		if ds.DepthWrite {
+			writeMask = d3d11DepthWriteMaskAll
+		}
+		if ds.DepthCompare == driver.GPUCompareUndefined {
+			cmp = d3d11CompareLess
+		}
+	}
+	stencilEnable := int32(0)
+	readMask := uint8(0xff)
+	writeStencilMask := uint8(0xff)
+	frontFace, backFace := op, op
+	if ds.UsesStencilTest() {
+		stencilEnable = 1
+		readMask = uint8(ds.EffectiveStencilReadMask())
+		writeStencilMask = uint8(ds.EffectiveStencilWriteMask())
+		frontFace = d3dStencilFaceDesc(ds.StencilFront)
+		backFace = d3dStencilFaceDesc(ds.StencilBack)
 	}
 	return d3d11DepthStencilDesc{
-		depthEnable:      1,
+		depthEnable:      depthEnable,
 		depthWriteMask:   writeMask,
 		depthFunc:        cmp,
-		stencilReadMask:  0xff,
-		stencilWriteMask: 0xff,
-		frontFace:        op,
-		backFace:         op,
+		stencilEnable:    stencilEnable,
+		stencilReadMask:  readMask,
+		stencilWriteMask: writeStencilMask,
+		frontFace:        frontFace,
+		backFace:         backFace,
 	}
 }
 
@@ -1810,11 +1875,12 @@ const (
 	d3d11FormatShaderSample       uint32 = 0x200
 	d3d11FormatRenderTarget       uint32 = 0x4000
 	d3d11FormatBlendable          uint32 = 0x8000
+	d3d11FormatDepthStencil       uint32 = 0x10000
 	d3d11FormatMultisampleResolve uint32 = 0x40000
 	d3d11FormatMultisampleTarget  uint32 = 0x200000
 )
 
-// d3dFormatUsages is what the device behind ops does with the extended formats. Stencil8 is left out, because no attachment here is stencil alone.
+// d3dFormatUsages is what the device behind ops does with the extended formats.
 func d3dFormatUsages(ops d3dFormatOps) map[driver.GPUTextureFormat]driver.GPUFormatUsage {
 	usages := map[driver.GPUTextureFormat]driver.GPUFormatUsage{}
 	for _, f := range append(driver.GPU16BitFormats(), driver.GPUFormatBGRA8UnormSRGB, driver.GPUFormatRG11B10Float, driver.GPUFormatR32Float, driver.GPUFormatRGBA32Float) {
@@ -1838,6 +1904,13 @@ func d3dFormatUsages(ops d3dFormatOps) map[driver.GPUTextureFormat]driver.GPUFor
 			}
 		}
 		usages[f] = u
+	}
+	if flags, msaa4x := ops.FormatSupport(dxgiFmtD24UnormS8Uint); flags&(d3d11FormatTexture2D|d3d11FormatDepthStencil) == d3d11FormatTexture2D|d3d11FormatDepthStencil {
+		u := driver.GPUFormatRenderable
+		if msaa4x && flags&d3d11FormatMultisampleTarget != 0 {
+			u |= driver.GPUFormatMultisampled
+		}
+		usages[driver.GPUFormatStencil8] = u
 	}
 	return usages
 }

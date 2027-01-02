@@ -540,6 +540,8 @@ func TestReadyWithoutExtensionsReportsTheTestedBaseline(t *testing.T) {
 
 	want := driver.BaselineGLES3GPUFeatures()
 	want.IndirectFirstInstance = true
+	want.StencilTest = true
+	want.FormatUsages[driver.GPUFormatStencil8] = driver.GPUFormatRenderable | driver.GPUFormatMultisampled
 	if !reflect.DeepEqual(ev.Features, want) {
 		t.Errorf("features = %+v\nwant %+v", ev.Features, want)
 	}

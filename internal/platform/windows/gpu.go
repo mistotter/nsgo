@@ -1379,10 +1379,10 @@ func (n *d3d11NativeOps) ExecutePass(pass driver.GPUPass, swapHandle d3dReleaser
 		}
 		if dsvPtr != 0 {
 			var clearFlags uint32
-			if ds.DepthLoadOp == driver.GPULoadClear {
+			if ds.DepthLoadOp == driver.GPULoadClear && depthFmt.IsDepth() {
 				clearFlags |= d3d11ClearDepth
 			}
-			if ds.StencilLoadOp == driver.GPULoadClear && depthFmt == driver.GPUFormatDepth24PlusStencil8 {
+			if ds.StencilLoadOp == driver.GPULoadClear && depthFmt.HasStencil() {
 				clearFlags |= d3d11ClearStencil
 			}
 			if clearFlags != 0 {
@@ -1713,7 +1713,7 @@ func (n *d3d11NativeOps) ExecutePass(pass driver.GPUPass, swapHandle d3dReleaser
 			}
 
 		case driver.GPUCmdSetStencilReference:
-			stencilRef = cmd.U0
+			stencilRef = cmd.U0 & 0xFF
 			if activePH != nil && activePH.dss != nil {
 				ctx.call(ctxOMSetDepthStencilState, activePH.dss.ptr(), uintptr(stencilRef))
 			}
