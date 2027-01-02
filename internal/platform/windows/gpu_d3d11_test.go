@@ -1261,6 +1261,76 @@ func TestD3D11ControllerTimestampQueries(t *testing.T) {
 	}
 }
 
+func TestD3D11ControllerUntimedFrameClearsPassTimings(t *testing.T) {
+	ops := &fakeD3DTimestampOps{supported: true, ready: true, freq: 1_000_000, tickStep: 250}
+	var timingEvents [][]driver.GPUPassTiming
+	ctrl := newD3DGPUController(ops, func(ev *driver.GPUEvent) {
+		if ev.Kind == driver.GPUEventPassTimings {
+			timingEvents = append(timingEvents, ev.PassTimings)
+		}
+	})
+	defer ctrl.Release()
+	if !ctrl.MountOrResize(32, 32) {
+		t.Fatal("mount failed")
+	}
+
+	// Initial untimed frame emits no timing events.
+	ctrl.Submit(driver.GPUFrame{Generation: 1, Passes: []driver.GPUPass{{}}})
+	if len(timingEvents) != 0 {
+		t.Fatalf("initial untimed frame emitted %+v, want none", timingEvents)
+	}
+
+	// Timed frame emits its timings.
+	ctrl.Submit(driver.GPUFrame{Generation: 1, Passes: []driver.GPUPass{{TimingLabel: "first"}}})
+	if len(timingEvents) != 1 || len(timingEvents[0]) != 1 || timingEvents[0][0].Label != "first" {
+		t.Fatalf("after timed frame: timingEvents = %+v, want [[first]]", timingEvents)
+	}
+	timingEvents = nil
+
+	// Ops-only flush preserves timings and emits no event.
+	ctrl.Submit(driver.GPUFrame{Generation: 1, Ops: []driver.GPUResourceOp{{Kind: driver.GPUOpCreateBuffer, ID: 1, Buffer: &driver.GPUBufferDesc{Size: 16, Usage: driver.GPUBufferUniform}}}})
+	if len(timingEvents) != 0 {
+		t.Fatalf("ops-only flush emitted %+v, want none", timingEvents)
+	}
+
+	// First untimed frame emits one empty GPUEventPassTimings to clear PassTimings.
+	ctrl.Submit(driver.GPUFrame{Generation: 1, Passes: []driver.GPUPass{{}}})
+	if len(timingEvents) != 1 || len(timingEvents[0]) != 0 {
+		t.Fatalf("after untimed frame: timingEvents = %+v, want [empty]", timingEvents)
+	}
+	timingEvents = nil
+
+	// Second consecutive untimed frame emits no redundant empty event.
+	ctrl.Submit(driver.GPUFrame{Generation: 1, Passes: []driver.GPUPass{{}}})
+	if len(timingEvents) != 0 {
+		t.Fatalf("second untimed frame emitted %+v, want none", timingEvents)
+	}
+
+	// Pipelined timed -> untimed -> timed while GPU queries are not ready yet must deliver in FIFO order.
+	ops.ready = false
+	ctrl.Submit(driver.GPUFrame{Generation: 1, Passes: []driver.GPUPass{{TimingLabel: "p1"}}})
+	ctrl.Submit(driver.GPUFrame{Generation: 1, Passes: []driver.GPUPass{{}}})
+	ctrl.Submit(driver.GPUFrame{Generation: 1, Passes: []driver.GPUPass{{TimingLabel: "p3"}}})
+	if len(timingEvents) != 0 {
+		t.Fatalf("before ready: timingEvents = %+v, want none", timingEvents)
+	}
+
+	ops.ready = true
+	ctrl.FlushTimings()
+	if len(timingEvents) != 3 {
+		t.Fatalf("pipelined timingEvents len = %d (%+v), want 3", len(timingEvents), timingEvents)
+	}
+	if len(timingEvents[0]) != 1 || timingEvents[0][0].Label != "p1" {
+		t.Errorf("timingEvents[0] = %+v, want [p1]", timingEvents[0])
+	}
+	if len(timingEvents[1]) != 0 {
+		t.Errorf("timingEvents[1] = %+v, want empty clear", timingEvents[1])
+	}
+	if len(timingEvents[2]) != 1 || timingEvents[2][0].Label != "p3" {
+		t.Errorf("timingEvents[2] = %+v, want [p3]", timingEvents[2])
+	}
+}
+
 func TestD3D11CompressedTextureFormatsAndFeatures(t *testing.T) {
 	if !d3d11Features().TextureCompressionBC {
 		t.Fatal("d3d11Features().TextureCompressionBC = false, want true")

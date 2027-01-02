@@ -1773,6 +1773,7 @@ type d3dTimestampPass struct {
 type d3dTimestampFrame struct {
 	disjoint d3dReleaser
 	passes   []d3dTimestampPass
+	clear    bool
 }
 
 func (f *d3dTimestampFrame) release() {
@@ -1916,6 +1917,7 @@ type d3dGPUController struct {
 	pipelines        map[driver.GPUID]*d3dTrackedPipeline
 	computePipelines map[driver.GPUID]*d3dTrackedComputePipeline
 	timestampQueries bool
+	hasPassTimings   bool
 	pendingTimings   []*d3dTimestampFrame
 }
 
@@ -2153,9 +2155,20 @@ func (c *d3dGPUController) releaseResourcesOnly() {
 		tf.release()
 	}
 	c.pendingTimings = nil
+	c.hasPassTimings = false
 	if c.swap != nil {
 		c.swap.Release()
 		c.swap = nil
+	}
+}
+
+func (c *d3dGPUController) enqueueTimingFrame(tf *d3dTimestampFrame) {
+	if len(c.pendingTimings) >= d3dMaxPendingTimingFrames {
+		c.pendingTimings[0].release()
+		copy(c.pendingTimings, c.pendingTimings[1:])
+		c.pendingTimings[len(c.pendingTimings)-1] = tf
+	} else {
+		c.pendingTimings = append(c.pendingTimings, tf)
 	}
 }
 
@@ -2166,6 +2179,14 @@ func (c *d3dGPUController) pollTimings(block bool) {
 	}
 	consumed := 0
 	for _, tf := range c.pendingTimings {
+		if tf.clear {
+			consumed++
+			c.emitEvent(&driver.GPUEvent{
+				Kind:       driver.GPUEventPassTimings,
+				Generation: c.generation,
+			})
+			continue
+		}
 		timings, ready := ts.PollTimestampFrame(tf, block)
 		if !ready {
 			break
@@ -2353,20 +2374,24 @@ func (c *d3dGPUController) Submit(frame driver.GPUFrame) (drewSwap bool) {
 			return false
 		}
 	}
+	hasTimed := false
 	if tsFrame != nil {
 		tsOps.EndTimestampFrame(tsFrame.disjoint)
 		if len(tsFrame.passes) > 0 {
-			if len(c.pendingTimings) >= d3dMaxPendingTimingFrames {
-				c.pendingTimings[0].release()
-				copy(c.pendingTimings, c.pendingTimings[1:])
-				c.pendingTimings[len(c.pendingTimings)-1] = tsFrame
-			} else {
-				c.pendingTimings = append(c.pendingTimings, tsFrame)
-			}
+			hasTimed = true
+			c.enqueueTimingFrame(tsFrame)
 		} else {
 			tsFrame.release()
 		}
 		tsFrame = nil
+	}
+	if c.timestampQueries && frame.PublishesPassTimings() {
+		if hasTimed {
+			c.hasPassTimings = true
+		} else if c.hasPassTimings {
+			c.hasPassTimings = false
+			c.enqueueTimingFrame(&d3dTimestampFrame{clear: true})
+		}
 	}
 
 	// Phase 4: readbacks (after passes so single-frame Pass+ReadTexture/ReadBuffer works).

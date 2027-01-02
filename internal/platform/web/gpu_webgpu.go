@@ -152,7 +152,16 @@ type webgpuBackend struct {
 
 	devListeners     listeners
 	timestampQueries bool
+	hasPassTimings   bool
+	pendingTimings   []*webgpuTimingEntry
 	destroyed        bool
+}
+
+type webgpuTimingEntry struct {
+	gen     uint32
+	clear   bool
+	ready   bool
+	timings []driver.GPUPassTiming
 }
 
 func webgpuHasFeature(obj js.Value, name string) bool {
@@ -588,6 +597,7 @@ func (b *webgpuBackend) submit(frame driver.GPUFrame) {
 		b.execOp(op)
 	}
 
+	hasTimed := false
 	if len(frame.Copies) > 0 || len(frame.Passes) > 0 {
 		enc := b.device.Call("createCommandEncoder")
 		var (
@@ -667,12 +677,25 @@ func (b *webgpuBackend) submit(frame driver.GPUFrame) {
 		cmdBuf := enc.Call("finish")
 		b.queue.Call("submit", []any{cmdBuf})
 		if len(timedPasses) > 0 && readBuf.Truthy() {
-			b.readbackTimestamps(querySet, resolveBuf, readBuf, timedPasses)
+			hasTimed = true
+			b.hasPassTimings = true
+			entry := &webgpuTimingEntry{gen: b.g.ctrl.Generation}
+			b.pendingTimings = append(b.pendingTimings, entry)
+			b.readbackTimestamps(querySet, resolveBuf, readBuf, timedPasses, entry)
 		} else if querySet.Truthy() {
 			querySet.Call("destroy")
 			resolveBuf.Call("destroy")
 			readBuf.Call("destroy")
 		}
+	}
+	if !hasTimed && b.timestampQueries && b.hasPassTimings && frame.PublishesPassTimings() {
+		b.hasPassTimings = false
+		b.pendingTimings = append(b.pendingTimings, &webgpuTimingEntry{
+			gen:   b.g.ctrl.Generation,
+			clear: true,
+			ready: true,
+		})
+		b.flushPendingTimings()
 	}
 
 	for _, rb := range readbacks {
@@ -1406,8 +1429,7 @@ func (b *webgpuBackend) execCopy(enc js.Value, cp driver.GPUCopyOp) {
 	}
 }
 
-func (b *webgpuBackend) readbackTimestamps(querySet, resolveBuf, readBuf js.Value, timedPasses []webgpuTimedPass) {
-	gen := b.g.ctrl.Generation
+func (b *webgpuBackend) readbackTimestamps(querySet, resolveBuf, readBuf js.Value, timedPasses []webgpuTimedPass, entry *webgpuTimingEntry) {
 	byteLen := len(timedPasses) * 16
 	cleanup := func() {
 		readBuf.Call("destroy")
@@ -1426,16 +1448,47 @@ func (b *webgpuBackend) readbackTimestamps(querySet, resolveBuf, readBuf js.Valu
 		js.CopyBytesToGo(raw, mapped)
 		readBuf.Call("unmap")
 		cleanup()
-		if timings := decodeWebGPUTimestamps(raw, timedPasses); len(timings) > 0 {
-			b.g.emitEvent(&driver.GPUEvent{
-				Kind:        driver.GPUEventPassTimings,
-				Generation:  gen,
-				PassTimings: timings,
-			})
-		}
+		entry.timings = decodeWebGPUTimestamps(raw, timedPasses)
+		entry.ready = true
+		b.flushPendingTimings()
 	}, func(js.Value) {
 		cleanup()
+		entry.ready = true
+		b.flushPendingTimings()
 	})
+}
+
+func (b *webgpuBackend) flushPendingTimings() {
+	if b.destroyed || b.g.ctrl.State == webgl.StateDestroyed {
+		b.pendingTimings = nil
+		return
+	}
+	consumed := 0
+	for _, entry := range b.pendingTimings {
+		if !entry.ready {
+			break
+		}
+		consumed++
+		if entry.clear {
+			b.g.emitEvent(&driver.GPUEvent{
+				Kind:       driver.GPUEventPassTimings,
+				Generation: entry.gen,
+			})
+		} else if len(entry.timings) > 0 {
+			b.g.emitEvent(&driver.GPUEvent{
+				Kind:        driver.GPUEventPassTimings,
+				Generation:  entry.gen,
+				PassTimings: entry.timings,
+			})
+		}
+	}
+	if consumed > 0 {
+		copy(b.pendingTimings, b.pendingTimings[consumed:])
+		for i := len(b.pendingTimings) - consumed; i < len(b.pendingTimings); i++ {
+			b.pendingTimings[i] = nil
+		}
+		b.pendingTimings = b.pendingTimings[:len(b.pendingTimings)-consumed]
+	}
 }
 
 func (b *webgpuBackend) execComputePass(enc js.Value, pass driver.GPUPass, tsWrites map[string]any) {
@@ -1926,6 +1979,8 @@ func (b *webgpuBackend) cleanupResources(destroyDevice bool) {
 	clear(b.pipelines)
 	clear(b.computePipelines)
 	clear(b.mipmapPipes)
+	b.hasPassTimings = false
+	b.pendingTimings = nil
 	b.mipmapShader = js.Undefined()
 	b.mipmapSampler = js.Undefined()
 	b.destroySwapchainAttachments()

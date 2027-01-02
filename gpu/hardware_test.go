@@ -842,6 +842,38 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 	if len(qTimings) != 1 || qTimings[0] != timings[1] || q.LastDuration() != timings[1].Duration {
 		t.Errorf("TimestampQuery timings = %+v (last=%v), want [%+v]", qTimings, q.LastDuration(), timings[1])
 	}
+
+	// Ops-only ReadSurface must not clobber the previous frame's timings.
+	if _, err := r.Image(); err != nil {
+		t.Fatalf("Image: %v", err)
+	}
+	if afterRead := r.PassTimings(); len(afterRead) != 2 || afterRead[0].Label != "light-pass" || afterRead[1].Label != "heavy-pass" {
+		t.Fatalf("after Image(): PassTimings = %+v, want [light-pass heavy-pass]", afterRead)
+	}
+
+	// Untimed frame must clear PassTimings.
+	untimedEnc := dev.BeginEncoder()
+	up := untimedEnc.BeginRenderPass(gpu.RenderPassDesc{})
+	up.SetPipeline(pipe)
+	up.Draw(3, 0)
+	up.End()
+	dev.Submit(untimedEnc.Finish())
+	r.WaitIdle()
+	if got := r.PassTimings(); len(got) != 0 {
+		t.Fatalf("after untimed frame: PassTimings = %+v, want empty", got)
+	}
+
+	// Subsequent timed frame populates PassTimings again.
+	nextEnc := dev.BeginEncoder()
+	np := nextEnc.BeginRenderPass(gpu.RenderPassDesc{TimingLabel: "after-clear"})
+	np.SetPipeline(pipe)
+	np.Draw(3, 0)
+	np.End()
+	dev.Submit(nextEnc.Finish())
+	r.WaitIdle()
+	if got := r.PassTimings(); len(got) != 1 || got[0].Label != "after-clear" {
+		t.Fatalf("after second timed frame: PassTimings = %+v, want [after-clear]", got)
+	}
 }
 
 func hardwareAPIMatches(api gpu.GraphicsAPI) bool {

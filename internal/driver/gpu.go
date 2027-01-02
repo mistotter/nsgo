@@ -1766,6 +1766,13 @@ type GPUFrame struct {
 	PresentMode GPUPresentMode
 }
 
+// PublishesPassTimings reports whether f is a frame submission whose completion
+// updates or clears Device.LastPassTimings, rather than an ops-only flush
+// (such as ReadSurface, ReadTexture, ReadBuffer, or staging upload flushes).
+func (f GPUFrame) PublishesPassTimings() bool {
+	return f.Present || f.FenceID != 0 || len(f.Passes) > 0 || len(f.Copies) > 0 || len(f.AccelOps) > 0
+}
+
 // GPUEventKind identifies an asynchronous report from a GPU backend to core.
 type GPUEventKind uint8
 
