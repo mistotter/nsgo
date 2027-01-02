@@ -169,6 +169,7 @@ nsgo publish -store all -dry-run                  # validate lengths, required f
 nsgo publish -store appstore,play                 # validate and upload to App Store Connect and Google Play
 nsgo publish review -dry-run                      # check App Store review readiness without writing
 nsgo publish review                               # attach build, write store/review.yaml + release_type and submit for review
+nsgo publish review -whats-new en-US=notes.md     # patch only What's New on existing update localizations (repeatable)
 nsgo publish review -cancel                       # withdraw a submission still waiting for review
 ```
 

@@ -51,7 +51,7 @@
 //	                                                      plan, diff and run a resumable multi-store release across App Store Connect and Google Play
 //	nsgo publish ios|macos [-group G,...] [-tester E,...] [-testflight FILE] [-listings DIR] [-uses-non-exempt-encryption=B] [-submit=B] [-notify=B] [-dry-run] [-paid] [-session FILE] [-check-role] [-json] <file>
 //	                                                      upload a signed IPA or PKG to App Store Connect
-//	nsgo publish review [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
+//	nsgo publish review [-listings DIR] [-platform P] [-version V] [-build B] [-whats-new LOCALE=FILE] [-dry-run] [-cancel] [dir]
 //	                                                      attach a build, write App Review details and submit (or cancel) an App Store version for review
 //	nsgo publish status [-store appstore|play|all] [-platform P] [-track T] [-watch] [-until C] [-interval D] [-timeout D] [-json] [dir]
 //	                                                      show read-only App Store Connect and Google Play release status
@@ -640,7 +640,7 @@ func usage() {
   nsgo publish -store steam [-target T,...] [-branch B] [-live] [-preview] [-dry-run] [-version V] [-output DIR] [-desc D] [dir]
   nsgo publish ios|macos [-group G,...] [-tester E,...] [-testflight FILE] [-listings DIR] [-uses-non-exempt-encryption=B] [-submit=B] [-notify=B] [-dry-run] [-paid] [-session FILE] [-check-role] [-json] <file>
   nsgo publish status [-store appstore|play|all] [-platform P] [-track T] [-watch] [-until C] [-interval D] [-timeout D] [-json] [dir]
-  nsgo publish review [-listings DIR] [-platform P] [-version V] [-build B] [-dry-run] [-cancel] [dir]
+  nsgo publish review [-listings DIR] [-platform P] [-version V] [-build B] [-whats-new LOCALE=FILE] [-dry-run] [-cancel] [dir]
   nsgo publish agreements [status] [-team ID] [-session FILE] [-paid] [dir]
   nsgo publish agreements download -id ID -out FILE [-overwrite] [-team ID] [-session FILE]
   nsgo publish agreements accept -id ID [-id ID ...] -confirm [-team ID] [-session FILE]

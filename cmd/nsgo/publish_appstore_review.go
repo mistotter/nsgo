@@ -67,6 +67,7 @@ type appStoreReviewOptions struct {
 	platform string
 	version  string
 	build    string
+	whatsNew []string
 	dryRun   bool
 	cancel   bool
 
@@ -74,24 +75,34 @@ type appStoreReviewOptions struct {
 	client *appStoreClient
 }
 
-func publishAppStoreReview(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("publish review", flag.ExitOnError)
-	var o appStoreReviewOptions
+func bindPublishAppStoreReviewFlags(fs *flag.FlagSet, o *appStoreReviewOptions) *[]string {
 	fs.StringVar(&o.listings, "listings", "", "the store listings `directory` holding listing.yaml and review.yaml (default: nsgo.yaml's store.dir, else store)")
 	fs.StringVar(&o.platform, "platform", "", "the App Store Connect `platform`: ios, macos, tvos or visionos (default: listing.yaml's app_store.platform, else ios)")
 	fs.StringVar(&o.version, "version", "", "the App Store Connect app `version` string (default: listing.yaml's app_store.version, else nsgo.yaml's version)")
 	fs.StringVar(&o.build, "build", "", "the processed build `number` to attach (default: nsgo.yaml's build_number, else version)")
+	whatsNew := stringListFlag(fs, "whats-new", "set What's New on an existing App Store localization from `locale=file`; repeat for more locales")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "check readiness and print what would be attached, set and submitted without writing")
 	fs.BoolVar(&o.cancel, "cancel", false, "withdraw an App Store review submission that is still waiting for review")
+	return whatsNew
+}
+
+func publishAppStoreReview(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("publish review", flag.ExitOnError)
+	var o appStoreReviewOptions
+	whatsNew := bindPublishAppStoreReviewFlags(fs, &o)
 	if err := parseCommand(fs, args, 1); err != nil {
 		return err
 	}
+	o.whatsNew = *whatsNew
 	return publishAppStoreReviewWithOptions(ctx, o, fs.Arg(0))
 }
 
 func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptions, path string) error {
 	if o.cancel && strings.TrimSpace(o.build) != "" {
 		return errors.New("publish review: -cancel cannot be combined with -build")
+	}
+	if o.cancel && len(o.whatsNew) > 0 {
+		return errors.New("publish review: -cancel cannot be combined with -whats-new")
 	}
 
 	var p *project
@@ -144,9 +155,16 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 	releaseType, _ := normalizeAppStoreReleaseType(manifest.AppStore.ReleaseType)
 	earliestReleaseDate := strings.TrimSpace(manifest.AppStore.EarliestReleaseDate)
 
-	var review *resolvedReviewConfig
+	var (
+		review         *resolvedReviewConfig
+		whatsNewInputs []appStoreWhatsNewInput
+	)
 	if !o.cancel {
 		review, err = loadReviewConfig(listingsDir)
+		if err != nil {
+			return err
+		}
+		whatsNewInputs, err = loadAppStoreWhatsNew(o.whatsNew, baseDir, p)
 		if err != nil {
 			return err
 		}
@@ -241,6 +259,17 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 	if err != nil {
 		return err
 	}
+
+	isUpdate, err := client.isAppStoreUpdate(ctx, appID, platform, ver.ID)
+	if err != nil {
+		return err
+	}
+
+	whatsNewPlan, effectiveLocalizations, err := planAppStoreWhatsNew(whatsNewInputs, localizations, isUpdate, platform, version)
+	if err != nil {
+		return err
+	}
+
 	screenshotCounts := make(map[string]int, len(localizations))
 	for _, loc := range localizations {
 		count, err := client.countLocalizationScreenshots(ctx, loc.ID)
@@ -248,11 +277,6 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 			return err
 		}
 		screenshotCounts[loc.Locale] = count
-	}
-
-	isUpdate, err := client.isAppStoreUpdate(ctx, appID, platform, ver.ID)
-	if err != nil {
-		return err
 	}
 
 	ageRating, err := client.getAgeRatingDeclaration(ctx, appID, ver.ID)
@@ -266,7 +290,7 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 		build:             targetBuild,
 		encryptionDecl:    encryptionDecl,
 		reviewDetail:      effectiveDetail,
-		localizations:     localizations,
+		localizations:     effectiveLocalizations,
 		screenshotCounts:  screenshotCounts,
 		isUpdate:          isUpdate,
 		ageRating:         ageRating,
@@ -286,6 +310,15 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 			note("dry-run: would attach build %s (%s) to version %s (%s)", targetBuild.Version, targetBuild.ID, version, ver.ID)
 		} else {
 			note("dry-run: build %s (%s) is already attached to version %s (%s)", targetBuild.Version, targetBuild.ID, version, ver.ID)
+		}
+		for _, item := range whatsNewPlan {
+			if item.Changed {
+				note("dry-run: would update What's New for %s (%s) from %s (%d characters)",
+					item.Locale, item.LocalizationID, rel(item.File), utf8.RuneCountInString(item.Desired))
+			} else {
+				note("dry-run: What's New for %s (%s) is already up to date",
+					item.Locale, item.LocalizationID)
+			}
 		}
 		if needReleaseUpdate {
 			if releaseType == "SCHEDULED" {
@@ -328,6 +361,16 @@ func publishAppStoreReviewWithOptions(ctx context.Context, o appStoreReviewOptio
 			return err
 		}
 		event("attached build %s (%s) to version %s", targetBuild.Version, targetBuild.ID, version)
+	}
+
+	for _, item := range whatsNewPlan {
+		if !item.Changed {
+			continue
+		}
+		if err := client.updateVersionLocalizationWhatsNew(ctx, item.LocalizationID, item.Desired); err != nil {
+			return fmt.Errorf("publish review: update What's New (%s): %w", item.Locale, err)
+		}
+		event("updated What's New for %s (%s)", item.Locale, item.LocalizationID)
 	}
 
 	if needReleaseUpdate {
@@ -494,6 +537,201 @@ func loadReviewConfig(listingsDir string) (*resolvedReviewConfig, error) {
 		}
 	}
 	return out, nil
+}
+
+type appStoreWhatsNewInput struct {
+	RawLocale string
+	Locale    string
+	File      string
+	Text      string
+}
+
+type appStoreWhatsNewPlanItem struct {
+	LocalizationID string
+	Locale         string
+	File           string
+	Current        string
+	Desired        string
+	Changed        bool
+}
+
+func loadAppStoreWhatsNew(args []string, baseDir string, p *project) ([]appStoreWhatsNewInput, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	out := make([]appStoreWhatsNewInput, 0, len(args))
+	seen := make(map[string]string, len(args))
+	for _, arg := range args {
+		rawLocale, rawFile, hasEq := strings.Cut(arg, "=")
+		rawLocale = strings.TrimSpace(rawLocale)
+		rawFile = strings.TrimSpace(rawFile)
+		if !hasEq || rawLocale == "" || rawFile == "" {
+			return nil, fmt.Errorf("publish review: -whats-new %q must be in locale=file format", arg)
+		}
+		locale := mapToAppStoreLocale(rawLocale)
+		if !validAppStoreLocales[locale] {
+			if candidates := ambiguousAppStoreLocales(locale); len(candidates) > 1 {
+				return nil, fmt.Errorf("publish review: -whats-new %q: locale %q is ambiguous (use one of %s)",
+					arg, rawLocale, strings.Join(candidates, ", "))
+			}
+			return nil, fmt.Errorf("publish review: -whats-new %q: unsupported App Store locale %q", arg, rawLocale)
+		}
+		if prev, dup := seen[locale]; dup {
+			if prev == rawLocale {
+				return nil, fmt.Errorf("publish review: -whats-new specifies locale %q more than once", locale)
+			}
+			return nil, fmt.Errorf("publish review: -whats-new locales %q and %q both map to App Store locale %q", prev, rawLocale, locale)
+		}
+		seen[locale] = rawLocale
+
+		filePath := resolveReviewFlagFile(rawFile, baseDir, p)
+		info, err := os.Stat(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("publish review: -whats-new %s: %s: %w", locale, rel(filePath), err)
+		}
+		if info.IsDir() {
+			return nil, fmt.Errorf("publish review: -whats-new %s: %s is a directory, expected a file", locale, rel(filePath))
+		}
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("publish review: -whats-new %s: %s: %w", locale, rel(filePath), err)
+		}
+		if !utf8.Valid(data) {
+			return nil, fmt.Errorf("publish review: -whats-new %s: %s must be valid UTF-8", locale, rel(filePath))
+		}
+		text := normalizeListingText(string(data))
+		if text == "" {
+			return nil, fmt.Errorf("publish review: -whats-new %s: %s is empty", locale, rel(filePath))
+		}
+		if n := utf8.RuneCountInString(text); n > appStoreReleaseNotesMax {
+			return nil, fmt.Errorf("publish review: -whats-new %s: %s is %d characters (max %d)", locale, rel(filePath), n, appStoreReleaseNotesMax)
+		}
+		out = append(out, appStoreWhatsNewInput{
+			RawLocale: rawLocale,
+			Locale:    locale,
+			File:      filePath,
+			Text:      text,
+		})
+	}
+	slices.SortFunc(out, func(a, b appStoreWhatsNewInput) int { return cmp.Compare(a.Locale, b.Locale) })
+	return out, nil
+}
+
+func ambiguousAppStoreLocales(locale string) []string {
+	prefix := strings.ToLower(strings.TrimSpace(locale)) + "-"
+	var matches []string
+	for k := range validAppStoreLocales {
+		if strings.HasPrefix(strings.ToLower(k), prefix) {
+			matches = append(matches, k)
+		}
+	}
+	slices.Sort(matches)
+	return matches
+}
+
+func resolveReviewFlagFile(flagPath, baseDir string, p *project) string {
+	flagPath = strings.TrimSpace(flagPath)
+	if flagPath == "" || filepath.IsAbs(flagPath) {
+		return flagPath
+	}
+	if p != nil {
+		candidate := p.resolve(flagPath)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+		if _, err := os.Stat(flagPath); err != nil {
+			return candidate
+		}
+		return flagPath
+	}
+	if baseDir != "" && baseDir != "." {
+		candidate := filepath.Join(baseDir, flagPath)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+		if _, err := os.Stat(flagPath); err != nil {
+			return candidate
+		}
+	}
+	return flagPath
+}
+
+func planAppStoreWhatsNew(inputs []appStoreWhatsNewInput, localizations []ascVersionLocalization, isUpdate bool, platform, version string) ([]appStoreWhatsNewPlanItem, []ascVersionLocalization, error) {
+	if len(inputs) == 0 {
+		return nil, localizations, nil
+	}
+	if !isUpdate {
+		return nil, nil, fmt.Errorf("publish review: -whats-new cannot be used on initial App Store %s version %s (What's New applies only to updates after a released version)", platform, version)
+	}
+
+	available := make([]string, 0, len(localizations))
+	for _, loc := range localizations {
+		if loc.Locale != "" && !slices.Contains(available, loc.Locale) {
+			available = append(available, loc.Locale)
+		}
+	}
+	slices.Sort(available)
+
+	effective := slices.Clone(localizations)
+	plan := make([]appStoreWhatsNewPlanItem, 0, len(inputs))
+	var planErrs []string
+
+	for _, in := range inputs {
+		var matches []int
+		for i, loc := range localizations {
+			remoteRaw := strings.TrimSpace(loc.Locale)
+			if remoteRaw == "" {
+				continue
+			}
+			remoteCanonical := mapToAppStoreLocale(remoteRaw)
+			if strings.EqualFold(remoteCanonical, in.Locale) || strings.EqualFold(remoteRaw, in.Locale) {
+				matches = append(matches, i)
+			}
+		}
+		switch len(matches) {
+		case 0:
+			if len(available) == 0 {
+				planErrs = append(planErrs, fmt.Sprintf("-whats-new locale %q is unavailable: version %s has no existing App Store localizations", in.Locale, version))
+			} else {
+				planErrs = append(planErrs, fmt.Sprintf("-whats-new locale %q is unavailable on version %s (existing localizations: %s)", in.Locale, version, strings.Join(available, ", ")))
+			}
+			continue
+		case 1:
+		default:
+			planErrs = append(planErrs, fmt.Sprintf("-whats-new locale %q is ambiguous: version %s has %d matching localizations", in.Locale, version, len(matches)))
+			continue
+		}
+
+		idx := matches[0]
+		matched := localizations[idx]
+		locID := strings.TrimSpace(matched.ID)
+		if locID == "" {
+			planErrs = append(planErrs, fmt.Sprintf("-whats-new locale %q is unavailable: matched App Store localization has no ID", in.Locale))
+			continue
+		}
+
+		current := normalizeListingText(matched.WhatsNew)
+		changed := current != in.Text
+		effective[idx].WhatsNew = in.Text
+		plan = append(plan, appStoreWhatsNewPlanItem{
+			LocalizationID: locID,
+			Locale:         matched.Locale,
+			File:           in.File,
+			Current:        current,
+			Desired:        in.Text,
+			Changed:        changed,
+		})
+	}
+
+	if len(planErrs) == 1 {
+		return nil, nil, fmt.Errorf("publish review: %s", planErrs[0])
+	}
+	if len(planErrs) > 1 {
+		return nil, nil, fmt.Errorf("publish review: -whats-new localization check failed:\n  - %s", strings.Join(planErrs, "\n  - "))
+	}
+
+	slices.SortFunc(plan, func(a, b appStoreWhatsNewPlanItem) int { return cmp.Compare(a.Locale, b.Locale) })
+	return plan, effective, nil
 }
 
 // rejectReviewSecretFields refuses any credential keys in store/review.yaml so
@@ -709,23 +947,18 @@ func (c *appStoreClient) findReviewAppStoreVersion(ctx context.Context, appID, p
 func (c *appStoreClient) isAppStoreUpdate(ctx context.Context, appID, platform, currentVersionID string) (bool, error) {
 	q := fmt.Sprintf("/v1/apps/%s/appStoreVersions?filter[platform]=%s&limit=200",
 		url.PathEscape(appID), url.QueryEscape(platform))
-	var resp struct {
-		Data []struct {
-			ID         string `json:"id"`
-			Attributes struct {
-				AppStoreState   string `json:"appStoreState"`
-				AppVersionState string `json:"appVersionState"`
-			} `json:"attributes"`
-		} `json:"data"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, q, nil, &resp); err != nil {
+	items, err := c.listAll(ctx, q)
+	if err != nil {
 		return false, err
 	}
-	for _, item := range resp.Data {
+	for _, item := range items {
 		if item.ID == currentVersionID {
 			continue
 		}
-		state := strings.ToUpper(strings.TrimSpace(firstNonEmpty(item.Attributes.AppVersionState, item.Attributes.AppStoreState)))
+		state := strings.ToUpper(strings.TrimSpace(firstNonEmpty(
+			ascResAttrString(item, "appVersionState"),
+			ascResAttrString(item, "appStoreState"),
+		)))
 		if isReleasedAppStoreVersionState(state) {
 			return true, nil
 		}
@@ -869,35 +1102,37 @@ func (c *appStoreClient) getVersionReviewDetail(ctx context.Context, versionID s
 }
 
 func (c *appStoreClient) listVersionLocalizationsFull(ctx context.Context, versionID string) ([]ascVersionLocalization, error) {
-	var resp struct {
-		Data []struct {
-			ID         string `json:"id"`
-			Attributes struct {
-				Locale      string `json:"locale"`
-				Description string `json:"description"`
-				Keywords    string `json:"keywords"`
-				SupportURL  string `json:"supportUrl"`
-				WhatsNew    string `json:"whatsNew"`
-			} `json:"attributes"`
-		} `json:"data"`
-	}
 	q := fmt.Sprintf("/v1/appStoreVersions/%s/appStoreVersionLocalizations?limit=200", url.PathEscape(versionID))
-	if err := c.doJSON(ctx, http.MethodGet, q, nil, &resp); err != nil {
+	items, err := c.listAll(ctx, q)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]ascVersionLocalization, 0, len(resp.Data))
-	for _, item := range resp.Data {
+	out := make([]ascVersionLocalization, 0, len(items))
+	for _, item := range items {
 		out = append(out, ascVersionLocalization{
 			ID:          item.ID,
-			Locale:      strings.TrimSpace(item.Attributes.Locale),
-			Description: strings.TrimSpace(item.Attributes.Description),
-			Keywords:    strings.TrimSpace(item.Attributes.Keywords),
-			SupportURL:  strings.TrimSpace(item.Attributes.SupportURL),
-			WhatsNew:    strings.TrimSpace(item.Attributes.WhatsNew),
+			Locale:      strings.TrimSpace(ascResAttrString(item, "locale")),
+			Description: strings.TrimSpace(ascResAttrString(item, "description")),
+			Keywords:    strings.TrimSpace(ascResAttrString(item, "keywords")),
+			SupportURL:  strings.TrimSpace(ascResAttrString(item, "supportUrl")),
+			WhatsNew:    strings.TrimSpace(ascResAttrString(item, "whatsNew")),
 		})
 	}
 	slices.SortFunc(out, func(a, b ascVersionLocalization) int { return cmp.Compare(a.Locale, b.Locale) })
 	return out, nil
+}
+
+func (c *appStoreClient) updateVersionLocalizationWhatsNew(ctx context.Context, verLocID, whatsNew string) error {
+	body := map[string]any{
+		"data": map[string]any{
+			"type": "appStoreVersionLocalizations",
+			"id":   verLocID,
+			"attributes": map[string]any{
+				"whatsNew": whatsNew,
+			},
+		},
+	}
+	return c.doJSON(ctx, http.MethodPatch, "/v1/appStoreVersionLocalizations/"+url.PathEscape(verLocID), body, nil)
 }
 
 func (c *appStoreClient) countLocalizationScreenshots(ctx context.Context, verLocID string) (int, error) {

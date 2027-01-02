@@ -698,6 +698,8 @@ Once App Store Connect finishes processing the build and `nsgo publish -store ap
 nsgo publish review -dry-run          # check readiness and show what would be attached, set and submitted
 nsgo publish review                   # attach the processed build, write review details and release type, and submit
 nsgo publish review -build 42         # pick a specific build number
+nsgo publish review -build 42 -whats-new en-US=notes/en.md -whats-new zh-Hans=notes/zh.md
+                                      # update What's New on existing update localizations without replacing the full listing
 nsgo publish review -cancel           # withdraw a submission that is still waiting for review
 ```
 
@@ -717,6 +719,7 @@ notes: "Sign in to test cloud sync."
 ```
 
 - When `demo_account_required: true`, set `NSGO_APP_STORE_DEMO_USER` and `NSGO_APP_STORE_DEMO_PASSWORD` in the environment; `review.yaml` refuses credential fields and the password is never printed.
+- Repeat `-whats-new locale=file` on updates to patch only `whatsNew` on existing App Store version localizations (leaving description, keywords, URLs and screenshots untouched). Locales, text (UTF-8, non-empty, up to 4,000 characters) and full review readiness are validated before any write; initial versions, unavailable or ambiguous localizations are rejected, `-dry-run` previews changes without writing, and retrying an unchanged locale skips its patch.
 - Readiness checks run before any write and name every missing item (build, export compliance, review contact, localizations, screenshots or age rating). Re-running against a version already waiting for or in review reports its state and changes nothing.
 
 Once App Review approves a version, release a manually held version or control its 7-day phased release (1%, 2%, 5%, 10%, 20%, 50%, 100%) from any OS:

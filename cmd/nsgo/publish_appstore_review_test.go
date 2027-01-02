@@ -9,11 +9,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,8 +45,10 @@ type fakeASCState struct {
 	failReviewDetailBody string
 
 	// Recorded mutations.
+	requestCount        int
 	writeCount          int
 	attachedBuildIDs    []string
+	patchedVerLocs      []fakeASCPatchedVerLoc
 	updatedReleaseType  string
 	updatedEarliestDate string
 	createdDetailAttrs  map[string]any
@@ -57,6 +61,12 @@ type fakeASCState struct {
 	submittedIDs        []string
 	canceledIDs         []string
 	lastBuildQuery      string
+}
+
+type fakeASCPatchedVerLoc struct {
+	ID    string
+	Type  string
+	Attrs map[string]any
 }
 
 type fakeASCBuild struct {
@@ -148,6 +158,7 @@ func startFakeASCServer(t *testing.T, st *fakeASCState) (*httptest.Server, *appS
 		verifyES256JWT(t, r.Header.Get("Authorization"), &ecKey.PublicKey, keyID, issuer)
 		w.Header().Set("Content-Type", "application/json")
 
+		st.requestCount++
 		if r.Method != http.MethodGet {
 			st.writeCount++
 		}
@@ -372,6 +383,43 @@ func startFakeASCServer(t *testing.T, st *fakeASCState) (*httptest.Server, *appS
 				}
 			}
 			w.WriteHeader(http.StatusNoContent)
+
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1/appStoreVersionLocalizations/"):
+			id := filepath.Base(r.URL.Path)
+			var body struct {
+				Data struct {
+					ID         string         `json:"id"`
+					Type       string         `json:"type"`
+					Attributes map[string]any `json:"attributes"`
+				} `json:"data"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode PATCH version localization: %v", err)
+			}
+			if body.Data.ID != id {
+				t.Errorf("PATCH version localization body id = %q, path id = %q", body.Data.ID, id)
+			}
+			st.patchedVerLocs = append(st.patchedVerLocs, fakeASCPatchedVerLoc{
+				ID:    id,
+				Type:  body.Data.Type,
+				Attrs: body.Data.Attributes,
+			})
+			found := false
+			for i := range st.localizations {
+				if st.localizations[i].ID == id {
+					found = true
+					if wn, ok := body.Data.Attributes["whatsNew"].(string); ok {
+						st.localizations[i].WhatsNew = wn
+					}
+					break
+				}
+			}
+			if !found {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"code": "NOT_FOUND"}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": id, "type": "appStoreVersionLocalizations"}})
 
 		case r.Method == http.MethodPatch && r.URL.Path == "/v1/appStoreVersions/ver-1":
 			var body struct {
@@ -1128,5 +1176,551 @@ func TestStoreListingsSkipsReviewAttachmentSubdir(t *testing.T) {
 	}
 	if err := publishWithContext(t.Context(), publishOptions{store: "appstore", dryRun: true}, dir); err != nil {
 		t.Fatalf("loadStoreListings should skip attachment subdir referenced by review.yaml: %v", err)
+	}
+}
+
+func TestPublishAppStoreReviewWhatsNewFlagParsing(t *testing.T) {
+	fs := flag.NewFlagSet("publish review", flag.ContinueOnError)
+	var o appStoreReviewOptions
+	whatsNew := bindPublishAppStoreReviewFlags(fs, &o)
+	err := fs.Parse([]string{
+		"-platform", "ios",
+		"-build", "42",
+		"-whats-new", "en-US=notes/en.md",
+		"-whats-new", "zh-CN=notes/zh.md",
+		"-dry-run",
+		"appdir",
+	})
+	if err != nil {
+		t.Fatalf("fs.Parse failed: %v", err)
+	}
+	o.whatsNew = *whatsNew
+	want := []string{"en-US=notes/en.md", "zh-CN=notes/zh.md"}
+	if !slices.Equal(o.whatsNew, want) {
+		t.Fatalf("whatsNew = %v, want %v", o.whatsNew, want)
+	}
+	if o.platform != "ios" || o.build != "42" || !o.dryRun || fs.Arg(0) != "appdir" {
+		t.Fatalf("unexpected parsed options: %+v arg=%q", o, fs.Arg(0))
+	}
+}
+
+func TestPublishAppStoreReviewWhatsNewDryRunSubmitAndRetry(t *testing.T) {
+	// Project with only nsgo.yaml (no store/listing.yaml or store/review.yaml):
+	// existing listing and review details already live on App Store Connect.
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"nsgo.yaml":    "name: Orbit Notes\nid: dev.example.orbit\nversion: 1.4.0\nbuild_number: 42\n",
+		"notes/en.txt": "\uFEFFFixed sync bugs.\r\nImproved search speed.\r\n",
+		"notes/zh.txt": "修复同步问题并提升搜索速度。\n",
+	})
+
+	st := newReadyFakeASCState()
+	st.hasPriorLiveVersion = true
+	st.reviewDetail = &ascReviewDetail{
+		ID:               "revdetail-existing",
+		ContactFirstName: "Jane",
+		ContactLastName:  "Doe",
+		ContactEmail:     "review@example.com",
+		ContactPhone:     "+1 555 010 1234",
+	}
+	st.localizations = []ascVersionLocalization{
+		{
+			ID:          "verloc-en",
+			Locale:      "en-US",
+			Description: "Original English description.",
+			Keywords:    "notes,markdown",
+			SupportURL:  "https://example.com/support",
+			WhatsNew:    "",
+		},
+		{
+			ID:          "verloc-zh",
+			Locale:      "zh-Hans",
+			Description: "原有中文描述。",
+			Keywords:    "笔记,同步",
+			SupportURL:  "https://example.com/zh/support",
+			WhatsNew:    "",
+		},
+	}
+	st.screenshotsByLoc = map[string]int{"verloc-en": 2, "verloc-zh": 2}
+	_, client := startFakeASCServer(t, st)
+
+	// Without -whats-new, update readiness rejects missing whatsNew with zero writes.
+	err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+		platform: "ios",
+		build:    "42",
+		dryRun:   true,
+		client:   client,
+	}, dir)
+	if err == nil || !strings.Contains(err.Error(), "missing whatsNew") {
+		t.Fatalf("expected missing whatsNew readiness error, got %v", err)
+	}
+	if st.writeCount != 0 {
+		t.Fatalf("wrote %d times on readiness failure", st.writeCount)
+	}
+
+	// Dry-run with repeatable -whats-new previews changes without writing.
+	dryOut, err := captureTerminalOutput(t, func() error {
+		return publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			platform: "ios",
+			build:    "42",
+			whatsNew: []string{"en-US=notes/en.txt", "zh-CN=notes/zh.txt"},
+			dryRun:   true,
+			client:   client,
+		}, dir)
+	})
+	if err != nil {
+		t.Fatalf("dry-run with -whats-new failed: %v", err)
+	}
+	if st.writeCount != 0 {
+		t.Fatalf("dry-run made %d writes, want 0", st.writeCount)
+	}
+	for _, want := range []string{
+		"would update What's New for en-US (verloc-en)",
+		"would update What's New for zh-Hans (verloc-zh)",
+		"ready for review",
+	} {
+		if !strings.Contains(dryOut, want) {
+			t.Errorf("dry-run output missing %q:\n%s", want, dryOut)
+		}
+	}
+
+	// Live submission patches ONLY whatsNew and leaves all other fields untouched.
+	_, err = captureTerminalOutput(t, func() error {
+		return publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			platform: "ios",
+			build:    "42",
+			whatsNew: []string{"en-US=notes/en.txt", "zh-CN=notes/zh.txt"},
+			client:   client,
+		}, dir)
+	})
+	if err != nil {
+		t.Fatalf("live submit with -whats-new failed: %v", err)
+	}
+	if len(st.patchedVerLocs) != 2 {
+		t.Fatalf("patchedVerLocs = %d, want 2: %+v", len(st.patchedVerLocs), st.patchedVerLocs)
+	}
+	wantByID := map[string]string{
+		"verloc-en": "Fixed sync bugs.\nImproved search speed.",
+		"verloc-zh": "修复同步问题并提升搜索速度。",
+	}
+	for _, patch := range st.patchedVerLocs {
+		if patch.Type != "appStoreVersionLocalizations" {
+			t.Errorf("patch type = %q, want appStoreVersionLocalizations", patch.Type)
+		}
+		if len(patch.Attrs) != 1 {
+			t.Errorf("patch %s sent extra attributes %+v, want only whatsNew", patch.ID, patch.Attrs)
+		}
+		if got, ok := patch.Attrs["whatsNew"].(string); !ok || got != wantByID[patch.ID] {
+			t.Errorf("patch %s whatsNew = %q, want %q", patch.ID, got, wantByID[patch.ID])
+		}
+	}
+	if st.localizations[0].Description != "Original English description." ||
+		st.localizations[0].Keywords != "notes,markdown" ||
+		st.localizations[0].SupportURL != "https://example.com/support" {
+		t.Errorf("en-US non-whatsNew fields changed: %+v", st.localizations[0])
+	}
+	if len(st.submittedIDs) != 1 {
+		t.Fatalf("submittedIDs = %v, want 1 submission", st.submittedIDs)
+	}
+
+	// Cancel submission and retry with unchanged en-US and updated zh-Hans:
+	// dry-run reports en-US already up to date, and live run patches ONLY zh-Hans.
+	if err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{cancel: true, client: client}, dir); err != nil {
+		t.Fatalf("cancel failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes/zh.txt"), []byte("全新版本更新说明。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate App Store Connect returning CRLF for unchanged en-US whatsNew.
+	st.localizations[0].WhatsNew = "Fixed sync bugs.\r\nImproved search speed."
+	st.patchedVerLocs = nil
+
+	retryDryOut, err := captureTerminalOutput(t, func() error {
+		return publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			platform: "ios",
+			build:    "42",
+			whatsNew: []string{"en-US=notes/en.txt", "zh-Hans=notes/zh.txt"},
+			dryRun:   true,
+			client:   client,
+		}, dir)
+	})
+	if err != nil {
+		t.Fatalf("retry dry-run failed: %v", err)
+	}
+	if len(st.patchedVerLocs) != 0 {
+		t.Fatalf("retry dry-run patched %d localizations, want 0", len(st.patchedVerLocs))
+	}
+	if !strings.Contains(retryDryOut, "What's New for en-US (verloc-en) is already up to date") {
+		t.Errorf("retry dry-run output missing up-to-date note for en-US:\n%s", retryDryOut)
+	}
+	if !strings.Contains(retryDryOut, "would update What's New for zh-Hans (verloc-zh)") {
+		t.Errorf("retry dry-run output missing update note for zh-Hans:\n%s", retryDryOut)
+	}
+
+	if err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+		platform: "ios",
+		build:    "42",
+		whatsNew: []string{"en-US=notes/en.txt", "zh-Hans=notes/zh.txt"},
+		client:   client,
+	}, dir); err != nil {
+		t.Fatalf("retry live submit failed: %v", err)
+	}
+	if len(st.patchedVerLocs) != 1 || st.patchedVerLocs[0].ID != "verloc-zh" {
+		t.Fatalf("retry patched %+v, want only verloc-zh", st.patchedVerLocs)
+	}
+	if got := st.patchedVerLocs[0].Attrs["whatsNew"]; got != "全新版本更新说明。" {
+		t.Errorf("retry zh-Hans whatsNew = %v, want updated text", got)
+	}
+
+	// Cancel again and retry when every requested locale is already unchanged: zero localization PATCHes.
+	if err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{cancel: true, client: client}, dir); err != nil {
+		t.Fatalf("second cancel failed: %v", err)
+	}
+	st.patchedVerLocs = nil
+	if err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+		platform: "ios",
+		build:    "42",
+		whatsNew: []string{"en-US=notes/en.txt", "zh-Hans=notes/zh.txt"},
+		client:   client,
+	}, dir); err != nil {
+		t.Fatalf("unchanged retry submit failed: %v", err)
+	}
+	if len(st.patchedVerLocs) != 0 {
+		t.Fatalf("unchanged retry patched %+v, want 0 localization patches", st.patchedVerLocs)
+	}
+}
+
+func TestPublishAppStoreReviewWhatsNewNeverSentForInitialVersion(t *testing.T) {
+	dir := writeReviewProject(t, "ios", "", `version: 1
+contact:
+  first_name: Jane
+  last_name: Doe
+  email: review@example.com
+  phone: "+1 555 010 1234"
+`)
+	if err := os.WriteFile(filepath.Join(dir, "whats_new.txt"), []byte("Initial release notes."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dryRun := range []bool{true, false} {
+		name := "live"
+		if dryRun {
+			name = "dry-run"
+		}
+		t.Run(name, func(t *testing.T) {
+			st := newReadyFakeASCState()
+			st.hasPriorLiveVersion = false
+			_, client := startFakeASCServer(t, st)
+
+			err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+				whatsNew: []string{"en-US=whats_new.txt"},
+				dryRun:   dryRun,
+				client:   client,
+			}, dir)
+			if err == nil || !strings.Contains(err.Error(), "initial") {
+				t.Fatalf("err = %v, want initial version rejection", err)
+			}
+			if st.writeCount != 0 {
+				t.Errorf("made %d writes on initial version, want 0", st.writeCount)
+			}
+			if len(st.patchedVerLocs) != 0 {
+				t.Errorf("patched localizations on initial version: %+v", st.patchedVerLocs)
+			}
+		})
+	}
+}
+
+func TestPublishAppStoreReviewWhatsNewLocalValidationBeforeAPI(t *testing.T) {
+	dir := writeReviewProject(t, "ios", "", "")
+	writeFiles(t, dir, map[string]string{
+		"ok.txt":       "Bug fixes.",
+		"empty.txt":    " \r\n\t ",
+		"bom.txt":      "\uFEFF   \n",
+		"exact.txt":    strings.Repeat("あ", appStoreReleaseNotesMax),
+		"too_long.txt": strings.Repeat("あ", appStoreReleaseNotesMax+1),
+	})
+	if err := os.WriteFile(filepath.Join(dir, "bad_utf8.txt"), []byte{0xff, 0xfe, 0xfd}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name    string
+		opts    appStoreReviewOptions
+		wantErr string
+	}{
+		{
+			name:    "cancel combined with whats-new",
+			opts:    appStoreReviewOptions{cancel: true, whatsNew: []string{"en-US=ok.txt"}},
+			wantErr: "-cancel cannot be combined with -whats-new",
+		},
+		{
+			name:    "missing equals",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en-US"}},
+			wantErr: "must be in locale=file format",
+		},
+		{
+			name:    "empty locale",
+			opts:    appStoreReviewOptions{whatsNew: []string{"=ok.txt"}},
+			wantErr: "must be in locale=file format",
+		},
+		{
+			name:    "empty file",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en-US="}},
+			wantErr: "must be in locale=file format",
+		},
+		{
+			name:    "ambiguous bare locale",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en=ok.txt"}},
+			wantErr: "ambiguous",
+		},
+		{
+			name:    "unsupported locale",
+			opts:    appStoreReviewOptions{whatsNew: []string{"xx-YY=ok.txt"}},
+			wantErr: `unsupported App Store locale "xx-YY"`,
+		},
+		{
+			name:    "duplicate locale",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en-US=ok.txt", "en-US=ok.txt"}},
+			wantErr: "more than once",
+		},
+		{
+			name:    "duplicate mapped locale alias",
+			opts:    appStoreReviewOptions{whatsNew: []string{"zh-CN=ok.txt", "zh-Hans=ok.txt"}},
+			wantErr: `both map to App Store locale "zh-Hans"`,
+		},
+		{
+			name:    "missing file",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en-US=does-not-exist.txt"}},
+			wantErr: "does-not-exist.txt",
+		},
+		{
+			name:    "directory instead of file",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en-US=subdir"}},
+			wantErr: "is a directory",
+		},
+		{
+			name:    "invalid UTF-8",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en-US=bad_utf8.txt"}},
+			wantErr: "valid UTF-8",
+		},
+		{
+			name:    "whitespace-only file",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en-US=empty.txt"}},
+			wantErr: "is empty",
+		},
+		{
+			name:    "BOM-only file",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en-US=bom.txt"}},
+			wantErr: "is empty",
+		},
+		{
+			name:    "exceeds 4000 runes",
+			opts:    appStoreReviewOptions{whatsNew: []string{"en-US=too_long.txt"}},
+			wantErr: "4001 characters (max 4000)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newReadyFakeASCState()
+			st.hasPriorLiveVersion = true
+			_, client := startFakeASCServer(t, st)
+			opts := tc.opts
+			opts.client = client
+
+			err := publishAppStoreReviewWithOptions(t.Context(), opts, dir)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+			}
+			if st.requestCount != 0 {
+				t.Errorf("made %d HTTP requests despite local validation error, want 0", st.requestCount)
+			}
+		})
+	}
+
+	// Exactly 4000 Unicode runes is accepted.
+	t.Run("exact 4000 runes succeeds in dry-run", func(t *testing.T) {
+		st := newReadyFakeASCState()
+		st.hasPriorLiveVersion = true
+		st.reviewDetail = &ascReviewDetail{
+			ID:               "revdetail-1",
+			ContactFirstName: "Jane",
+			ContactLastName:  "Doe",
+			ContactEmail:     "review@example.com",
+			ContactPhone:     "+1 555 010 1234",
+		}
+		_, client := startFakeASCServer(t, st)
+
+		err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			whatsNew: []string{"en-US=exact.txt"},
+			dryRun:   true,
+			client:   client,
+		}, dir)
+		if err != nil {
+			t.Fatalf("exact 4000 runes failed: %v", err)
+		}
+		if st.writeCount != 0 {
+			t.Errorf("dry-run wrote %d times", st.writeCount)
+		}
+	})
+}
+
+func TestPublishAppStoreReviewWhatsNewRejectsUnavailableAmbiguousAndUnready(t *testing.T) {
+	dir := writeReviewProject(t, "ios", "", `version: 1
+contact:
+  first_name: Jane
+  last_name: Doe
+  email: review@example.com
+  phone: "+1 555 010 1234"
+`)
+	writeFiles(t, dir, map[string]string{
+		"en.txt": "Fixed bugs.",
+		"fr.txt": "Corrections de bugs.",
+	})
+
+	t.Run("unavailable locale rejected before write", func(t *testing.T) {
+		st := newReadyFakeASCState()
+		st.hasPriorLiveVersion = true
+		_, client := startFakeASCServer(t, st)
+
+		err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			whatsNew: []string{"fr-FR=fr.txt"},
+			client:   client,
+		}, dir)
+		if err == nil || !strings.Contains(err.Error(), `locale "fr-FR" is unavailable`) {
+			t.Fatalf("err = %v, want unavailable locale error", err)
+		}
+		if st.writeCount != 0 {
+			t.Errorf("wrote %d times, want 0", st.writeCount)
+		}
+	})
+
+	t.Run("zero remote localizations rejected before write", func(t *testing.T) {
+		st := newReadyFakeASCState()
+		st.hasPriorLiveVersion = true
+		st.localizations = nil
+		_, client := startFakeASCServer(t, st)
+
+		err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			whatsNew: []string{"en-US=en.txt"},
+			client:   client,
+		}, dir)
+		if err == nil || !strings.Contains(err.Error(), "no existing App Store localizations") {
+			t.Fatalf("err = %v, want no existing localizations error", err)
+		}
+		if st.writeCount != 0 {
+			t.Errorf("wrote %d times, want 0", st.writeCount)
+		}
+	})
+
+	t.Run("ambiguous duplicate remote localizations rejected before write", func(t *testing.T) {
+		st := newReadyFakeASCState()
+		st.hasPriorLiveVersion = true
+		st.localizations = []ascVersionLocalization{
+			{ID: "verloc-1", Locale: "en-US", Description: "D1", Keywords: "k", SupportURL: "https://example.com"},
+			{ID: "verloc-2", Locale: "en-US", Description: "D2", Keywords: "k", SupportURL: "https://example.com"},
+		}
+		_, client := startFakeASCServer(t, st)
+
+		err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			whatsNew: []string{"en-US=en.txt"},
+			client:   client,
+		}, dir)
+		if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+			t.Fatalf("err = %v, want ambiguous localization error", err)
+		}
+		if st.writeCount != 0 {
+			t.Errorf("wrote %d times, want 0", st.writeCount)
+		}
+	})
+
+	t.Run("remote localization with empty ID rejected before write", func(t *testing.T) {
+		st := newReadyFakeASCState()
+		st.hasPriorLiveVersion = true
+		st.localizations = []ascVersionLocalization{
+			{ID: "", Locale: "en-US", Description: "D1", Keywords: "k", SupportURL: "https://example.com"},
+		}
+		_, client := startFakeASCServer(t, st)
+
+		err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			whatsNew: []string{"en-US=en.txt"},
+			client:   client,
+		}, dir)
+		if err == nil || !strings.Contains(err.Error(), "no ID") {
+			t.Fatalf("err = %v, want missing ID error", err)
+		}
+		if st.writeCount != 0 {
+			t.Errorf("wrote %d times, want 0", st.writeCount)
+		}
+	})
+
+	t.Run("other locale missing whatsNew fails readiness with zero writes", func(t *testing.T) {
+		st := newReadyFakeASCState()
+		st.hasPriorLiveVersion = true
+		st.localizations = []ascVersionLocalization{
+			{ID: "verloc-en", Locale: "en-US", Description: "Desc", Keywords: "k", SupportURL: "https://example.com", WhatsNew: ""},
+			{ID: "verloc-ja", Locale: "ja", Description: "説明", Keywords: "k", SupportURL: "https://example.com", WhatsNew: ""},
+		}
+		st.screenshotsByLoc = map[string]int{"verloc-en": 1, "verloc-ja": 1}
+		_, client := startFakeASCServer(t, st)
+
+		err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			whatsNew: []string{"en-US=en.txt"},
+			client:   client,
+		}, dir)
+		if err == nil || !strings.Contains(err.Error(), "localizations (ja): missing whatsNew") {
+			t.Fatalf("err = %v, want readiness failure for ja missing whatsNew", err)
+		}
+		if strings.Contains(err.Error(), "localizations (en-US)") {
+			t.Errorf("en-US should be satisfied by -whats-new, got: %v", err)
+		}
+		if st.writeCount != 0 {
+			t.Errorf("wrote %d times despite readiness failure, want 0", st.writeCount)
+		}
+	})
+
+	t.Run("other readiness failure prevents patching whatsNew", func(t *testing.T) {
+		st := newReadyFakeASCState()
+		st.hasPriorLiveVersion = true
+		st.localizations[0].WhatsNew = ""
+		st.screenshotsByLoc = map[string]int{"verloc-en": 0}
+		_, client := startFakeASCServer(t, st)
+
+		err := publishAppStoreReviewWithOptions(t.Context(), appStoreReviewOptions{
+			whatsNew: []string{"en-US=en.txt"},
+			client:   client,
+		}, dir)
+		if err == nil || !strings.Contains(err.Error(), "screenshots (en-US): no screenshots uploaded") {
+			t.Fatalf("err = %v, want screenshots readiness failure", err)
+		}
+		if st.writeCount != 0 {
+			t.Errorf("wrote %d times despite readiness failure, want 0", st.writeCount)
+		}
+	})
+}
+
+func TestStoreListingsFullValidationStillRequiresMetadataForReleaseNotesOnly(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"nsgo.yaml":                    "name: Orbit Notes\nid: dev.example.orbit\nversion: 1.4.0\n",
+		"store/listing.yaml":           "version: 1\ndefault_locale: en-US\napp_store:\n  platform: ios\n",
+		"store/en-US/listing.yaml":     "version: 1\n",
+		"store/en-US/release_notes.md": "Bug fixes only.\n",
+	})
+	err := publishWithContext(t.Context(), publishOptions{store: "appstore", dryRun: true}, dir)
+	if err == nil {
+		t.Fatal("expected full store listing validation failure when only release_notes is provided")
+	}
+	for _, want := range []string{
+		"app_store title is required",
+		"app_store description is required",
+		"app_store support_url is required",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error missing %q:\n%v", want, err)
+		}
 	}
 }
