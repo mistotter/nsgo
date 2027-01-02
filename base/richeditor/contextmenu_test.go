@@ -199,6 +199,41 @@ func TestRightClickOpensTheEditMenuOnTheWeb(t *testing.T) {
 	}
 }
 
+// A phone's browser reports a context menu for a finger's long press, which the editor already takes to select a word.
+func TestTouchContextMenuOnTheWebLeavesTheLongPressAlone(t *testing.T) {
+	s := session(t, "one two three\n")
+	app := nsgotest.Start(t, view(s), nsgotest.Environment(core.Environment{OS: core.OSWeb, Idiom: core.IdiomPhone}))
+	app.Settle()
+	app.Post(func() {
+		s.Dispatch(s.State().Tr().SetSelection(richeditor.TextSelectionAt(s.State().Doc, 2, 2)))
+	})
+	app.Settle()
+
+	two := contentPoint(t, app, s, 6)
+	content := app.Find("id:rich-editor-content")
+	origin := content.Bounds().Origin
+	ask := func(kind core.PointerKind) {
+		app.Report(nsgotest.Event{Kind: nsgotest.EventContextMenu, ID: content.ID, Point: two,
+			Page: core.Point{X: origin.X + two.X, Y: origin.Y + two.Y}, Pointer: kind})
+		app.Settle()
+	}
+	ask(core.PointerTouch)
+	if app.PopupMenu != nil {
+		t.Fatalf("a finger's context menu opened %v", popupLabels(app))
+	}
+	if sel := s.State().Selection; !sel.Empty() || sel.Head() != 2 {
+		t.Fatalf("a finger's context menu moved the selection to %+v", sel)
+	}
+	app.LongPressAt("id:rich-editor-content", two)
+	if got := selected(s); got != "two" {
+		t.Fatalf("long press selected %q, want two", got)
+	}
+	ask(core.PointerMouse)
+	if got := popupLabels(app); !slices.Equal(got, []string{"Cut", "Copy", "Paste", "-", "Select All"}) {
+		t.Fatalf("a mouse's menu = %v", got)
+	}
+}
+
 func TestRightClickOnIPadPointerOpensEditMenu(t *testing.T) {
 	ipad := nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomTablet})
 	s := session(t, "one two three\n")

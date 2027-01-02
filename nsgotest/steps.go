@@ -556,6 +556,7 @@ func (a *App) half(selector string, kind driver.EventKind) {
 	ev := a.pressEvent(v, at)
 	ev.Kind = kind
 	if kind == driver.EventContextMenu {
+		ev.Pointer = driver.PointerMouse
 		ev.Count = 0
 		ev.Modifiers = a.mergeHeldModifiers(ev.Modifiers)
 		if v == match && v.Kind == KindText {
@@ -821,7 +822,7 @@ func (a *App) RightClickAt(selector string, at driver.Point) {
 		return
 	}
 	ev := a.pressEvent(v, page)
-	ev.Kind = driver.EventContextMenu
+	ev.Kind, ev.Pointer = driver.EventContextMenu, driver.PointerMouse
 	ev.Count = 0
 	ev.Modifiers = a.mergeHeldModifiers(ev.Modifiers)
 	if v.Kind == KindText && len(v.Spans) > 0 {

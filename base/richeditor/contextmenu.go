@@ -68,6 +68,11 @@ func (v *rv) editMenuItems() []core.MenuItem {
 // Scope.PopupMenu on desktops and the web, or Ref.OpenEditMenu on iOS/iPadOS).
 func (v *rv) contextMenu(app func(core.ContextMenuEvent)) func(core.ContextMenuEvent) {
 	return func(e core.ContextMenuEvent) {
+		if e.Pointer == core.PointerTouch && v.popupMenus() && !core.Untracked(v.cx, v.cx.Env().Desktop) {
+			// A phone's browser asks for a context menu during a long press, which selects a word here (longPress): a menu now would show the selection from before it.
+			e.Decline()
+			return
+		}
 		v.link.hide()
 		if app != nil {
 			app(e)
