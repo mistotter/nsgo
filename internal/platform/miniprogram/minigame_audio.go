@@ -5,7 +5,6 @@ package miniprogram
 import (
 	"cmp"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -362,7 +361,7 @@ func (a *gameAudio) soundBytes(ctx context.Context, source driver.ImageSource, l
 		data, err := a.readAsset(ctx, p)
 		return check(data, err, driver.AudioNetwork)
 	case strings.HasPrefix(uri, "data:"):
-		data, err := decodeAudioDataURL(uri)
+		data, err := driver.DecodeDataURL(uri)
 		return check(data, err, driver.AudioDecode)
 	case driver.HasSchemePrefix(uri, "http"), driver.HasSchemePrefix(uri, "https"):
 		return a.request(ctx, uri, limit, tooLarge)
@@ -408,19 +407,6 @@ func (a *gameAudio) userDataPath() string {
 		}
 	}
 	return ""
-}
-
-// decodeAudioDataURL reads a data: URL's bytes, base64 or percent-encoded.
-func decodeAudioDataURL(uri string) ([]byte, error) {
-	meta, payload, ok := strings.Cut(strings.TrimPrefix(uri, "data:"), ",")
-	if !ok {
-		return nil, errors.New("malformed data URL")
-	}
-	if strings.HasSuffix(meta, ";base64") {
-		return base64.StdEncoding.DecodeString(payload)
-	}
-	s, err := url.PathUnescape(payload)
-	return []byte(s), err
 }
 
 // request reads an http(s) URL with the host's request as an ArrayBuffer. A domain not on the game's allow-list fails here with the host's errMsg.

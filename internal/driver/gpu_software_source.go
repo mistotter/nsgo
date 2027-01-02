@@ -3,7 +3,6 @@ package driver
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"image"
 	"image/color"
@@ -216,7 +215,7 @@ func softLoadSourceBytes(src ImageSource) ([]byte, string, error) {
 	}
 	switch {
 	case strings.HasPrefix(uri, "data:"):
-		data, err := softDecodeDataURI(uri)
+		data, err := DecodeDataURL(uri)
 		if err != nil {
 			return nil, ImageDecode, err
 		}
@@ -271,22 +270,6 @@ func softResourceRoot() string {
 		return filepath.Join(filepath.Dir(exe), "..", "Resources")
 	}
 	return filepath.Dir(exe)
-}
-
-func softDecodeDataURI(uri string) ([]byte, error) {
-	rest := strings.TrimPrefix(uri, "data:")
-	meta, body, ok := strings.Cut(rest, ",")
-	if !ok {
-		return nil, fmt.Errorf("gpu: malformed data URI")
-	}
-	if strings.HasSuffix(meta, ";base64") {
-		return base64.StdEncoding.DecodeString(body)
-	}
-	s, err := url.PathUnescape(body)
-	if err != nil {
-		return nil, err
-	}
-	return []byte(s), nil
 }
 
 // softStraightRGBA converts m to tightly-packed straight (unpremultiplied) RGBA8 bytes, preserving RGB channels even when alpha is zero for *image.NRGBA and *image.NRGBA64 sources.

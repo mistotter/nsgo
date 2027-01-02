@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -194,4 +195,22 @@ func ResolveLocalMediaPath(raw string, windows bool) (string, error) {
 // HasSchemePrefix reports whether raw starts with scheme followed by ":" (case-insensitive).
 func HasSchemePrefix(raw, scheme string) bool {
 	return len(raw) > len(scheme) && raw[len(scheme)] == ':' && strings.EqualFold(raw[:len(scheme)], scheme)
+}
+
+// DecodeDataURL reads the bytes of a data: URL. Percent escapes apply to
+// the payload before base64 decoding. A literal '+' is data, not a space.
+func DecodeDataURL(uri string) ([]byte, error) {
+	rest, data := strings.CutPrefix(uri, "data:")
+	meta, payload, ok := strings.Cut(rest, ",")
+	if !data || !ok {
+		return nil, errors.New("malformed data URL")
+	}
+	decoded, err := url.PathUnescape(payload)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(meta, ";base64") {
+		return base64.StdEncoding.DecodeString(decoded)
+	}
+	return []byte(decoded), nil
 }

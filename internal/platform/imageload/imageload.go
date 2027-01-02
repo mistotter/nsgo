@@ -9,7 +9,6 @@ package imageload
 import (
 	"container/list"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -403,7 +402,7 @@ func (c *checkedCall) fetch(ctx context.Context, key, canon string, headers map[
 func loadChecked(ctx context.Context, uri string, headers map[string]string, check func(string) error, reread bool, progress Progress) ([]byte, error) {
 	switch {
 	case strings.HasPrefix(uri, "data:"):
-		return decodeDataURI(uri)
+		return driver.DecodeDataURL(uri)
 	case driver.HasSchemePrefix(uri, "asset"):
 		rel, err := driver.ParseAssetURI(uri)
 		if err != nil {
@@ -618,7 +617,7 @@ func (c *call) report(loaded, total int64) {
 func fetch(ctx context.Context, uri string, headers map[string]string, reread bool, progress Progress) ([]byte, error) {
 	switch {
 	case strings.HasPrefix(uri, "data:"):
-		return decodeDataURI(uri)
+		return driver.DecodeDataURL(uri)
 	case driver.HasSchemePrefix(uri, "asset"):
 		rel, err := driver.ParseAssetURI(uri)
 		if err != nil {
@@ -853,18 +852,6 @@ func Copy(w io.Writer, r io.Reader, total int64, progress Progress) (int64, erro
 			return loaded, err
 		}
 	}
-}
-
-func decodeDataURI(uri string) ([]byte, error) {
-	meta, payload, ok := strings.Cut(uri[len("data:"):], ",")
-	if !ok {
-		return nil, errors.New("imageload: malformed data URI")
-	}
-	if strings.HasSuffix(meta, ";base64") {
-		return base64.StdEncoding.DecodeString(payload)
-	}
-	s, err := url.PathUnescape(payload)
-	return []byte(s), err
 }
 
 // lru is a byte-bounded least-recently-used cache whose pinned (kept) entries stay out of eviction until released.

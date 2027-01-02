@@ -232,7 +232,7 @@ func (p *gamePlayer) src() (string, string) {
 	data := p.source.Data
 	uri := p.source.URI
 	if len(data) == 0 && strings.HasPrefix(uri, "data:") {
-		decoded, err := decodeAudioDataURL(uri)
+		decoded, err := driver.DecodeDataURL(uri)
 		if err != nil || len(decoded) == 0 {
 			return "", "the audio's data URL is not valid"
 		}

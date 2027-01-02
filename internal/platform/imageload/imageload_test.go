@@ -1397,3 +1397,22 @@ func TestLoadSensitiveHeadersBypassDiskCacheAndIsolatePublicHeaders(t *testing.T
 		}
 	}
 }
+
+func TestEscapedDataURL(t *testing.T) {
+	for _, tc := range []struct{ uri, want string }{
+		{"data:image/png;base64,aGk%3D", "hi"},
+		{"data:audio/wav;base64,%2B%2f8%3d", "\xfb\xff"},
+		{"data:application/octet-stream;base64,+/8=", "\xfb\xff"},
+		{"data:text/plain,a+b%2Cc%2520", "a+b,c%20"},
+	} {
+		data, err := Load(t.Context(), core.Src(tc.uri), nil)
+		if err != nil || string(data) != tc.want {
+			t.Errorf("Load(%q) = %q, %v, want %q", tc.uri, data, err, tc.want)
+		}
+	}
+	for _, uri := range []string{"data:image/png;base64,aGk%3", "data:image/png;base64,aGk%253D"} {
+		if _, err := Load(t.Context(), core.Src(uri), nil); err == nil {
+			t.Errorf("Load(%q) accepted invalid base64", uri)
+		}
+	}
+}
