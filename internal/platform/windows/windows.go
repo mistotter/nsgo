@@ -2610,7 +2610,7 @@ func (w *window) apply(b *driver.MountBatch) {
 			w.setSticky(v, it.Sticky())
 		case driver.ItemScrollTo:
 			if v.field != nil {
-				v.field.scrollTo(it.Point)
+				v.field.scrollTo(it.Point, it.Animated)
 				break
 			}
 			v.applied++
