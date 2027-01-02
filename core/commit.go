@@ -1519,7 +1519,7 @@ func (t *Tree) resolveNode(n *node, inherited textFields, inheritedPS *Scope, in
 								copyItem = &item
 							}
 						}
-						at.Spans = append(at.Spans, driver.TextSpan{Start: start, End: b.Len(), Style: ts, Cursor: sp.style.Cursor, Copy: sp.content, CopyItem: copyItem, TestID: sp.testID})
+						at.Spans = append(at.Spans, driver.TextSpan{Start: start, End: b.Len(), Style: ts, Cursor: sp.style.Cursor, Unselectable: sp.selectable == SelectableOff, Copy: sp.content, CopyItem: copyItem, TestID: sp.testID})
 						continue
 					}
 					spStyle := sp.style
@@ -1552,7 +1552,7 @@ func (t *Tree) resolveNode(n *node, inherited textFields, inheritedPS *Scope, in
 					tn.spans[k].end = b.Len()
 					span := driver.TextSpan{
 						Start: start, End: b.Len(), Style: spanStyle, Padded: b.Len()-start > len(text),
-						Cursor: spStyle.Cursor, Link: sp.press != nil, TextPress: tn.ownPress,
+						Unselectable: sp.selectable == SelectableOff, Cursor: spStyle.Cursor, Link: sp.press != nil, TextPress: tn.ownPress,
 						ContextMenu: n.h.contextMenu == nil && sp.contextMenu != nil, TestID: sp.testID,
 						Background: driver.TextBackground{
 							Color: spStyle.resolveBackground(spanStyle.Color, pal), Radius: spStyle.CornerRadius,

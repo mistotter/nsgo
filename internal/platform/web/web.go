@@ -1033,6 +1033,8 @@ type span struct {
 	cursor      driver.Cursor
 	// hidden marks a hidden span's element with data-hidden, which copySelection leaves out as the browser's copy does.
 	hidden bool
+	// unselectable marks a span kept out of selections, which copySelection leaves out as it does a hidden one.
+	unselectable bool
 	// synthetic marks an inline wrapper span created solely to repeat
 	// paragraph-level DecorationZigzag across wrapped lines without
 	// participating in app span hit-testing.
@@ -1264,7 +1266,10 @@ func (s *surface) Prepare(t *driver.AttributedText) driver.PreparedText {
 			// and screen readers too.
 			css["visibility"] = "hidden"
 		}
-		spans = append(spans, span{start: start, end: end, style: css, language: sp.Style.Font.Language, link: sp.Link, contextMenu: sp.ContextMenu, cursor: sp.Cursor, hidden: sp.Hidden})
+		if sp.Unselectable {
+			css["user-select"], css["-webkit-user-select"] = "none", "none"
+		}
+		spans = append(spans, span{start: start, end: end, style: css, language: sp.Style.Font.Language, link: sp.Link, contextMenu: sp.ContextMenu, cursor: sp.Cursor, hidden: sp.Hidden, unselectable: sp.Unselectable})
 		at = end
 	}
 	if paraZigzag != nil && at < len(t.Text) {
@@ -1738,7 +1743,7 @@ func (r *richText) fill(s *surface, el js.Value, interactive bool, held *spanCla
 		if !sp.synthetic {
 			e.Call("setAttribute", "data-start", sp.start)
 		}
-		if sp.hidden {
+		if sp.hidden || sp.unselectable {
 			e.Call("setAttribute", "data-hidden", "")
 		}
 		if link {

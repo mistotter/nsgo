@@ -1734,6 +1734,7 @@ var zeroSpanExtra spanExtra
 // fields for a spanNode, allocated lazily so plain styled spans stay compact.
 type spanExtra struct {
 	copyItem    *driver.ClipboardItem
+	selectable  Selectable
 	testID      string
 	press       func(PressEvent)
 	long        func(PressEvent)
@@ -3998,8 +3999,8 @@ func (t *Tree) mountText(cx *Scope, parent *node, v *Text) {
 			t.bindStylePtr(cx, w, &sp.Style, sp.StyleFunc)
 			t.mount(cx, w, sp.Attachment)
 			ex := &zeroSpanExtra
-			if copyItem := driver.CloneClipboardItem(sp.CopyItem); copyItem != nil || sp.TestID != "" {
-				ex = &spanExtra{copyItem: copyItem, testID: sp.TestID}
+			if copyItem := driver.CloneClipboardItem(sp.CopyItem); copyItem != nil || sp.TestID != "" || sp.Selectable != SelectableAuto {
+				ex = &spanExtra{copyItem: copyItem, selectable: sp.Selectable, testID: sp.TestID}
 			}
 			n.text.spans = append(n.text.spans, spanNode{content: sp.Content, style: &zeroStyle, attach: w, spanExtra: ex})
 			n.text.attachments++
@@ -4163,6 +4164,9 @@ func (t *Tree) mountText(cx *Scope, parent *node, v *Text) {
 					if copyItem := driver.CloneClipboardItem(sp.CopyItem); copyItem != nil || old.spanExtra != &zeroSpanExtra {
 						old.ownExtra().copyItem = copyItem
 					}
+					if sp.Selectable != old.selectable {
+						old.ownExtra().selectable = sp.Selectable
+					}
 					n.text.spans = append(n.text.spans, old)
 				} else {
 					s := &Scope{}
@@ -4179,10 +4183,11 @@ func (t *Tree) mountText(cx *Scope, parent *node, v *Text) {
 						style:   &zeroStyle,
 						attach:  w,
 						spanExtra: &spanExtra{
-							copyItem: driver.CloneClipboardItem(sp.CopyItem),
-							testID:   sp.TestID,
-							made:     &made,
-							scope:    s,
+							copyItem:   driver.CloneClipboardItem(sp.CopyItem),
+							selectable: sp.Selectable,
+							testID:     sp.TestID,
+							made:       &made,
+							scope:      s,
 						},
 					})
 				}
@@ -5371,9 +5376,10 @@ func (t *Tree) appendTextSpan(dst []spanNode, sp *Span, content string, cls *spa
 
 func (t *Tree) appendTextSpanWithStyle(dst []spanNode, sp *Span, content string, style *Style, cls *spanClasses) []spanNode {
 	ex := &zeroSpanExtra
-	if sp.TestID != "" || sp.OnPress != nil || sp.OnLongPress != nil || sp.OnContextMenu != nil ||
+	if sp.TestID != "" || sp.Selectable != SelectableAuto || sp.OnPress != nil || sp.OnLongPress != nil || sp.OnContextMenu != nil ||
 		sp.IOS.ContextMenu != nil || sp.OnMouseEnter != nil || sp.OnMouseLeave != nil || sp.Tooltip != nil {
 		ex = &spanExtra{
+			selectable:  sp.Selectable,
 			testID:      sp.TestID,
 			press:       sp.OnPress,
 			long:        sp.OnLongPress,

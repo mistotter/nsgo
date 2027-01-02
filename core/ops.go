@@ -523,8 +523,8 @@ func (t *Tree) setTextSpans(cx *Scope, n *node, tn *textNode, spans []Span) {
 				copied = sp.ContentFunc()
 			}
 			ex := &zeroSpanExtra
-			if copyItem := driver.CloneClipboardItem(sp.CopyItem); copyItem != nil || sp.TestID != "" {
-				ex = &spanExtra{copyItem: copyItem, testID: sp.TestID}
+			if copyItem := driver.CloneClipboardItem(sp.CopyItem); copyItem != nil || sp.TestID != "" || sp.Selectable != SelectableAuto {
+				ex = &spanExtra{copyItem: copyItem, selectable: sp.Selectable, testID: sp.TestID}
 			}
 			tn.spans = append(tn.spans, spanNode{content: copied, style: &zeroStyle, attach: w, spanExtra: ex})
 			tn.attachments++

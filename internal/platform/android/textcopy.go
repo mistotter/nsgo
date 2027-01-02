@@ -27,10 +27,13 @@ func writeTextCopyFooter(w *writer, b *driver.MountBatch, more bool) {
 	}
 }
 
+// leftOut reports whether a copy takes nothing of span, as driver.CopiedText.
+func leftOut(span driver.TextSpan) bool { return span.Hidden || span.Unselectable }
+
 func writeTextCopies(w *writer, text *driver.TextContent) {
 	count := 0
 	for _, span := range text.Spans {
-		if span.Hidden || span.Copy != "" {
+		if leftOut(span) || span.Copy != "" {
 			count++
 		} else if span.Padded {
 			a, b := span.ContentRange(text.Text)
@@ -44,7 +47,7 @@ func writeTextCopies(w *writer, text *driver.TextContent) {
 	}
 	w.u32(uint32(count))
 	for _, span := range text.Spans {
-		if !span.Hidden && span.Copy == "" {
+		if !leftOut(span) && span.Copy == "" {
 			if span.Padded {
 				a, b := span.ContentRange(text.Text)
 				for _, edge := range [][2]int{{span.Start, a}, {b, span.End}} {
@@ -60,7 +63,7 @@ func writeTextCopies(w *writer, text *driver.TextContent) {
 		}
 		w.u32(uint32(driver.UTF16Units(text.Text, span.Start)))
 		w.u32(uint32(driver.UTF16Units(text.Text, span.End)))
-		w.flags(span.Hidden)
+		w.flags(leftOut(span))
 		w.str(span.Copy)
 	}
 }

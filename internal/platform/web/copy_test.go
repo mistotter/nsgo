@@ -65,6 +65,17 @@ func TestCopyTakesAttachmentsCopyTexts(t *testing.T) {
 	}
 	sel.Call("removeAllRanges")
 
+	// A span kept out of selections is out of the copy too.
+	mixed := text(&driver.AttributedText{Text: "askipb", Spans: []driver.TextSpan{{Start: 1, End: 5, Unselectable: true}}})
+	r.Call("selectNodeContents", mixed)
+	sel.Call("removeAllRanges")
+	sel.Call("addRange", r)
+	if got := copied(); got != "ab" {
+		t.Errorf("a text with an unselectable span copies as %q", got)
+	}
+	sel.Call("removeAllRanges")
+	mixed.Call("remove")
+
 	// Selecting a single formula attachment also writes MathML and text/x-tex.
 	const mathML = `<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><msup><mi>x</mi><mn>2</mn></msup></math>`
 	only := text(&driver.AttributedText{
