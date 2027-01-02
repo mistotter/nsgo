@@ -181,6 +181,9 @@ func (s *surface) videoProgress(v *view) {
 }
 
 func (s *surface) videoBuffered(v *view) {
+	if v.video == nil {
+		return
+	}
 	s.videoBufferedAt(v, v.video.seconds("currentTime"))
 }
 
