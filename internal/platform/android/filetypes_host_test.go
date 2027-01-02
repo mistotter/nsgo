@@ -23,7 +23,7 @@ func TestPickersSendExtensions(t *testing.T) {
 	}
 }
 
-// Java's limits start at 1, so no limit reaches it as its largest int, and a folder pick's limit leaves the flags in its word alone.
+// Java's limits start at 1, so no limit reaches it as the largest number that leaves pickFilesMedia alone, and a folder pick's limit leaves the flags in its word alone.
 func TestPickersSendLimits(t *testing.T) {
 	sent := func(items ...driver.MountItem) []byte {
 		w := &writer{}
@@ -36,7 +36,7 @@ func TestPickersSendLimits(t *testing.T) {
 		w.u32(n)
 		return w.buf
 	}
-	for limit, want := range map[int]uint32{0: math.MaxInt32, 1: 1, 150: 150} {
+	for limit, want := range map[int]uint32{0: 1<<30 - 1, 1: 1, 150: 150, math.MaxInt32: 1<<30 - 1} {
 		if !bytes.Contains(sent(driver.NewPickFilesItem(7, &driver.FilesRequest{Limit: limit})), word(want)) {
 			t.Errorf("a file pick of %d does not send %d", limit, want)
 		}

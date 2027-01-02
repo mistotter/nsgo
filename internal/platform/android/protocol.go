@@ -1825,12 +1825,13 @@ func readPaste(text, data string) *driver.PasteEvent {
 	return p
 }
 
-// pickerLimit is the limit word Java reads for a pick of at most limit, 0 for no limit, which Java, whose limits start at 1, knows as its largest int.
+// pickerLimit is the limit word Java reads for a pick of at most limit, 0 for no limit, which Java, whose limits start at 1, knows as the largest number below pickFilesMedia, so that no limit sets the flag.
 func pickerLimit(limit int) uint32 {
+	const most = pickFilesMedia - 1
 	if limit <= 0 {
-		return math.MaxInt32
+		return most
 	}
-	return uint32(min(limit, math.MaxInt32))
+	return uint32(min(limit, most))
 }
 
 // readPicked reads the files an EventPick carries in its data, one per
