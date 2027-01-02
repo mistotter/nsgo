@@ -157,11 +157,14 @@ func TestAnimatedCursorPlaysInItsView(t *testing.T) {
 	var before point
 	getCursorPos.Call(uintptr(unsafe.Pointer(&before)))
 	t.Cleanup(func() { setCursorPos.Call(uintptr(before.X), uintptr(before.Y)) })
-	// What updateEnvironment does as the app's activation changes.
+	// What WM_ACTIVATEAPP does as the app's activation changes.
 	setLife := func(l driver.Lifecycle) {
+		t.Helper()
 		onMain(t, hwnd, func(w *window) {
-			w.env.Lifecycle = l
-			w.followCursorPlay()
+			refreshActivationEnvironment(w, l == driver.LifecycleActive)
+			if w.env.Lifecycle != l {
+				t.Errorf("lifecycle %v after the activation changed, want %v", w.env.Lifecycle, l)
+			}
 		})
 	}
 	var scale float64

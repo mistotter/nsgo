@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
@@ -235,4 +236,50 @@ func TestActiveDisplayPathsAsksAgain(t *testing.T) {
 			t.Errorf("%s: %d paths, %v after %d queries, want %d after %d", tc.name, len(paths), ok, queries, tc.want, tc.queries)
 		}
 	}
+}
+
+// A window that moves to another display takes that display's scale with the move, not with the next check of the slider.
+func TestWindowStateUpdatesSDRWhite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a window")
+	}
+	hwnd := startApp(t, "nsgo-sdr-white-move", func(*core.Scope) core.Node { return core.View{} }, 200, 100)
+	onMain(t, hwnd, func(w *window) {
+		oldQuery, oldSeen, oldViews, oldSet, oldKill := queryDisplaySnapshotFn, displayColorSeen, w.gpuViews, setTimerFn, killTimerFn
+		defer func() {
+			queryDisplaySnapshotFn, displayColorSeen, w.gpuViews, setTimerFn, killTimerFn = oldQuery, oldSeen, oldViews, oldSet, oldKill
+			w.watchingSDRWhite = false
+			invalidateDisplayCache()
+			w.updateEnvironment()
+		}()
+		setTimerFn = func(_, _, _ uintptr) uintptr { return 1 }
+		killTimerFn = func(_, _ uintptr) {}
+		displayColorSeen = nil
+		monitor := w.currentMonitor()
+		queryDisplaySnapshotFn = func() []cachedDisplayEntry {
+			return []cachedDisplayEntry{{monitor: monitor, display: driver.DisplayInfo{ID: "hdr", HDR: true, SDRWhiteLevel: 200}}}
+		}
+		invalidateDisplayCache()
+
+		var scale float32
+		gv := &gpuView{w: w, v: &view{}, wglTried: true}
+		gv.ctrl = newD3DGPUController(&fakeD3D11Ops{}, func(ev *driver.GPUEvent) {
+			if ev.Kind == driver.GPUEventDeviceReady || ev.Kind == driver.GPUEventSDRWhiteScale {
+				scale = ev.SDRWhiteScale
+			}
+		})
+		gv.ctrl.Configure(driver.GPUViewConfig{ColorSpace: driver.GPUColorSpaceExtendedLinearSRGB})
+		gv.v.gpuView = gv
+		w.env.Displays, w.env.DisplayID = []driver.DisplayInfo{{ID: "sdr"}}, "sdr"
+		w.gpuViews = map[driver.NodeID]*view{1: gv.v}
+		gv.mountOrResize(10, 10)
+		if scale != 1 {
+			t.Errorf("scale on the SDR display = %v, want 1", scale)
+			return
+		}
+		w.updateWindowStateEnvironment()
+		if scale != 2.5 {
+			t.Errorf("scale after moving to the HDR display = %v, want 2.5", scale)
+		}
+	})
 }
