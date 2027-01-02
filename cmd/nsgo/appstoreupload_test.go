@@ -24,6 +24,8 @@ type uploadService struct {
 	requests []string
 	failed   bool
 	polls    int
+	busy     int // how many polls fail first
+	status   int // with which status, or none to drop the connection
 }
 
 func (s *uploadService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +75,14 @@ func (s *uploadService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		io.WriteString(w, `{"data":{"type":"buildUploadFiles","id":"file"}}`)
 	case "GET /v1/buildUploads/up":
+		if s.busy > 0 {
+			s.busy--
+			if s.status == 0 {
+				panic(http.ErrAbortHandler)
+			}
+			w.WriteHeader(s.status)
+			return
+		}
 		state := "PROCESSING"
 		if s.polls++; s.polls > 1 {
 			state = s.final
@@ -92,21 +102,30 @@ func TestUploadWithAPI(t *testing.T) {
 	for _, tc := range []struct {
 		name, final, want string
 		size              int64
+		busy, status      int
 	}{
 		{name: "taken", final: "COMPLETE", size: 10},
 		{name: "refused", final: "FAILED", size: 10, want: "The name is taken."},
 		{name: "never read", final: "PROCESSING", size: 10, want: "still reading"},
+		{name: "busy meanwhile", final: "COMPLETE", size: 10, busy: 3, status: http.StatusBadGateway},
+		{name: "unreachable meanwhile", final: "COMPLETE", size: 10, busy: 3},
+		{name: "busy for good", final: "COMPLETE", size: 10, busy: 100, status: http.StatusTooManyRequests, want: "HTTP 429"},
+		{name: "key withdrawn", final: "COMPLETE", size: 10, busy: 1, status: http.StatusUnauthorized, want: "HTTP 401"},
 		{name: "not all of it", size: 9, want: "the whole package"},
 		{name: "more than it", size: 11, want: "outside the package"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &uploadService{t: t, final: tc.final, size: tc.size}
+			s := &uploadService{t: t, final: tc.final, size: tc.size, busy: tc.busy, status: tc.status}
 			server := httptest.NewServer(s)
 			defer server.Close()
 			s.url = server.URL
+			waitTimeout := time.Minute
+			if tc.final == "PROCESSING" {
+				waitTimeout = 50 * time.Millisecond
+			}
 			u := appleUploader{
 				store:        &appStoreClient{baseURL: server.URL, httpClient: server.Client(), tokenFunc: func(context.Context) (string, error) { return "token", nil }},
-				pollInterval: time.Millisecond, waitTimeout: 50 * time.Millisecond,
+				pollInterval: time.Millisecond, waitTimeout: waitTimeout,
 			}
 			err := u.uploadWithAPI(t.Context(), file, appleUpload{bundle: "dev.nsgo.example", version: "1.2.3", build: "42", platform: "MAC_OS"})
 			if tc.want != "" {

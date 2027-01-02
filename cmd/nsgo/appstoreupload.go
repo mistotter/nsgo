@@ -149,6 +149,14 @@ func (u appleUploader) uploadPart(ctx context.Context, f io.ReaderAt, op uploadO
 	}
 }
 
+// temporaryAppStoreError reports whether asking again may help: the connection failed, or the service is busy or failing.
+func temporaryAppStoreError(err error) bool {
+	if answer, ok := errors.AsType[*appStoreError](err); ok {
+		return answer.StatusCode == http.StatusTooManyRequests || answer.StatusCode >= 500
+	}
+	return isNetworkError(err)
+}
+
 func (u appleUploader) pollEvery(otherwise time.Duration) time.Duration {
 	if u.pollInterval > 0 {
 		return u.pollInterval
@@ -163,6 +171,7 @@ func (u appleUploader) awaitUpload(ctx context.Context, id string, build appleUp
 		timeout = time.Hour
 	}
 	deadline := time.Now().Add(timeout)
+	failures := 0
 	for {
 		var answer struct {
 			Data struct {
@@ -178,7 +187,12 @@ func (u appleUploader) awaitUpload(ctx context.Context, id string, build appleUp
 			} `json:"data"`
 		}
 		if err := u.store.doJSON(ctx, http.MethodGet, "/v1/buildUploads/"+id, nil, &answer); err != nil {
-			return err
+			// A wait of up to an hour outlives a lost connection or a busy service.
+			if failures++; !temporaryAppStoreError(err) || failures == 10 {
+				return fmt.Errorf("App Store Connect has %s %s (%s), but asking whether it took it in failed: %w", build.bundle, build.version, build.build, err)
+			}
+		} else {
+			failures = 0
 		}
 		switch state := answer.Data.Attributes.State; state.State {
 		case "COMPLETE":
