@@ -100,9 +100,12 @@ fn publish(at: u32) {
 	storageBarrier();
 }
 
+// total waits once more after every invocation has read the sum, since a second reduction overwrites it.
 fn total(lid: u32) -> u32 {
 	reduce(lid);
-	return scratch[0];
+	let sum = scratch[0];
+	workgroupBarrier();
+	return sum;
 }
 
 fn signed_total(lid: u32) -> i32 {
