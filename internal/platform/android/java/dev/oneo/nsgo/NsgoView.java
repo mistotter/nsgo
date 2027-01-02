@@ -5941,7 +5941,7 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 n.headerInset = c.horizontal ? 0 : c.headerInset;
                 ((Scrolling.Scroller) n.scroller).configure(c);
                 if (n.view instanceof ScrollEdges) ((ScrollEdges) n.view).setEdges(c.edges);
-                n.scrollFading = c.hasFadingEdge();
+                n.scrollFading = c.hasFadingContent();
                 if (n.sticky != null) pinSticky(n);
                 if (n.scroller != null) n.scroller.invalidate();
                 break;
@@ -5961,6 +5961,8 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 } else {
                     n.children.setLayoutParams(new LayoutParams(w, h, Gravity.LEFT | Gravity.TOP));
                 }
+                if (n.scrollFading && n.scroller != null) n.scroller.invalidate();
+                if (n.view instanceof ScrollEdges && ((ScrollEdges) n.view).hasEdges()) n.view.invalidate();
                 break;
             }
             case Protocol.ITEM_FOCUS:
@@ -9575,6 +9577,10 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                 n.video = new VideoNode(context, ui, new VideoNode.Reporter() {
                     @Override
                     public boolean wants(int k) {
+                        if (k == Protocol.EVENT_BUFFERED
+                                && (engine == null || !engine.hasFeature(Protocol.FEAT_VIDEO_BUFFERED))) {
+                            return false;
+                        }
                         return n.has(k);
                     }
 
@@ -9593,6 +9599,14 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
                             boolean buffering) {
                         event(k, n.id, 0, 0, 0, text, width / density, height / density, index, 0, 0, 0, 0, null,
                                 time, duration, buffering, "", false);
+                    }
+
+                    @Override
+                    public void reportBuffered(long bufferedMs, long durationMs, float fraction, boolean known) {
+                        if (wants(Protocol.EVENT_BUFFERED)) {
+                            event(Protocol.EVENT_BUFFERED, n.id, 0, 0, 0, "", 0, 0, 0, 0, 0, 0, fraction, null,
+                                    bufferedMs, durationMs, false, "", known);
+                        }
                     }
                 });
                 n.children = (ViewGroup) view;
@@ -12598,6 +12612,12 @@ public class NsgoView extends FrameLayout implements NsgoEngine.Listener {
             @Override
             public void zoomChanged(float zoom) {
                 followZoomScale(n, zoom);
+            }
+
+            @Override
+            public void layoutChanged() {
+                if (n.scrollFading && n.scroller != null) n.scroller.invalidate();
+                if (n.view instanceof ScrollEdges && ((ScrollEdges) n.view).hasEdges()) n.view.invalidate();
             }
 
             @Override
