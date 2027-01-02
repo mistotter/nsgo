@@ -482,6 +482,8 @@ final class Protocol {
     static final long FEAT_VERTICAL_TEXT = 1L << 49;
     /** Reads bit 1 of ITEM_NATIVE's flags byte for Go NativeFocuser components, reports focus and blur in NATIVE_FOCUS, and reads EXT_NATIVE_FOCUS for replies, FocusNext and FocusPrevious (NsgoView, nativefocus.go; featNativeFocus in handshake.go). */
     static final long FEAT_NATIVE_FOCUS = 1L << 50;
+    /** A runtime that reads a trailing 64-bit batch sequence in the batch footer and answers with BATCH_APPLIED once the UI thread mounts the batch (NsgoView.mount, #7788). */
+    static final long FEAT_BATCH_ACK = 1L << 51;
     static final long SUPPORTED_FEATURES = FEAT_EXTENDED_MESSAGES | FEAT_BULK_TRANSFER | FEAT_MULTI_SURFACE
             | FEAT_GENERATION_FENCING | FEAT_PROCESS_CHANNEL | FEAT_NATIVE_CHECKPOINT | FEAT_TEXT_BATCH | FEAT_CLIPBOARD
             | FEAT_APP_SHORTCUTS | FEAT_VIDEO_FRAMES | FEAT_INSERT_TEXT | FEAT_EDIT_COMMAND | FEAT_ASSET_PACKS
@@ -493,7 +495,7 @@ final class Protocol {
             | FEAT_LINE_BREAK | FEAT_LAYOUT_CONTINUE | FEAT_ITEM_MOTION | FEAT_MENU_ICONS | FEAT_SELECTION_DETAIL
             | FEAT_SELECTION_ACTIONS | FEAT_REMOVABLE_STORAGE | FEAT_SHOWN_TEXT | FEAT_SECURE_ALERT_INPUT | FEAT_IMAGE_SIZE
             | FEAT_VIEW_DRAG_REPLY | FEAT_DRAG_FILES | FEAT_PROCESS_SERVICES | FEAT_PROCESS_REQUESTS
-            | FEAT_VERTICAL_TEXT | FEAT_NATIVE_FOCUS;
+            | FEAT_VERTICAL_TEXT | FEAT_NATIVE_FOCUS | FEAT_BATCH_ACK;
 
     /** Decoded Go reply to ENGINE_HANDSHAKE (EXT_ENGINE_HANDSHAKE payload after the sub-kind byte). */
     static final class HandshakeReply {
@@ -804,6 +806,26 @@ final class Protocol {
     static final int GOOGLE_SIGN_IN_REPLY = 64;
     /** Reports focus and blur of a Go NativeFocuser component's view: surface, node ID, op (NATIVE_FOCUS_FOCUS or NATIVE_FOCUS_BLUR), request and direction for focus, and attachment generation (NsgoView, nativefocus.go). */
     static final int NATIVE_FOCUS = 65;
+    /** Confirms that the UI thread mounted the batch numbered by its trailing footer sequence: surface ID (int) and batch sequence (long). */
+    static final int BATCH_APPLIED = 66;
+
+    /** Encodes a BATCH_APPLIED payload: big-endian surface ID followed by 64-bit batch sequence. */
+    static byte[] encodeBatchApplied(int surface, long sequence) {
+        byte[] payload = new byte[12];
+        payload[0] = (byte) (surface >>> 24);
+        payload[1] = (byte) (surface >>> 16);
+        payload[2] = (byte) (surface >>> 8);
+        payload[3] = (byte) surface;
+        payload[4] = (byte) (sequence >>> 56);
+        payload[5] = (byte) (sequence >>> 48);
+        payload[6] = (byte) (sequence >>> 40);
+        payload[7] = (byte) (sequence >>> 32);
+        payload[8] = (byte) (sequence >>> 24);
+        payload[9] = (byte) (sequence >>> 16);
+        payload[10] = (byte) (sequence >>> 8);
+        payload[11] = (byte) sequence;
+        return payload;
+    }
     static final int DRAG_FILE_BEGIN = 0;
     static final int DRAG_FILE_LOAD = 1;
     static final int DRAG_FILE_CANCEL = 2;
