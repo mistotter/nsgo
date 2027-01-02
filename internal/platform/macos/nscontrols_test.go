@@ -19,6 +19,14 @@ import (
 
 func makeControlSurface(t *testing.T) (*surface, chan driver.Event, func()) {
 	t.Helper()
+	// An earlier test may have ended the app, or have left that queued for the main thread, and no menu opens once it ended.
+	drained := false
+	apple.OnMain(func() { drained = true })
+	if !panelTestPump(func() bool { return drained }, 5*time.Second) {
+		t.Fatal("the main thread's queue did not drain")
+	}
+	wasFinished := finished
+	finished = false
 	events := make(chan driver.Event, 32)
 	s := &surface{
 		native: objc.ID(classView).Send(selNew),
@@ -50,6 +58,7 @@ func makeControlSurface(t *testing.T) (*surface, chan driver.Event, func()) {
 			s.menuTarget.Send(selRelease)
 		}
 		s.native.Send(selRelease)
+		finished = wasFinished
 	}
 	return s, events, cleanup
 }
