@@ -650,14 +650,15 @@ func (b *nsButton) Close() {
 
 // nsSegmented is core.SystemSegmented's macOS component: an NSSegmentedControl.
 type nsSegmented struct {
-	cx        *driver.NativeContext
-	view      objc.ID
-	items     []driver.SegmentItem
-	selected  int
-	disabled  bool
-	fontScale float64
-	fresh     bool
-	asked     driver.Size
+	cx         *driver.NativeContext
+	view       objc.ID
+	items      []driver.SegmentItem
+	selected   int
+	disabled   bool
+	fontScale  float64
+	scaledFont bool // the view has a font of a scale other than 1
+	fresh      bool
+	asked      driver.Size
 }
 
 func newNSSegmented(cx *driver.NativeContext) driver.NativeComponent {
@@ -693,7 +694,9 @@ func (c *nsSegmented) SetProp(name string, value any) {
 }
 
 func (c *nsSegmented) applyProps() {
-	if c.fontScale > 0 && c.fontScale != 1 {
+	// A scale that returns to 1 has to replace the scaled font.
+	if c.fontScale > 0 && (c.fontScale != 1 || c.scaledFont) {
+		c.scaledFont = c.fontScale != 1
 		fontClass := objc.ID(apple.Class("NSFont"))
 		size := objc.Send[float64](fontClass, sel("systemFontSizeForControlSize:"), nsControlSizeRegular) * c.fontScale
 		c.view.Send(sel("setFont:"), fontClass.Send(sel("systemFontOfSize:weight:"), size, 0.0))
