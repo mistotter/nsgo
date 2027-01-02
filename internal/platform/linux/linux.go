@@ -348,7 +348,7 @@ type window struct {
 	blurEntries         map[*view]*blurCacheEntry
 	entries             map[uintptr]*view
 	inputScrollStepping *view
-	inputScrollValues   map[*view]float64
+	inputScrollValues   map[*view]inputScrollState
 	caret               caretState
 	imCursor            imCursorTracker
 	imCursorQueued      bool

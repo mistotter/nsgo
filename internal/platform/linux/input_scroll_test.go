@@ -152,11 +152,26 @@ func TestLinuxInputAnimatedScrollToLogic(t *testing.T) {
 	w.env.ReduceMotion = false
 
 	// 4. External adjustment change (e.g. user scrollbar drag) cancels in-flight animation,
-	// whereas "changed" without value change does not.
+	// whereas "changed" without value change, sub-pixel snapping, or bounds reconfiguration
+	// during incremental text-view validation do not.
 	w.scrollInputTo(v, driver.Point{Y: 300}, true)
 	inputScrollCallback(v.vadj, w.handle) // unchanged val ("changed" signal)
 	if v.scrolling == nil {
 		t.Fatal("unchanged adjustment callback spuriously cancelled scrollInputTo")
+	}
+	upper = 540
+	val = 58 // layout validation adjusted upper and value together
+	inputScrollCallback(v.vadj, w.handle)
+	if v.scrolling == nil {
+		t.Fatal("adjustment bounds reconfiguration spuriously cancelled scrollInputTo")
+	}
+	upper = 500
+	val = 50
+	inputScrollCallback(v.vadj, w.handle)
+	val = 50.6 // sub-pixel snap (<= 1px)
+	inputScrollCallback(v.vadj, w.handle)
+	if v.scrolling == nil {
+		t.Fatal("sub-pixel adjustment snap spuriously cancelled scrollInputTo")
 	}
 	gtkAdjustmentSetValue(v.vadj, 80) // external user change
 	if v.scrolling != nil {

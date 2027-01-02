@@ -1687,15 +1687,28 @@ func (w *window) reportInputScroll(v *view, force bool) {
 	})
 }
 
+type inputScrollState struct {
+	value, lower, upper, page float64
+}
+
+func inputScrollAdjState(adj uintptr) inputScrollState {
+	return inputScrollState{
+		value: gtkAdjustmentGetValue(adj),
+		lower: gtkAdjustmentGetLower(adj),
+		upper: gtkAdjustmentGetUpper(adj),
+		page:  gtkAdjustmentGetPageSize(adj),
+	}
+}
+
 func (w *window) setInputScrollValue(v *view, target float64) {
 	prev := w.inputScrollStepping
 	w.inputScrollStepping = v
 	gtkAdjustmentSetValue(v.vadj, target)
 	if v.scrolling != nil {
 		if w.inputScrollValues == nil {
-			w.inputScrollValues = map[*view]float64{}
+			w.inputScrollValues = map[*view]inputScrollState{}
 		}
-		w.inputScrollValues[v] = gtkAdjustmentGetValue(v.vadj)
+		w.inputScrollValues[v] = inputScrollAdjState(v.vadj)
 	} else {
 		delete(w.inputScrollValues, v)
 	}
@@ -1734,9 +1747,9 @@ func (w *window) scrollInputTo(v *view, p driver.Point, animated bool) {
 			Start: time.Now(),
 		}
 		if w.inputScrollValues == nil {
-			w.inputScrollValues = map[*view]float64{}
+			w.inputScrollValues = map[*view]inputScrollState{}
 		}
-		w.inputScrollValues[v] = curVal
+		w.inputScrollValues[v] = inputScrollState{value: curVal, lower: lower, upper: upper, page: page}
 		w.animate(v)
 		return
 	}
@@ -1774,7 +1787,13 @@ func (w *window) stepInputScroll(v *view, now time.Time) bool {
 		v.scrolling = nil
 		delete(w.inputScrollValues, v)
 	}
-	w.setInputScrollValue(v, lower+min(max(float64(at.Y), 0), maxY))
+	y := float64(at.Y)
+	if !done {
+		// GtkTextView tracks yoffset as an integer and reconfigures vadjustment
+		// to that integer on layout; stepping whole pixels avoids snapback.
+		y = math.Round(y)
+	}
+	w.setInputScrollValue(v, lower+min(max(y, 0), maxY))
 	if done && v.lastInputApplied != v.inputScrollApplied {
 		w.reportInputScroll(v, true)
 	}
@@ -1810,8 +1829,19 @@ func (w *window) wheelInput(v *view, dy float64, notches bool) bool {
 
 func inputScrollCallback(adj uintptr, data uintptr) {
 	if w, v := editorOf(adj, data); v != nil {
-		if w.inputScrollStepping != v && v.scrolling != nil && gtkAdjustmentGetValue(adj) != w.inputScrollValues[v] {
-			w.cancelInputScroll(v, false)
+		if w.inputScrollStepping != v && v.scrolling != nil {
+			cur := inputScrollAdjState(adj)
+			prev, ok := w.inputScrollValues[v]
+			if !ok || cur.lower != prev.lower || cur.upper != prev.upper || cur.page != prev.page {
+				// GtkTextView reconfigured the adjustment bounds during layout or
+				// incremental line validation; keep the animation running.
+				if w.inputScrollValues == nil {
+					w.inputScrollValues = map[*view]inputScrollState{}
+				}
+				w.inputScrollValues[v] = cur
+			} else if math.Abs(cur.value-prev.value) > 1 {
+				w.cancelInputScroll(v, false)
+			}
 		}
 		w.reportInputScroll(v, false)
 		if w.focus == v {
