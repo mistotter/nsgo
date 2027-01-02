@@ -2268,6 +2268,9 @@ func (s *surface) mount(b *driver.MountBatch) {
 		case driver.ItemClearClipboard:
 			s.clearClipboard(it.Value)
 			continue
+		case driver.ItemSetClipboardFiles:
+			s.answerSetClipboardFiles(it)
+			continue
 		case driver.ItemReadClipboard:
 			s.readClipboard(it)
 			continue

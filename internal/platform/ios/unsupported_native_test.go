@@ -138,6 +138,7 @@ func TestTVUnavailableClipboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	results := make(chan struct{}, 5)
+	writeFiles := make(chan error, 1)
 	var scope *core.Scope
 	app := startTVUnsupportedTest(t, func(cx *core.Scope) core.Node { scope = cx; return core.View{} })
 	if !platformios.TVClipboardUnavailableForTest() {
@@ -146,6 +147,7 @@ func TestTVUnavailableClipboard(t *testing.T) {
 	app.Post(func() {
 		scope.SetClipboard("the TV has no pasteboard")
 		scope.SetClipboardImage(data.Bytes())
+		scope.WriteClipboardFiles([]string{"/tmp/tv-clip.txt"}, func(err error) { writeFiles <- err })
 		scope.ReadClipboard(func(string) { results <- struct{}{} })
 		scope.HasClipboardText(func(bool) { results <- struct{}{} })
 		scope.HasClipboardImage(func(bool) { results <- struct{}{} })
@@ -154,8 +156,11 @@ func TestTVUnavailableClipboard(t *testing.T) {
 			results <- struct{}{}
 		})
 	})
-	app.WaitUntil(5*time.Second, func() bool { return len(results) == cap(results) })
+	app.WaitUntil(5*time.Second, func() bool { return len(results) == cap(results) && len(writeFiles) == 1 })
 	for range cap(results) {
 		<-results
+	}
+	if err := <-writeFiles; core.ErrorCode(err) != core.CodeUnavailable || !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("WriteClipboardFiles on tvOS = %v, want CodeUnavailable wrapping ErrUnsupported", err)
 	}
 }

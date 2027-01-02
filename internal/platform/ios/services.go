@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,6 +71,90 @@ func (w *pasteboardWrite) clearClipboard(pb objc.ID, text string) {
 	*w = pasteboardWrite{}
 }
 
+// writeClipboardFiles replaces pb's contents with the local files at paths as
+// public.file-url pasteboard items without opening the files.
+func writeClipboardFiles(pb objc.ID, paths []string) error {
+	if pb == 0 {
+		return errNoPasteboard
+	}
+	items := objc.ID(apple.Class("NSMutableArray")).Send(sel("array"))
+	fileURLType := apple.NSString("public.file-url")
+	for _, path := range paths {
+		fileURL := objc.ID(apple.Class("NSURL")).Send(sel("fileURLWithPath:isDirectory:"), apple.NSString(path), false)
+		item := objc.ID(apple.Class("NSDictionary")).Send(sel("dictionaryWithObject:forKey:"), fileURL, fileURLType)
+		items.Send(sel("addObject:"), item)
+	}
+	pb.Send(sel("setItems:"), items)
+	return nil
+}
+
+// hasClipboardFiles reports whether pb advertises file URLs without reading
+// pasteboard contents, avoiding iOS's paste banner.
+func hasClipboardFiles(pb objc.ID) bool {
+	if pb == 0 {
+		return false
+	}
+	types := objc.ID(apple.Class("NSArray")).Send(sel("arrayWithObject:"), apple.NSString("public.file-url"))
+	return objc.Send[bool](pb, sel("containsPasteboardTypes:"), types)
+}
+
+// hasClipboardPlainText reports whether pb advertises plain-text representations
+// without reading pasteboard contents.
+func hasClipboardPlainText(pb objc.ID) bool {
+	if pb == 0 {
+		return false
+	}
+	types := objc.ID(apple.Class("NSMutableArray")).Send(sel("array"))
+	types.Send(sel("addObject:"), apple.NSString("public.utf8-plain-text"))
+	types.Send(sel("addObject:"), apple.NSString("public.plain-text"))
+	return objc.Send[bool](pb, sel("containsPasteboardTypes:"), types)
+}
+
+// clipboardHasText reports whether pb holds text without triggering iOS's paste
+// banner. UIPasteboard.hasStrings returns true for file-URL-only items, so
+// copied files without an explicit plain-text representation report false.
+func clipboardHasText(pb objc.ID) bool {
+	if pb == 0 {
+		return false
+	}
+	if hasClipboardFiles(pb) {
+		return hasClipboardPlainText(pb)
+	}
+	return objc.Send[bool](pb, sel("hasStrings"))
+}
+
+// clipboardText reads plain text from pb. UIPasteboard.string returns the
+// file URL string for file-URL-only items, so copied files without an explicit
+// plain-text representation return "".
+func clipboardText(pb objc.ID) string {
+	if pb == 0 {
+		return ""
+	}
+	if hasClipboardFiles(pb) && !hasClipboardPlainText(pb) {
+		return ""
+	}
+	return apple.GoString(pb.Send(sel("string")))
+}
+
+// clipboardFileURLs returns the file: URLs of the local files pasteboard pb holds.
+func clipboardFileURLs(pb objc.ID) []string {
+	if pb == 0 {
+		return nil
+	}
+	var uris []string
+	apple.ForEach(pb.Send(sel("URLs")), func(u objc.ID) {
+		if !objc.Send[bool](u, sel("isFileURL")) {
+			return
+		}
+		path := apple.GoString(u.Send(sel("path")))
+		if !strings.HasPrefix(path, "/") {
+			return
+		}
+		uris = append(uris, driver.FilePathURL(path))
+	})
+	return uris
+}
+
 // The pasteboard types of images, in the order a read prefers them.
 var imageTypes = []string{"public.png", "public.jpeg", "public.heic", "public.tiff", "com.compuserve.gif"}
 
@@ -117,19 +202,15 @@ func (s *surface) readClipboard(it *driver.MountItem) {
 	}
 	switch it.Clipboard {
 	case driver.ClipboardReadText:
-		ev.Text = apple.GoString(pb.Send(sel("string")))
+		ev.Text = clipboardText(pb)
 	case driver.ClipboardReadHasText:
-		ev.Finished = objc.Send[bool](pb, sel("hasStrings"))
+		ev.Finished = clipboardHasText(pb)
 	case driver.ClipboardReadHasImage:
-		ev.Finished = objc.Send[bool](pb, sel("hasImages"))
+		ev.Finished = !hasClipboardFiles(pb) && objc.Send[bool](pb, sel("hasImages"))
 	case driver.ClipboardReadFiles:
-		apple.ForEach(pb.Send(sel("URLs")), func(u objc.ID) {
-			if objc.Send[bool](u, sel("isFileURL")) {
-				ev.URIs = append(ev.URIs, apple.GoString(u.Send(sel("absoluteString"))))
-			}
-		})
+		ev.URIs = clipboardFileURLs(pb)
 	case driver.ClipboardReadImage:
-		if !objc.Send[bool](pb, sel("hasImages")) {
+		if hasClipboardFiles(pb) || !objc.Send[bool](pb, sel("hasImages")) {
 			break
 		}
 		var data []byte

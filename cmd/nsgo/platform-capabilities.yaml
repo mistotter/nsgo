@@ -716,7 +716,7 @@ domains:
         notes: Full NSPasteboard (text, images, items, files), NSOpenPanel/NSSavePanel with preflight and security-scoped bookmarks, Quick Look, screen color sampler, Reveal/Trash, Recent files, and NSSharingService; no primary selection.
       ios:
         status: partial
-        notes: Supports UIPasteboard (text/images), PHPicker, document picker, photo and video library saving, camera capture, code scanner, share sheet, files dragged out to other apps, and Quick Look; desktop Reveal/Trash, screen color sampler, and file-copy clipboard are absent.
+        notes: Supports UIPasteboard (text, images, and file URLs), PHPicker, document picker, photo and video library saving, camera capture, code scanner, share sheet, files dragged out to other apps, and Quick Look; desktop Reveal/Trash, screen color sampler, and raw multi-representation clipboard items are absent.
         fallback: Desktop-only file/clipboard items are gated by Env flags or return explicit unsupported answers without hanging.
       tvos:
         status: unsupported
@@ -739,7 +739,7 @@ domains:
         fallback: Env flags gate unsupported items (Camera, ScanCode, CanQuickLook) and requests answer cleanly without blocking.
       web:
         status: partial
-        notes: Supports browser Clipboard API (text/images), file input / File System Access pickers (including writable picked directories via showDirectoryPicker in readwrite mode), downloads, Web Share, files dragged out of Chromium on Windows and macOS, and EyeDropper where the browser exposes them; local filesystem Reveal/Trash, Quick Look, and file-path clipboard are unavailable.
+        notes: Supports browser Clipboard API (text/images), file input / File System Access pickers (including writable picked directories via showDirectoryPicker in readwrite mode), downloads, Web Share, files dragged out of Chromium on Windows and macOS, and EyeDropper where the browser exposes them; local filesystem Reveal/Trash, Quick Look, and file-path clipboard are unavailable (the browser Async Clipboard API forbids exposing or writing arbitrary local filesystem paths).
         fallback: Browser-restricted operations answer deterministically with unsupported/cancelled results and Env flags reflect availability.
       tui:
         status: fallback
@@ -2080,7 +2080,7 @@ symbols:
     item: ItemSetClipboardFiles
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
-      ios: unsupported
+      ios: supported
       android: unsupported
       linux: supported
       web: unsupported
@@ -2096,7 +2096,7 @@ symbols:
     item: ItemReadClipboard
     guards: [desktop.IsAvailable, Env.Desktop]
     targets:
-      ios: unsupported
+      ios: supported
       android: unsupported
       linux: supported
       web: unsupported

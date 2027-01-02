@@ -3,9 +3,13 @@
 package web
 
 import (
+	"errors"
 	"syscall/js"
 	"testing"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
 // TestBrowserClipboardWriteReportsItsResult hears the Clipboard API's promise, and the copy command where the promise is refused or the API is missing.
@@ -122,4 +126,58 @@ func TestBrowserClipboardWritesHTMLBesideText(t *testing.T) {
 	if data := doc.Get("data"); data.Get("text/plain").String() != "bold" || data.Get("text/html").String() != "<b>bold</b>" || !doc.Get("prevented").Bool() {
 		t.Errorf("the copy command took %s", g.Get("JSON").Call("stringify", data).String())
 	}
+}
+
+// TestBrowserClipboardFilesUnsupported verifies that the web target keeps
+// ClipboardFiles false, rejects Scope.WriteClipboardFiles with CodeUnavailable
+// wrapping errors.ErrUnsupported, answers Scope.ReadClipboardFiles empty, and
+// answers direct ItemSetClipboardFiles requests with errors.ErrUnsupported.
+func TestBrowserClipboardFilesUnsupported(t *testing.T) {
+	var cx *core.Scope
+	s, _ := documentFixture(t, func(scope *core.Scope) core.Node {
+		cx = scope
+		return core.View{}
+	})
+	documentWait(t, func() bool { return cx != nil })
+	if s.environment().ClipboardFiles {
+		t.Fatal("web environment().ClipboardFiles = true, want false")
+	}
+
+	writeDone := make(chan error, 1)
+	readDone := make(chan []string, 1)
+	cx.Post(func() {
+		cx.WriteClipboardFiles([]string{"/tmp/example.txt"}, func(err error) { writeDone <- err })
+		cx.ReadClipboardFiles(func(uris []string) { readDone <- uris })
+	})
+	documentWait(t, func() bool { return len(writeDone) > 0 && len(readDone) > 0 })
+	if err := <-writeDone; core.ErrorCode(err) != core.CodeUnavailable || !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("WriteClipboardFiles = %v, want CodeUnavailable wrapping ErrUnsupported", err)
+	}
+	if uris := <-readDone; len(uris) != 0 {
+		t.Errorf("ReadClipboardFiles = %v, want empty", uris)
+	}
+
+	// Verify direct driver.ItemSetClipboardFiles answers its request Count
+	// deterministically instead of hanging.
+	var got driver.Event
+	var dispatched bool
+	answerSetClipboardFilesWith(&driver.MountItem{
+		Kind:    driver.ItemSetClipboardFiles,
+		Count:   7,
+		Payload: []string{"/tmp/example.txt"},
+	}, func(ev driver.Event) {
+		got = ev
+		dispatched = true
+	})
+	if !dispatched || got.Kind != driver.EventClipboard || got.Count != 7 {
+		t.Fatalf("direct ItemSetClipboardFiles dispatched=%v ev=%+v, want EventClipboard count=7", dispatched, got)
+	}
+	if res, ok := got.Data.(driver.ClipboardResult); !ok || !errors.Is(res.Err, errors.ErrUnsupported) {
+		t.Errorf("direct ItemSetClipboardFiles result = %#v, want ErrUnsupported", got.Data)
+	}
+	s.Mount(&driver.MountBatch{Items: []driver.MountItem{{
+		Kind:    driver.ItemSetClipboardFiles,
+		Count:   0,
+		Payload: []string{"/tmp/example.txt"},
+	}}})
 }

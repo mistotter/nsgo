@@ -74,6 +74,19 @@ func (s *surface) answerSetClipboard(it *driver.MountItem) {
 	s.setClipboard(it.Value, it.HTML(), done)
 }
 
+// answerSetClipboardFiles answers a direct ItemSetClipboardFiles request with
+// errors.ErrUnsupported because browsers forbid putting arbitrary local
+// filesystem paths on the clipboard.
+func (s *surface) answerSetClipboardFiles(it *driver.MountItem) {
+	answerSetClipboardFilesWith(it, s.engine.Dispatch)
+}
+
+func answerSetClipboardFilesWith(it *driver.MountItem, dispatch func(driver.Event)) {
+	if it.Count != 0 {
+		dispatch(driver.Event{Kind: driver.EventClipboard, Count: it.Count, Data: driver.ClipboardResult{Err: errors.ErrUnsupported}})
+	}
+}
+
 // clearClipboard answers an ItemClearClipboard as far as a page can: browsers have no expiry and let a page read the clipboard only with the user's leave, so it reads only where the clipboard-read permission is already granted, never asking for it, and empties the clipboard if it still holds text. Elsewhere, Safari's and Firefox's among them, the text stays.
 func (s *surface) clearClipboard(text string) {
 	nav := js.Global().Get("navigator")

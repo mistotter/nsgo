@@ -34,6 +34,7 @@ func applyCapabilities(env *driver.Environment, idiom driver.Idiom, c capabiliti
 	env.NowPlaying = true
 	// tvOS has no pasteboard, so it answers every write as refused; iOS's pasteboard does not say whether it took one.
 	env.ClipboardWriteResult = tv
+	env.ClipboardFiles = !tv
 	env.GPU = !tv && c.gpu // tvOS waits for its own verification (docs/architecture/gpu.md)
 	env.CanvasShaders = c.canvasShaders
 	env.Camera = !tv && c.camera

@@ -66,7 +66,7 @@ cx.SetClipboard(link, core.ClipboardOptions{Done: func(w core.ClipboardWrite) { 
 ```
 
 - `SetClipboardImage` and `ReadClipboardImage` handle images.
-- On desktops, `WriteClipboardFiles` copies files as a file manager does:
+- On macOS, iOS, Windows and Linux, `WriteClipboardFiles` copies files as a file manager does (browsers forbid arbitrary local filesystem paths on the clipboard, so the web reports `CodeUnavailable`):
 
 ```go
 cx.WriteClipboardFiles([]string{exported}, func(err error) {

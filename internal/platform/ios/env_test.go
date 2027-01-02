@@ -56,6 +56,9 @@ func TestApplyCapabilitiesTVOSAndIOS(t *testing.T) {
 	if !tv.ClipboardWriteResult {
 		t.Error("tvOS: ClipboardWriteResult = false, want true (it refuses every write, having no pasteboard)")
 	}
+	if tv.ClipboardFiles {
+		t.Error("tvOS: ClipboardFiles = true, want false (tvOS has no pasteboard)")
+	}
 	if tv.HasWebView {
 		t.Error("tvOS: HasWebView = true, want false (tvOS has no WebKit)")
 	}
@@ -110,6 +113,9 @@ func TestApplyCapabilitiesTVOSAndIOS(t *testing.T) {
 	}
 	if phone.ClipboardWriteResult {
 		t.Error("iOS phone: ClipboardWriteResult = true, want false (UIPasteboard does not say whether it took a write)")
+	}
+	if !phone.ClipboardFiles {
+		t.Error("iOS phone: ClipboardFiles = false, want true")
 	}
 	wantFullWeb := driver.WebViewCapabilities{
 		IsolatedDataStore:    true,

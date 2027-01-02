@@ -9,11 +9,15 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/ebitengine/purego/objc"
 
+	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/internal/platform/apple"
 )
 
@@ -129,6 +133,114 @@ func TestNativePastePreservesGIF(t *testing.T) {
 		decoded, err := gif.DecodeAll(bytes.NewReader(pasteFrom(pb).Files[0].Data))
 		if err != nil || len(decoded.Image) != 2 {
 			t.Errorf("decoded pasted GIF frames = %d, err = %v, want 2", len(decoded.Image), err)
+		}
+	})
+}
+
+// TestNativeClipboardFiles puts files on a named pasteboard via writeClipboardFiles
+// and verifies single-file, multi-file, directory, non-existent path, changeCount,
+// and image-exclusion behavior on UIPasteboard.
+func TestNativeClipboardFiles(t *testing.T) {
+	if OnTVForTest() {
+		t.Skip("tvOS has no UIPasteboard")
+	}
+	dir := t.TempDir()
+	single := filepath.Join(dir, "single.txt")
+	multi := []string{
+		filepath.Join(dir, "clip probe.txt"),
+		filepath.Join(dir, "ファイル#1.png"),
+	}
+	subDir := filepath.Join(dir, "folder")
+	if err := os.WriteFile(single, []byte("single fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(multi[0], []byte("clipboard fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(multi[1], pngBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "not-created-yet.bin")
+
+	onMainSync(func() {
+		pb := objc.ID(apple.Class("UIPasteboard")).Send(sel("pasteboardWithUniqueName"))
+		if pb == 0 {
+			t.Error("cannot create a named pasteboard")
+			return
+		}
+		defer objc.ID(apple.Class("UIPasteboard")).Send(sel("removePasteboardWithName:"), pb.Send(sel("name")))
+
+		// Plain text is not a file URL.
+		pb.Send(sel("setString:"), apple.NSString("before"))
+		if hasClipboardFiles(pb) {
+			t.Error("hasClipboardFiles = true for plain text")
+		}
+		beforeSingle := objc.Send[int](pb, sel("changeCount"))
+
+		// Single file round-trip.
+		if err := writeClipboardFiles(pb, []string{single}); err != nil {
+			t.Errorf("writeClipboardFiles(single) = %v", err)
+			return
+		}
+		afterSingle := objc.Send[int](pb, sel("changeCount"))
+		if afterSingle <= beforeSingle {
+			t.Errorf("changeCount did not advance: before=%d after=%d", beforeSingle, afterSingle)
+		}
+		if !hasClipboardFiles(pb) {
+			t.Error("hasClipboardFiles = false after writeClipboardFiles(single)")
+		}
+		if got, want := clipboardFileURLs(pb), []string{driver.FilePathURL(single)}; !slices.Equal(got, want) {
+			t.Errorf("single files = %v, want %v", got, want)
+		}
+		if got := clipboardText(pb); got != "" {
+			t.Errorf("clipboardText = %q after writeClipboardFiles, want empty", got)
+		}
+		if clipboardHasText(pb) {
+			t.Error("clipboardHasText = true after writeClipboardFiles")
+		}
+		if objc.Send[bool](pb, sel("hasImages")) {
+			t.Error("hasImages = true after writeClipboardFiles")
+		}
+
+		// Multi-file round-trip with spaces, '#', Unicode, directory, and non-existent path.
+		all := append(slices.Clone(multi), subDir, missing)
+		if err := writeClipboardFiles(pb, all); err != nil {
+			t.Errorf("writeClipboardFiles(all) = %v", err)
+			return
+		}
+		afterAll := objc.Send[int](pb, sel("changeCount"))
+		if afterAll <= afterSingle {
+			t.Errorf("changeCount did not advance on multi-file write: %d -> %d", afterSingle, afterAll)
+		}
+		var want []string
+		for _, p := range all {
+			want = append(want, driver.FilePathURL(p))
+		}
+		if got := clipboardFileURLs(pb); !slices.Equal(got, want) {
+			t.Errorf("multi files = %v, want %v", got, want)
+		}
+		if !hasClipboardFiles(pb) {
+			t.Error("hasClipboardFiles = false after writeClipboardFiles(all)")
+		}
+		if p := pasteFrom(pb); !slices.Equal(p.URIs, want) || len(p.Files) != 0 {
+			t.Errorf("pasteFrom = URIs:%v Files:%d, want URIs:%v Files:0", p.URIs, len(p.Files), want)
+		}
+
+		// Plain web URL is not a file URL.
+		webURL := objc.ID(apple.Class("NSURL")).Send(sel("URLWithString:"), apple.NSString("https://example.com/a.png"))
+		pb.Send(sel("setURL:"), webURL)
+		if hasClipboardFiles(pb) {
+			t.Error("hasClipboardFiles = true for https URL")
+		}
+		if got := clipboardFileURLs(pb); len(got) != 0 {
+			t.Errorf("clipboardFileURLs(https) = %v, want empty", got)
 		}
 	})
 }

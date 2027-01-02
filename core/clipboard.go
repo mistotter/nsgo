@@ -88,7 +88,7 @@ func (cx *Scope) WriteClipboardItems(items []ClipboardItem, done ...func(error))
 	t.changed = true
 }
 
-// WriteClipboardFiles replaces the clipboard with the local files at paths, as copying them in a file manager does: pasting into one copies them, and ReadClipboardFiles answers their file: URLs. Each path must be absolute; the files are not opened. An optional done callback receives the result when the platform finishes. It works on macOS, Windows and Linux, and reports CodeUnavailable elsewhere.
+// WriteClipboardFiles replaces the clipboard with the local files at paths, as copying them in a file manager does: pasting into one copies them, and ReadClipboardFiles answers their file: URLs. Each path must be absolute; the files are not opened. An optional done callback receives the result when the platform finishes. It works on macOS, iOS, Windows and Linux, and reports CodeUnavailable elsewhere.
 func (cx *Scope) WriteClipboardFiles(paths []string, done ...func(error)) {
 	var complete func(error)
 	if len(done) > 0 {

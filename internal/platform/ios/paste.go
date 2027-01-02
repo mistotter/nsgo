@@ -3,8 +3,6 @@
 package ios
 
 import (
-	"net/url"
-
 	"github.com/ebitengine/purego/objc"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -173,15 +171,11 @@ func pasteFrom(pb objc.ID) *driver.PasteEvent {
 	if pb == 0 {
 		return p
 	}
-	p.Text = apple.GoString(pb.Send(sel("string")))
+	p.Text = clipboardText(pb)
 	if d := pb.Send(sel("dataForPasteboardType:"), apple.NSString("public.html")); d != 0 {
 		p.HTML = string(apple.Bytes(d))
 	}
-	apple.ForEach(pb.Send(sel("URLs")), func(u objc.ID) {
-		if objc.Send[bool](u, sel("isFileURL")) {
-			p.URIs = append(p.URIs, (&url.URL{Scheme: "file", Path: apple.GoString(u.Send(sel("path")))}).String())
-		}
-	})
+	p.URIs = clipboardFileURLs(pb)
 	if len(p.URIs) > 0 {
 		return p // a file's icon is no image of the user's
 	}

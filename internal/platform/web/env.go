@@ -478,10 +478,11 @@ func (s *surface) environment() driver.Environment {
 		Speech:              speechAvailable(),
 		// The async Clipboard API's promise and the copy command's result say whether a write happened.
 		ClipboardWriteResult: true,
-		Speak:                speakAvailable(),
-		Gamepads:             nav.Get("getGamepads").Type() == js.TypeFunction,
-		Audio:                webAudioAvailable(),
-		NowPlaying:           webNowPlayingAvailable(g),
+		// Browsers forbid exposing or putting arbitrary local filesystem paths on the clipboard, so ClipboardFiles stays false.
+		Speak:      speakAvailable(),
+		Gamepads:   nav.Get("getGamepads").Type() == js.TypeFunction,
+		Audio:      webAudioAvailable(),
+		NowPlaying: webNowPlayingAvailable(g),
 		// AudioBufferSourceNode.start(when) schedules on the output context's clock.
 		AudioSchedule:         webAudioAvailable(),
 		CanLockPointer:        webCanLockPointer(s.doc),

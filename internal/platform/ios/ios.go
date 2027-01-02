@@ -2226,6 +2226,13 @@ func (s *surface) apply(b *driver.MountBatch) {
 				generalWrite.clearClipboard(pasteboard, it.Value)
 			}
 			continue
+		case driver.ItemSetClipboardFiles:
+			paths, _ := it.Data().([]string)
+			err := writeClipboardFiles(generalPasteboard(), paths)
+			if it.Count != 0 {
+				s.engine.Dispatch(driver.Event{Kind: driver.EventClipboard, Count: it.Count, Data: driver.ClipboardResult{Err: err}})
+			}
+			continue
 		case driver.ItemClearTextSelection:
 			s.clearSelection()
 			continue
