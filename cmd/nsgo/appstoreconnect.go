@@ -107,10 +107,12 @@ func (u appleUploader) uploadPackage(ctx context.Context, file string, build app
 	event("uploading %s %s (%s) to App Store Connect and waiting for processing", build.bundle, build.version, build.build)
 	var out syncBuffer
 	w := io.MultiWriter(os.Stderr, &out)
-	cmd := exec.CommandContext(ctx, "xcrun", "altool", "--upload-package", file, "--wait", "--show-progress",
-		"--api-key", u.keyID, "--api-issuer", u.issuer, "--p8-file-path", u.keyFile)
-	cmd.Stdout, cmd.Stderr = w, w
-	if err := cmd.Run(); err != nil {
+	args := []string{"altool", "--upload-package", file, "--wait", "--show-progress",
+		"--api-key", u.keyID, "--api-issuer", u.issuer, "--p8-file-path", u.keyFile}
+	if err := runIsolatedSessionCommand(ctx, "xcrun", args, w, w); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		wrapped := fmt.Errorf("App Store Connect upload or processing failed: %w", err)
 		if errors.Is(err, exec.ErrNotFound) {
 			return wrapped
