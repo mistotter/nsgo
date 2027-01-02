@@ -1262,6 +1262,10 @@ func (a *App) SelectTab(selector string, index int) {
 		return
 	}
 	if v.Component != driver.TabBarComponent || v.Kind != KindNative {
+		// macOS chooses tabs only in segmented controls, so an app's tab bar is a drawn one there.
+		if Target() == "macos" {
+			a.t.Skip("nsgotest: macOS has no native tab bar")
+		}
 		a.failf("nsgotest: %s: %q is not a mobile.TabBar", a.stepName, selector)
 	}
 	if v.disabled(nil) || v.upTo((*View).hidden) != nil {
