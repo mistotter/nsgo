@@ -739,6 +739,8 @@ type writer struct {
 	selectionCount bool
 	// imageSize is set for a runtime that negotiated featImageSize (writeDrawImageFlags).
 	imageSize bool
+	// canvasDither is set for a runtime that negotiated featCanvasDither (writeDrawing).
+	canvasDither bool
 	// batchAckSeq, when nonzero, is written at the end of the batch footer so a runtime that negotiated featBatchAck replies with msgBatchApplied once the UI thread mounts the batch.
 	batchAckSeq uint64
 }
