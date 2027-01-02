@@ -213,8 +213,6 @@ type view struct {
 	shown                           bool // a modal was presented
 	// animationStart is when its keyframe animation last started, which screen painting and pointer hit-testing evaluate it from.
 	animationStart time.Duration
-	// painted is the keyframe on a mini game's screen, nil before its first paint.
-	painted *screenKeyframe
 	// appearStart, appearDur and appearScale track a one-shot render-layer appear animation (op ka) from an insert's transition.
 	appearStart, appearDur time.Duration
 	appearScale            bool
@@ -275,6 +273,8 @@ type mounter struct {
 	hasNow      bool
 	touchNow    time.Duration
 	hasTouchNow bool
+	// painted holds capped keyframe poses for mini-game screen painting and hit testing without enlarging every view.
+	painted map[*view]*screenKeyframe
 	// Active text selection state across a SelectionArea or standalone SelectableOn text.
 	selecting       *textselect.Selection
 	selected        []*view
@@ -326,7 +326,7 @@ const (
 )
 
 func newMounter(h host) *mounter {
-	m := &mounter{h: h, emitOps: true, wallNow: time.Now, alerts: map[uint32]*driver.AlertConfig{}, repaint: map[driver.NodeID]bool{}, presenting: map[driver.NodeID]modalPresent{}}
+	m := &mounter{h: h, emitOps: true, wallNow: time.Now, alerts: map[uint32]*driver.AlertConfig{}, repaint: map[driver.NodeID]bool{}, presenting: map[driver.NodeID]modalPresent{}, painted: map[*view]*screenKeyframe{}}
 	m.animator = driver.NewAnimator(h.dispatch)
 	return m
 }
@@ -1759,7 +1759,7 @@ func (m *mounter) appear(v *view, tr *driver.LayoutTransition) {
 
 func (m *mounter) restartKeyframes(v *view) {
 	v.animationStart, _ = m.startTime()
-	v.painted = nil
+	delete(m.painted, v)
 	v.appearDur, v.appearScale = 0, false
 }
 

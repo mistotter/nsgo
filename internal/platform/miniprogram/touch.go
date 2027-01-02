@@ -399,8 +399,8 @@ func (m *mounter) keyframeMatrix(v *view, size driver.Size, now time.Duration) (
 		return driver.Matrix3D{}, false
 	}
 	var k driver.Keyframe
-	if v.painted != nil {
-		k = v.painted.pose
+	if painted := m.painted[v]; painted != nil {
+		k = painted.pose
 	} else {
 		k, _ = a.At(now - v.animationStart)
 	}

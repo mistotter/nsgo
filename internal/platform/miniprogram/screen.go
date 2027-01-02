@@ -472,8 +472,10 @@ func (s *screenKeyframe) step(a driver.KeyframeAnimation, elapsed time.Duration)
 // keyframesDue checks only the capped views the last paint reached.
 func (p *screenPainter) keyframesDue(now time.Duration) bool {
 	for _, v := range p.paced {
-		if due, _ := v.painted.step(v.viewStyle().Animation, now-v.animationStart); due {
-			return true
+		if painted := p.m.painted[v]; painted != nil {
+			if due, _ := painted.step(v.viewStyle().Animation, now-v.animationStart); due {
+				return true
+			}
 		}
 	}
 	return false
@@ -483,20 +485,22 @@ func (p *screenPainter) keyframesDue(now time.Duration) bool {
 // screenshot of a page follows the host's render layer at its own rate.
 func (p *screenPainter) sampleKeyframe(v *view, a driver.KeyframeAnimation) driver.Keyframe {
 	elapsed := p.now - v.animationStart
-	if !p.m.emitOps && v.painted == nil {
-		v.painted = &screenKeyframe{}
+	painted := p.m.painted[v]
+	if !p.m.emitOps && painted == nil {
+		painted = &screenKeyframe{}
+		p.m.painted[v] = painted
 	}
-	if v.painted != nil && driver.KeyframeRate(a) > 0 {
-		_, running := v.painted.step(a, elapsed)
+	if painted != nil && driver.KeyframeRate(a) > 0 {
+		_, running := painted.step(a, elapsed)
 		if running && !p.muted() {
 			p.paced = append(p.paced, v)
 		}
-		return v.painted.pose
+		return painted.pose
 	}
 	k, running := a.At(elapsed)
 	p.animating = p.animating || running
-	if v.painted != nil {
-		v.painted.pose = k
+	if painted != nil {
+		painted.pose = k
 	}
 	return k
 }
