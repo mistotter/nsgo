@@ -79,6 +79,9 @@ func writeZip(dir, dst, prefix string) error {
 			return err
 		}
 		h.Method = zipMethodFor(name)
+		if runtime.GOOS == "windows" && info.Mode().IsRegular() && isMachOOrScript(p) {
+			h.SetMode(0o755) // NTFS keeps no execute permission, which programs in an app bundle need
+		}
 		w, err := zw.CreateHeader(h)
 		if err != nil {
 			return err

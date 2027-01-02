@@ -1,11 +1,65 @@
 package main
 
 import (
+	"archive/zip"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+// A package holds its programs executable, on Windows too, which keeps no such permission.
+func TestWriteIPAKeepsProgramsExecutable(t *testing.T) {
+	app := filepath.Join(t.TempDir(), "Example.app")
+	for name, file := range map[string]struct {
+		data []byte
+		mode os.FileMode
+	}{
+		"Example":                       {nativeMachO(true), 0o755},
+		"PlugIns/Share.appex/Share":     {nativeMachO(true), 0o755},
+		"PlugIns/Share.appex/note.json": {[]byte("{}"), 0o644},
+	} {
+		path := filepath.Join(app, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, file.data, file.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := 3
+	if err := os.Symlink("Example", filepath.Join(app, "Link")); err == nil { // which Windows may refuse
+		want++
+	}
+	ipa := filepath.Join(t.TempDir(), "Example.ipa")
+	if err := writeIPA(app, ipa); err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader(ipa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	files := 0
+	for _, f := range z.File {
+		if f.Mode().IsDir() {
+			continue
+		}
+		files++
+		if link := strings.HasSuffix(f.Name, "/Link"); link != (f.Mode()&os.ModeSymlink != 0) {
+			t.Errorf("%s has the mode %v", f.Name, f.Mode())
+		} else if link {
+			continue
+		}
+		if program := !strings.HasSuffix(f.Name, ".json"); (f.Mode()&0o111 != 0) != program {
+			t.Errorf("%s has the mode %v", f.Name, f.Mode())
+		}
+	}
+	if files != want {
+		t.Errorf("the package holds %d files, want %d", files, want)
+	}
+}
 
 func TestProfilesSignTheirBundleIDs(t *testing.T) {
 	for _, c := range []struct {
