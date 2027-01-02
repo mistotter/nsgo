@@ -212,6 +212,12 @@ func TestScreenPacesOnlyPaintedKeyframesAndRestartsOnInsert(t *testing.T) {
 		if m.hitAt(driver.Point{X: 11, Y: 21}) != m.view(2) {
 			t.Fatalf("page=%v: a reinserted view kept its previous sample", page)
 		}
+		m.mount(&driver.MountBatch{Items: []driver.MountItem{
+			{Kind: driver.ItemDelete, ID: 2},
+		}})
+		if len(m.painted) != 0 {
+			t.Fatalf("page=%v: destroying a view left %d painted keyframe entries", page, len(m.painted))
+		}
 	}
 }
 

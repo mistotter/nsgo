@@ -592,6 +592,7 @@ func (m *mounter) item(b *driver.MountBatch, it *driver.MountItem, detached *dri
 		}
 		m.animator.Forget(v.id)
 		delete(m.repaint, v.id)
+		delete(m.painted, v)
 		m.touches.forget(v)
 		if m.emitOps {
 			m.o.op("d", v.id)
