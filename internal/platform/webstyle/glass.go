@@ -14,6 +14,7 @@ type GlassUniforms struct {
 	P1    [4]float32 // straight RGBA tint
 	P2    [4]float32 // low, high, curve, saturation
 	P3    [4]float32 // light direction (x, y, 0, 0)
+	Touch [4]float32 // interactive press: x, y (pixels), strength (0..1), glow radius (pixels)
 	Blur  float32    // backdrop blur sigma in CSS points
 }
 
@@ -146,6 +147,31 @@ func GlassBoxTransform(lx, ly, w, h float64, vs *driver.ViewStyle) (x, y, sw, sh
 	sw = w * float64(sx)
 	sh = h * float64(sy)
 	return x, y, sw, sh, true
+}
+
+// ApplyGlassSwell expands a Liquid Glass CSS box (x, y, sw, sh) uniformly
+// around its center according to press progress and reduceMotion, returning the
+// swollen box and scale factor.
+func ApplyGlassSwell(x, y, sw, sh, progress float64, reduceMotion bool) (sx, sy, ssw, ssh, scale float64) {
+	scale = driver.GlassSwellScale(driver.Points(sw), driver.Points(sh), progress, reduceMotion)
+	if scale == 1 {
+		return x, y, sw, sh, 1
+	}
+	ssw = sw * scale
+	ssh = sh * scale
+	sx = x - (ssw-sw)*0.5
+	sy = y - (ssh-sh)*0.5
+	return sx, sy, ssw, ssh, scale
+}
+
+// GlassTouchUniform builds the shader uTouch uniform [x, y, press, radius] in
+// output pixels from CSS local coordinates, press progress, and device pixel
+// ratio, returning zero when inactive.
+func GlassTouchUniform(pressX, pressY, press, dpr float32) [4]float32 {
+	if press <= 0 || dpr <= 0 {
+		return [4]float32{}
+	}
+	return [4]float32{pressX * dpr, pressY * dpr, min(press, 1.25), 100 * dpr}
 }
 
 // GlassUnsafeAncestor reports whether an ancestor view with style vs makes placing a nested HTML-in-Canvas drawable inside it unsafe: Chrome hangs when a nested drawable sits under blend/mask/translucent backdrop layers, and nesting glass inside glass risks recursive capture.

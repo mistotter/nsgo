@@ -801,3 +801,221 @@ func TestInteractiveGlassAnswersChildPresses(t *testing.T) {
 		}
 	})
 }
+
+// TestInteractiveGlassNonClippingChildPressSwells verifies that pressing a
+// pressable child inside a non-clipping (Clip=false) interactive Liquid Glass
+// view swells the parent's glass backdrop while keeping the child (and any
+// overflowing sibling) beside the glass and delivering press down/up/click to
+// the child alone, settles cleanly on release, respects ReduceMotion, and
+// avoids double-swelling when Clip=true delegates to AppKit's glassContent.
+func TestInteractiveGlassNonClippingChildPressSwells(t *testing.T) {
+	onMain(func() { interactiveGlassNonClippingChildPressSwells(t) })
+}
+
+func interactiveGlassNonClippingChildPressSwells(t *testing.T) {
+	loadAppKit()
+	if apple.Class("NSGlassEffectView") == 0 {
+		t.Skip("NSGlassEffectView requires macOS 26 or later")
+	}
+	pool := objc.ID(apple.Class("NSAutoreleasePool")).Send(selNew)
+	defer pool.Send(sel("drain"))
+
+	window := objc.ID(classWindow).Send(selAlloc).Send(sel("initWithContentRect:styleMask:backing:defer:"),
+		apple.Rect(100, 100, 320, 220), uint(0), uint(2), false)
+	window.Send(sel("setReleasedWhenClosed:"), false)
+	defer func() {
+		window.Send(sel("close"))
+		window.Send(selRelease)
+	}()
+
+	var (
+		glassPresses atomic.Int32
+		childDowns   atomic.Int32
+		childUps     atomic.Int32
+		childPresses atomic.Int32
+		clipSig      *core.Signal[bool]
+		interSig     *core.Signal[bool]
+		scope        *core.Scope
+	)
+
+	ev := NewView(func(cx *core.Scope) core.Node {
+		scope = cx
+		clipSig = core.NewSignal(cx, false)
+		interSig = core.NewSignal(cx, true)
+		return core.View{
+			Style: core.Style{Width: core.Pt(320), Height: core.Pt(220), Padding: core.All(30)},
+			Children: []core.Node{
+				core.View{
+					TestID: "glass",
+					OnPress: func(core.PressEvent) {
+						glassPresses.Add(1)
+					},
+					StyleFunc: func() core.Style {
+						ov := core.Visible
+						if clipSig.Get() {
+							ov = core.Hidden
+						}
+						return core.Style{
+							Width:            core.Pt(200),
+							Height:           core.Pt(80),
+							CornerRadius:     20,
+							Overflow:         ov,
+							Direction:        core.Row,
+							Padding:          core.All(10),
+							GlassEffect:      core.GlassRegular,
+							GlassInteractive: interSig.Get(),
+						}
+					},
+					Children: []core.Node{
+						core.View{
+							TestID:      "child",
+							OnPressDown: func(core.PressEvent) { childDowns.Add(1) },
+							OnPressUp:   func(core.PressEvent) { childUps.Add(1) },
+							OnPress:     func(core.PressEvent) { childPresses.Add(1) },
+							Style:       core.Style{Width: core.Pt(80), Height: core.Pt(60)},
+						},
+						core.View{
+							TestID: "badge",
+							Style: core.Style{
+								Position: core.Absolute,
+								Right:    core.Pt(-12),
+								Top:      core.Pt(-12),
+								Width:    core.Pt(24),
+								Height:   core.Pt(24),
+							},
+						},
+					},
+				},
+			},
+		}
+	}, Options{Width: 320, Height: 220})
+	defer ev.Close()
+
+	// Pin ReduceMotion to false so host accessibility settings never flake the test.
+	reduceMotion := false
+	ev.s.envPin = func(e driver.Environment) driver.Environment {
+		e.ReduceMotion = reduceMotion
+		return e
+	}
+
+	window.Send(sel("setContentView:"), objc.ID(ev.Handle()))
+	window.Send(sel("orderFrontRegardless"))
+
+	pump := func(cond func() bool) {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			objc.ID(apple.Class("NSRunLoop")).Send(sel("mainRunLoop")).Send(
+				sel("runUntilDate:"), objc.ID(apple.Class("NSDate")).Send(sel("dateWithTimeIntervalSinceNow:"), 0.01))
+		}
+	}
+	findView := func(id string) *view {
+		for _, v := range ev.s.views {
+			if v != nil && v.viewProps().TestID == id {
+				return v
+			}
+		}
+		return nil
+	}
+	pump(func() bool {
+		return findView("glass") != nil && findView("child") != nil && findView("badge") != nil && findView("glass").backdrop != 0
+	})
+
+	glassView := findView("glass")
+	childBtn := findView("child")
+	badge := findView("badge")
+	if !objc.Send[bool](glassView.backdrop, sel("respondsToSelector:"), selSetEffectIsInteractive) {
+		t.Skip("NSGlassEffectView.setEffectIsInteractive: requires macOS 27 or later")
+	}
+
+	// Non-clipping parent keeps children beside the glass so overflowing badges are not clipped.
+	if glassView.glassHolds {
+		t.Fatal("non-clipping interactive glass moved children into glassContent")
+	}
+	if objc.Send[bool](badge.native, sel("isDescendantOf:"), glassView.glassContent) {
+		t.Fatal("overflowing badge moved into clipping glassContent")
+	}
+
+	rootNative := ev.s.native
+	sendMouse := func(kind uint, x, y float64) {
+		winPt := objc.Send[apple.CGPoint](rootNative, sel("convertPoint:toView:"), apple.CGPoint{X: x, Y: y}, objc.ID(0))
+		wn := objc.Send[int](window, sel("windowNumber"))
+		e := objc.ID(apple.Class("NSEvent")).Send(
+			sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"),
+			kind, winPt, uint(0), 0.0, wn, objc.ID(0), 1, 1, float32(1))
+		window.Send(sel("sendEvent:"), e)
+	}
+	backdropScale := func() float64 {
+		return apple.LayerTransformScaleX(glassView.backdrop.Send(selLayer))
+	}
+
+	// Child is at root (30+10..30+90, 30+10..30+70) -> center (80, 70).
+	sendMouse(evLeftDown, 80, 70)
+	pump(func() bool { return childDowns.Load() == 1 })
+	if childDowns.Load() != 1 {
+		t.Fatalf("child pressDown = %d, want 1", childDowns.Load())
+	}
+	if !glassView.glassSwollen || ev.s.swollenGlass != glassView {
+		t.Fatalf("non-clipping glass did not swell on child pressDown: glassSwollen=%v swollen=%v", glassView.glassSwollen, ev.s.swollenGlass)
+	}
+	if sc := backdropScale(); sc <= 1.01 {
+		t.Fatalf("backdrop scale while child pressed = %v, want > 1.01", sc)
+	}
+
+	sendMouse(evLeftUp, 80, 70)
+	pump(func() bool { return childPresses.Load() == 1 && childUps.Load() == 1 })
+	if childPresses.Load() != 1 || childUps.Load() != 1 || glassPresses.Load() != 0 {
+		t.Fatalf("after child release: childPress=%d childUp=%d glassPress=%d, want 1/1/0",
+			childPresses.Load(), childUps.Load(), glassPresses.Load())
+	}
+	if glassView.glassSwollen || ev.s.swollenGlass != nil {
+		t.Fatalf("glass remained swollen after child release: glassSwollen=%v swollen=%v", glassView.glassSwollen, ev.s.swollenGlass)
+	}
+	if sc := backdropScale(); sc != 1 {
+		t.Fatalf("backdrop scale after release = %v, want 1", sc)
+	}
+
+	// ReduceMotion suppresses scale swell while keeping child press delivery intact.
+	reduceMotion = true
+	sendMouse(evLeftDown, 80, 70)
+	pump(func() bool { return childDowns.Load() == 2 })
+	if sc := backdropScale(); sc != 1 {
+		t.Fatalf("backdrop scale under ReduceMotion = %v, want 1", sc)
+	}
+	sendMouse(evLeftUp, 80, 70)
+	pump(func() bool { return childPresses.Load() == 2 })
+	reduceMotion = false
+
+	// Disabling GlassInteractive mid-press clears the swell immediately.
+	sendMouse(evLeftDown, 80, 70)
+	pump(func() bool { return childDowns.Load() == 3 })
+	if sc := backdropScale(); sc <= 1.01 {
+		t.Fatalf("expected swell before disabling GlassInteractive, got scale=%v", sc)
+	}
+	scope.Post(func() { interSig.Set(false) })
+	pump(func() bool { return !glassView.glassInteractive })
+	if glassView.glassSwollen || ev.s.swollenGlass != nil || backdropScale() != 1 {
+		t.Fatalf("disabling GlassInteractive mid-press left swell active: swollen=%v scale=%v", glassView.glassSwollen, backdropScale())
+	}
+	sendMouse(evLeftUp, 80, 70)
+	pump(func() bool { return childUps.Load() == 3 })
+
+	// Re-enabling with Clip=true delegates child presses to AppKit's glassContent without double-swelling.
+	scope.Post(func() {
+		interSig.Set(true)
+		clipSig.Set(true)
+	})
+	pump(func() bool { return glassView.glassInteractive && glassView.glassHolds })
+	sendMouse(evLeftDown, 80, 70)
+	pump(func() bool { return childDowns.Load() == 4 })
+	if glassView.glassSwollen || ev.s.swollenGlass != nil {
+		t.Fatal("clipping interactive glass should rely on AppKit glassContent without double-swelling")
+	}
+	sendMouse(evLeftUp, 80, 70)
+	pump(func() bool { return childUps.Load() == 4 })
+	if childBtn.pressing.Load() {
+		t.Fatal("child remained pressing after mouseUp")
+	}
+}

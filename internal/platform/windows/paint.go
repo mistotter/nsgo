@@ -1063,6 +1063,9 @@ func (w *window) place(v *view, parent matrix, x, y, perspective driver.Points, 
 			opacity *= float32(min(max(fd.shown, 0), 1))
 		}
 	}
+	if gs := v.glassSwell; gs != nil && s.Glass != driver.GlassNone && s.GlassInteractive {
+		local = glassSwellMatrix(local, size, gs.motion.Value(), w.motionReduced())
+	}
 	if s.Hidden || opacity <= 0 || s.BackfaceHidden && facingAway(local) {
 		return placing{}, false
 	}

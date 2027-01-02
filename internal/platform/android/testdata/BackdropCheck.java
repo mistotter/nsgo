@@ -38,6 +38,11 @@ public final class BackdropCheck {
             for (int i = 0, count = in.readInt(); i < count; i++) {
                 System.out.println("down " + BackdropMath.downsample(in.readFloat()));
             }
+            if (BackdropMath.swellScale(120, 120, 2, 0f, false) != 1f) throw new AssertionError("zero press swell");
+            if (BackdropMath.swellScale(120, 120, 2, 1f, true) != 1f) throw new AssertionError("reduceMotion swell");
+            if (Math.abs(BackdropMath.swellScale(120, 120, 2, 1f, false) - 1.08f) > 1e-5f) throw new AssertionError("compact glass swell");
+            if (Math.abs(BackdropMath.swellScale(400, 120, 2, 1f, false) - 1.06f) > 1e-5f) throw new AssertionError("medium glass swell");
+            if (Math.abs(BackdropMath.swellScale(1600, 1200, 2, 1f, false) - 1.02f) > 1e-5f) throw new AssertionError("large glass swell");
             if (in.available() != 0) throw new IllegalStateException(in.available() + " bytes left");
         }
     }

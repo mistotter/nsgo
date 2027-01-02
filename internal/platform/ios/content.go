@@ -444,6 +444,9 @@ func (v *view) fitBackdrop(vs *driver.ViewStyle, w, h float64) {
 			v.tintView.Send(selSetFrame, bounds)
 		}
 	}
+	if v.glassSwollen && v.backdrop != 0 && v.surface != nil {
+		apple.SetGlassSwell(v.backdrop.Send(selLayer), w, h, true, v.surface.motionReduced())
+	}
 }
 
 // tellAlpha tells UIKit that v came into sight. UIKit leaves out Liquid Glass made in or below a view whose alpha hides it, and draws it only once a -[UIView setAlpha:] shows that view: NSGo writes the opacity to the layer, which UIKit does not notice, so a toast or a popover that fades in had no glass for its whole life. UIKit ignores the alpha a view already has, hence the way over 0. The layer ends with the opacity it had, and a fade running on it goes on.
@@ -493,6 +496,9 @@ func (v *view) setBackdrop(vs *driver.ViewStyle) {
 		apple.HandoffBackground(v.tintLayer(), v.native.Send(selLayer))
 	}
 	if plan.recreate {
+		if v.glassSwollen && v.surface != nil {
+			v.surface.releaseGlassSwell(true)
+		}
 		if v.backdrop != 0 {
 			v.backdrop.Send(sel("removeFromSuperview"))
 			v.backdrop, v.backdropLayer, v.tintView = 0, 0, 0
@@ -564,10 +570,72 @@ func (v *view) setBackdrop(vs *driver.ViewStyle) {
 		v.backdrop.Send(sel("setEffect:"), effect)
 	}
 	v.glassInteractive = interactive
+	if v.glassSwollen && !interactive && v.surface != nil {
+		v.surface.releaseGlassSwell(true)
+	}
 	v.backdrop.Send(sel("setUserInteractionEnabled:"), interactive)
 	if plan.clearOuterAnim {
 		apple.ClearBackgroundAnimation(v.native.Send(selLayer))
 	}
 	b := objc.Send[apple.CGRect](v.native, selBounds)
 	v.fitBackdrop(vs, b.Size.Width, b.Size.Height)
+}
+
+// interactiveGlassAncestor returns the nearest ancestor of v with interactive
+// Liquid Glass whose children sit beside UIVisualEffectView, so a touch taken
+// by a pressable child (via childTakesTouch) swells that glass while the child
+// keeps its touch. If v itself has interactive glass, UIKit handles it directly.
+func (v *view) interactiveGlassAncestor() *view {
+	if v == nil || v.glassInteractive {
+		return nil
+	}
+	for p := v.up; p != nil; p = p.up {
+		if p.glassInteractive {
+			if p.backdrop == 0 || p.viewProps().Disabled {
+				return nil
+			}
+			return p
+		}
+	}
+	return nil
+}
+
+// swellGlass swells the nearest interactive Liquid Glass ancestor of target
+// when target takes a touch, keeping target's own touch intact.
+func (s *surface) swellGlass(target *view) {
+	if s == nil || target == nil || target.viewProps().Disabled {
+		return
+	}
+	g := target.interactiveGlassAncestor()
+	if s.swollenGlass != nil && s.swollenGlass != g {
+		s.releaseGlassSwell(false)
+	}
+	if g == nil || g.backdrop == 0 {
+		return
+	}
+	s.swollenGlass = g
+	g.glassSwollen = true
+	b := objc.Send[apple.CGRect](g.backdrop, selBounds)
+	apple.SetGlassSwell(g.backdrop.Send(selLayer), b.Size.Width, b.Size.Height, true, s.motionReduced())
+}
+
+// releaseGlassSwell settles any swollen interactive glass ancestor back to
+// rest (immediately when immediate is true, e.g. on unmount or style change).
+func (s *surface) releaseGlassSwell(immediate bool) {
+	if s == nil || s.swollenGlass == nil {
+		return
+	}
+	g := s.swollenGlass
+	s.swollenGlass = nil
+	g.glassSwollen = false
+	if g.backdrop == 0 {
+		return
+	}
+	layer := g.backdrop.Send(selLayer)
+	if immediate {
+		apple.ClearGlassSwell(layer)
+		return
+	}
+	b := objc.Send[apple.CGRect](g.backdrop, selBounds)
+	apple.SetGlassSwell(layer, b.Size.Width, b.Size.Height, false, s.motionReduced())
 }

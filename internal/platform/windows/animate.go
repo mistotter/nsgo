@@ -320,6 +320,9 @@ func (w *window) setStyle(v *view, s *driver.ViewStyle) {
 		w.resetKeyframePacer(v, s.Animation)
 	}
 	v.style, v.styled, v.transition = s, true, nil
+	if v.glassSwell != nil && (s.Glass == driver.GlassNone || !s.GlassInteractive) {
+		w.clearGlassSwell(v)
+	}
 	if restart {
 		w.startKeyframes(v)
 		w.redrawView(v)
@@ -763,6 +766,7 @@ func (w *window) tick(now time.Time, frame frameTick) {
 			continue
 		}
 		hadOther := v.moving != nil || v.fading != nil || v.transition != nil ||
+			(v.glassSwell != nil && v.glassSwell.motion.Active()) ||
 			(v.scrolling != nil && !v.deleted) || (v.wheeling != nil && !v.deleted) || (v.zooming != nil && !v.deleted)
 		var keyframeDue, keyframed bool
 		if a := v.viewStyle().Animation; a.Active() && !w.motionReduced() {
@@ -867,7 +871,14 @@ func (w *window) tick(now time.Time, frame frameTick) {
 				w.restScroll(v)
 			}
 		}
-		other := v.transition != nil || v.scrolling != nil || v.wheeling != nil || v.zooming != nil || v.moving != nil || v.fading != nil
+		if gs := v.glassSwell; gs != nil && gs.motion.Active() {
+			gs.motion.Step(nowDur)
+			if gs.motion.Rest() {
+				v.glassSwell = nil
+			}
+		}
+		other := v.transition != nil || v.scrolling != nil || v.wheeling != nil || v.zooming != nil || v.moving != nil || v.fading != nil ||
+			(v.glassSwell != nil && v.glassSwell.motion.Active())
 		if !other && keyframed && v.viewStyle().Animation.Iterations <= 0 && !w.viewVisible(v.id) {
 			w.parkHiddenKeyframe(v)
 			continue

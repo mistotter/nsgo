@@ -113,6 +113,7 @@ type glassGL struct {
 	uP1       js.Value
 	uP2       js.Value
 	uP3       js.Value
+	uTouch    js.Value
 }
 
 const glassVertGLSL = `#version 300 es
@@ -165,6 +166,7 @@ uniform vec4 uP0;    // bezel, refraction, rim, rim width
 uniform vec4 uP1;    // tint, straight
 uniform vec4 uP2;    // low, high, curve, saturation
 uniform vec4 uP3;    // light direction
+uniform vec4 uTouch; // interactive press: x, y (pixels), strength (0..1), glow radius (pixels)
 out vec4 fragColor;
 
 float sdRoundRect(vec2 p, vec4 rect, vec4 radii) {
@@ -243,7 +245,7 @@ void main() {
 	}
 	vec2 q = p;
 	if (t < bezel) {
-		q -= n * (uP0.y * glassLens(t, bezel));
+		q -= n * (uP0.y * (1.0 + 0.25 * uTouch.z) * glassLens(t, bezel));
 	}
 	vec3 c = glassTone(sampleBackdrop(q));
 	c += (uP1.rgb - c) * uP1.a;
@@ -252,6 +254,10 @@ void main() {
 		float a = uP0.z * exp(-r * r);
 		float l = abs(n.x * uP3.x + n.y * uP3.y);
 		c += (vec3(l) - c) * a;
+	}
+	if (uTouch.z > 0.0) {
+		float glow = 1.0 - smoothstep(0.0, max(uTouch.w, 1.0), length(p - uTouch.xy));
+		c += (vec3(1.0) - c) * clamp(uTouch.z * (0.06 + 0.14 * glow), 0.0, 1.0);
 	}
 	fragColor = vec4(c * alpha, alpha);
 }
@@ -322,6 +328,7 @@ func newGlassGL(doc js.Value) *glassGL {
 	g.uP1 = gl.Call("getUniformLocation", g.prog, "uP1")
 	g.uP2 = gl.Call("getUniformLocation", g.prog, "uP2")
 	g.uP3 = gl.Call("getUniformLocation", g.prog, "uP3")
+	g.uTouch = gl.Call("getUniformLocation", g.prog, "uTouch")
 
 	g.fbo = gl.Call("createFramebuffer")
 	makeTex := func() js.Value {
@@ -410,6 +417,7 @@ func (g *glassGL) render(src js.Value, bw, bh int, padX, padY float64, u webstyl
 	gl.Call("uniform4f", g.uP1, u.P1[0], u.P1[1], u.P1[2], u.P1[3])
 	gl.Call("uniform4f", g.uP2, u.P2[0], u.P2[1], u.P2[2], u.P2[3])
 	gl.Call("uniform4f", g.uP3, u.P3[0], u.P3[1], u.P3[2], u.P3[3])
+	gl.Call("uniform4f", g.uTouch, u.Touch[0], u.Touch[1], u.Touch[2], u.Touch[3])
 	gl.Call("clearColor", 0, 0, 0, 0)
 	gl.Call("clear", gl.Get("COLOR_BUFFER_BIT"))
 	gl.Call("drawArrays", triangles, 0, 3)
@@ -877,10 +885,22 @@ func (s *surface) paintGlassStage() {
 		if !boxOK || sw <= 0 || sh <= 0 {
 			continue
 		}
+		swellScale := 1.0
+		var touch [4]float32
+		if vs.GlassInteractive && v.glassSwell != nil {
+			if pr := v.glassSwell.motion.Value(); pr > 0 {
+				origW, origH := sw, sh
+				gx, gy, sw, sh, swellScale = webstyle.ApplyGlassSwell(gx, gy, sw, sh, pr, s.motionReduced())
+				tx := float32(sw*0.5) + (v.glassSwell.pressX-float32(origW*0.5))*float32(swellScale)
+				ty := float32(sh*0.5) + (v.glassSwell.pressY-float32(origH*0.5))*float32(swellScale)
+				touch = webstyle.GlassTouchUniform(tx, ty, float32(pr), float32(dpr))
+			}
+		}
 		u, uOK := webstyle.ComputeGlassUniforms(&vs, float32(sw), float32(sh), float32(dpr), dark)
 		if !uOK {
 			continue
 		}
+		u.Touch = touch
 
 		clipL, clipT, clipR, clipB := s.ancestorOverflowBounds(layer.el, s.root.el, sr, pw, ph, dpr)
 		if clipR <= clipL || clipB <= clipT {
@@ -918,10 +938,23 @@ func (s *surface) paintGlassStage() {
 			}
 		}
 
-		// Draw v's own DOM borders and children on top of the glass.
+		// Draw v's own DOM borders and children on top of the glass, scaling
+		// with any active interactive press swell around the box center.
 		ctx.Set("globalAlpha", 1)
-		safeCall(func() { ctx.Call("drawElementImage", layer.el, math.Round(lx*dpr), math.Round(ly*dpr)) })
-		s.compositeLayerCanvases(ctx, layer.el, sr, dpr)
+		if swellScale != 1 {
+			cx := boxLeft + float64(u.Rect[2])*0.5
+			cy := boxTop + float64(u.Rect[3])*0.5
+			ctx.Call("save")
+			ctx.Call("translate", cx, cy)
+			ctx.Call("scale", swellScale, swellScale)
+			ctx.Call("translate", -cx, -cy)
+			safeCall(func() { ctx.Call("drawElementImage", layer.el, math.Round(lx*dpr), math.Round(ly*dpr)) })
+			s.compositeLayerCanvases(ctx, layer.el, sr, dpr)
+			ctx.Call("restore")
+		} else {
+			safeCall(func() { ctx.Call("drawElementImage", layer.el, math.Round(lx*dpr), math.Round(ly*dpr)) })
+			s.compositeLayerCanvases(ctx, layer.el, sr, dpr)
+		}
 		ctx.Call("restore")
 	}
 

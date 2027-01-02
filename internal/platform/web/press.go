@@ -110,6 +110,7 @@ func (s *surface) listenPresses(ls *listeners) {
 }
 
 func (s *surface) closePresses() {
+	s.glassPressRelease(-1, false)
 	pr := &s.pressing
 	for _, p := range pr.downs {
 		p.stopLongPress()
@@ -188,6 +189,7 @@ func (s *surface) pointerDown(e js.Value) {
 	if s.documentLink(el) != nil && browserLinkClick(e) || e.Get("button").Int() != 0 {
 		return
 	}
+	s.glassPressDown(e)
 	p := &press{pointer: id, target: el, hit: s.target(el), timer: js.Undefined()}
 	s.pressing.downs = append(s.pressing.downs, p)
 	v := p.hit
@@ -245,7 +247,9 @@ func (s *surface) holdsContextMenu(v *view) bool {
 
 func (s *surface) pointerUp(e js.Value) {
 	defer s.perfWork(false)()
-	p := s.pressOf(e.Get("pointerId").Int())
+	id := e.Get("pointerId").Int()
+	s.glassPressRelease(id, true)
+	p := s.pressOf(id)
 	if p == nil {
 		return
 	}
@@ -291,6 +295,7 @@ func (s *surface) pointerMove(e js.Value) {
 	if s.pointerLock.active != nil {
 		return
 	}
+	s.glassPressMove(e)
 	p := s.pressOf(e.Get("pointerId").Int())
 	if p == nil || p.done || p.cancel || p.view == nil {
 		return

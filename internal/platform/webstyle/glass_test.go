@@ -224,3 +224,27 @@ func TestComputeGlassBackdropClip(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyGlassSwellAndTouchUniform(t *testing.T) {
+	sx, sy, ssw, ssh, sc := ApplyGlassSwell(20, 30, 100, 60, 1, false)
+	if sc < 1.079 || sc > 1.081 {
+		t.Fatalf("scale = %v, want ~1.08", sc)
+	}
+	if got := sx + ssw*0.5; got < 69.99 || got > 70.01 {
+		t.Fatalf("center X shifted to %v, want 70", got)
+	}
+	if got := sy + ssh*0.5; got < 59.99 || got > 60.01 {
+		t.Fatalf("center Y shifted to %v, want 60", got)
+	}
+	// ReduceMotion leaves box unchanged.
+	rx, ry, rw, rh, rsc := ApplyGlassSwell(20, 30, 100, 60, 1, true)
+	if rsc != 1 || rx != 20 || ry != 30 || rw != 100 || rh != 60 {
+		t.Fatalf("reduceMotion changed box: (%v,%v,%v,%v,%v)", rx, ry, rw, rh, rsc)
+	}
+	if got := GlassTouchUniform(12, 8, 0, 2); got != ([4]float32{}) {
+		t.Fatalf("zero press touch = %v, want zero", got)
+	}
+	if got := GlassTouchUniform(12, 8, 0.5, 2); got != ([4]float32{24, 16, 0.5, 200}) {
+		t.Fatalf("touch = %v, want [24 16 0.5 200]", got)
+	}
+}

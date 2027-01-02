@@ -104,7 +104,7 @@ type view struct {
 	// backdrop is the view's backdrop: a UIVisualEffectView for backdropMaterial or backdropGlass, or a holder UIView of backdropLayer (a CABackdropLayer) and tintView for backdropFiltered.
 	backdrop, backdropLayer, tintView objc.ID
 	backdropKind                      backdropMode
-	glassInteractive                  bool
+	glassInteractive, glassSwollen    bool
 	backdropTint                      apple.BackdropTint
 
 	pressing  atomic.Bool
@@ -294,6 +294,9 @@ type surface struct {
 	opening objc.ID
 	// appearance is the one the app forces, or the system's.
 	appearance driver.Appearance
+	// swollenGlass is the interactive Liquid Glass ancestor currently swollen
+	// by a pressable child's active touch.
+	swollenGlass *view
 	// rtl and language are the app's direction and language (driver.ItemDirection),
 	// which its navigation slides and swipes back in and its UIKit views lay out
 	// in once directed.
@@ -2448,6 +2451,9 @@ func (s *surface) apply(b *driver.MountBatch) {
 		switch it.Kind {
 		case driver.ItemDelete:
 			s.backPreviewViewRemoved(v)
+			if v.glassSwollen {
+				s.releaseGlassSwell(true)
+			}
 			if old := v.up; old != nil {
 				old.kids = slices.DeleteFunc(old.kids, func(c *view) bool { return c == v })
 				v.up = nil
@@ -2462,6 +2468,9 @@ func (s *surface) apply(b *driver.MountBatch) {
 			s.delete(v, s.leaves(v.native) || s.vanish(v, it.Transition()))
 		case driver.ItemRemove:
 			s.backPreviewViewRemoved(v)
+			if v.glassSwollen {
+				s.releaseGlassSwell(true)
+			}
 			if old := v.up; old != nil {
 				old.kids = slices.DeleteFunc(old.kids, func(c *view) bool { return c == v })
 				v.up = nil
@@ -3426,6 +3435,7 @@ func touchesBegan(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 		return
 	}
 	v.pressing.Store(true)
+	v.surface.swellGlass(v)
 	v.longFired.Store(false)
 	v.pressMoved.Store(false)
 	touch := touches.Send(selAnyObject)
@@ -3474,6 +3484,7 @@ func touchesCancelled(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 		apple.Super(self, cmd, touches, event)
 		return
 	}
+	v.surface.releaseGlassSwell(false)
 	if v.pressing.Swap(false) {
 		v.pressed(driver.EventPressUp)
 	}
@@ -3492,6 +3503,7 @@ func touchesEnded(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 		apple.Super(self, cmd, touches, event)
 		return
 	}
+	v.surface.releaseGlassSwell(false)
 	p := objc.Send[apple.CGPoint](touches.Send(selAnyObject), selLocationInView, self)
 	b := objc.Send[apple.CGRect](self, selBounds)
 	pressed := v.pressing.Swap(false)

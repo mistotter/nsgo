@@ -87,4 +87,17 @@ final class BackdropMath {
     static int downsample(float blur) {
         return Math.max(1, Math.min(4, (int) (blur / 16)));
     }
+
+    /**
+     * Uniform scale factor for an interactive Liquid Glass view of widthPx by
+     * heightPx pixels at press progress (0 at rest, 1 at full press), matching
+     * driver.GlassSwellScale: up to 1.08x on compact buttons (<=150dp), tapering
+     * to 1.02x on large surfaces, and 1.0 under reduced motion.
+     */
+    static float swellScale(float widthPx, float heightPx, float density, float press, boolean reduceMotion) {
+        if (reduceMotion || press <= 0f || widthPx <= 0f || heightPx <= 0f || density <= 0f) return 1f;
+        float longestDp = Math.max(widthPx, heightPx) / density;
+        float delta = Math.min(0.08f, Math.max(0.02f, 12f / longestDp));
+        return 1f + delta * press;
+    }
 }
