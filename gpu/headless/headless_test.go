@@ -66,7 +66,7 @@ func TestLinksComputeBackend(t *testing.T) {
 // hasBackend reports whether the package links a headless backend that draws for this target. Android's only computes.
 func hasBackend() bool {
 	switch runtime.GOOS {
-	case "darwin", "ios", "windows", "linux":
+	case "darwin", "ios", "windows", "linux", "js":
 		return true
 	}
 	return false

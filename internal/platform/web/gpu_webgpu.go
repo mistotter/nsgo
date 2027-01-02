@@ -4,6 +4,7 @@ package web
 
 import (
 	"fmt"
+	"sync"
 	"syscall/js"
 
 	"github.com/nsgo-dev/nsgo/internal/driver"
@@ -132,12 +133,15 @@ type webgpuBackend struct {
 	sampleCount      int
 	width, height    int
 
-	depthTex       js.Value
-	depthView      js.Value
-	msaaColorTex   js.Value
-	msaaColorView  js.Value
-	lastSurfaceTex js.Value
-	hasPresented   bool
+	depthTex          js.Value
+	depthView         js.Value
+	msaaColorTex      js.Value
+	msaaColorView     js.Value
+	lastSurfaceTex    js.Value
+	lastSurfaceView   js.Value
+	hasPresented      bool
+	pendingTimestamps int
+	onAsyncDone       func()
 
 	buffers          map[driver.GPUID]*webgpuBuffer
 	textures         map[driver.GPUID]*webgpuTexture
@@ -155,6 +159,7 @@ type webgpuBackend struct {
 	hasPassTimings   bool
 	pendingTimings   []*webgpuTimingEntry
 	destroyed        bool
+	lostSettled      chan struct{}
 }
 
 type webgpuTimingEntry struct {
@@ -178,6 +183,18 @@ func webgpuHasFeature(obj js.Value, name string) bool {
 	return false
 }
 
+func webgpuOptionalFeatures(adapter js.Value) []any {
+	var compFeatures []any
+	if af := adapter.Get("features"); af.Truthy() {
+		for _, name := range []string{"texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable", "float32-blendable", "rg11b10ufloat-renderable", "texture-formats-tier1", "indirect-first-instance"} {
+			if af.Call("has", name).Bool() {
+				compFeatures = append(compFeatures, name)
+			}
+		}
+	}
+	return compFeatures
+}
+
 func (g *gpuView) initWebGPU() {
 	navGPU := js.Global().Get("navigator").Get("gpu")
 	if !navGPU.Truthy() {
@@ -193,14 +210,7 @@ func (g *gpuView) initWebGPU() {
 			g.initWebGL2()
 			return
 		}
-		var compFeatures []any
-		if af := adapter.Get("features"); af.Truthy() {
-			for _, name := range []string{"texture-compression-bc", "texture-compression-etc2", "texture-compression-astc", "float32-filterable", "float32-blendable", "rg11b10ufloat-renderable", "texture-formats-tier1", "indirect-first-instance"} {
-				if af.Call("has", name).Bool() {
-					compFeatures = append(compFeatures, name)
-				}
-			}
-		}
+		compFeatures := webgpuOptionalFeatures(adapter)
 		var requestDev func(withTimestamps bool)
 		requestDev = func(withTimestamps bool) {
 			reqFeatures := append([]any(nil), compFeatures...)
@@ -236,7 +246,7 @@ func (g *gpuView) initWebGPU() {
 					g.initWebGL2()
 					return
 				}
-				g.finishWebGPUInit(navGPU, adapter, device, ctx)
+				g.finishWebGPUInit(navGPU, adapter, device, ctx, readWebGPUAdapterInfo(adapter))
 			}, func(js.Value) {
 				if g.ctrl.State == webgl.StateDestroyed {
 					return
@@ -257,22 +267,33 @@ func (g *gpuView) initWebGPU() {
 	})
 }
 
-func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value) {
-	prefStr := "bgra8unorm"
-	if fn := navGPU.Get("getPreferredCanvasFormat"); fn.Type() == js.TypeFunction {
-		if s := navGPU.Call("getPreferredCanvasFormat").String(); s != "" {
-			prefStr = s
+func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value, adapterInfo driver.GPUAdapterInfo) *webgpuBackend {
+	var (
+		prefStr string
+		surfFmt driver.GPUTextureFormat
+	)
+	if ctx.Truthy() {
+		prefStr = "bgra8unorm"
+		if fn := navGPU.Get("getPreferredCanvasFormat"); fn.Type() == js.TypeFunction {
+			if s := navGPU.Call("getPreferredCanvasFormat").String(); s != "" {
+				prefStr = s
+			}
 		}
+		surfFmt = driverFormatFromWebGPU(prefStr)
+		cfgObj := map[string]any{
+			"device":    device,
+			"format":    prefStr,
+			"alphaMode": "premultiplied",
+			"usage":     int(webgpuTexRenderAttachment | webgpuTexCopySrc | webgpuTexCopyDst),
+		}
+		ctx.Call("configure", cfgObj)
+	} else {
+		surfFmt = g.ctrl.Config.ColorFormat
+		if surfFmt == driver.GPUFormatUndefined {
+			surfFmt = driver.GPUFormatRGBA8Unorm
+		}
+		prefStr = wgslTextureFormat(surfFmt)
 	}
-	surfFmt := driverFormatFromWebGPU(prefStr)
-
-	cfgObj := map[string]any{
-		"device":    device,
-		"format":    prefStr,
-		"alphaMode": "premultiplied",
-		"usage":     int(webgpuTexRenderAttachment | webgpuTexCopySrc | webgpuTexCopyDst),
-	}
-	ctx.Call("configure", cfgObj)
 
 	samples := g.ctrl.Config.SampleCount
 	if samples <= 0 {
@@ -331,7 +352,12 @@ func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value) {
 
 	// Watch device.lost -> EventGPU (GPUEventDeviceLost) and recover on resets.
 	if lostPromise := device.Get("lost"); lostPromise.Truthy() {
+		lostSettled := make(chan struct{})
+		b.lostSettled = lostSettled
+		var lostOnce sync.Once
+		settleLost := func() { lostOnce.Do(func() { close(lostSettled) }) }
 		g.promiseThen(lostPromise, func(info js.Value) {
+			defer settleLost()
 			if b.destroyed || g.ctrl.State == webgl.StateDestroyed {
 				return
 			}
@@ -355,11 +381,13 @@ func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value) {
 			if ev := g.ctrl.MarkLost(reason, msg); ev != nil {
 				g.emitEvent(ev)
 			}
-			// Recover automatically on non-explicit destruction (e.g. driver/GPU reset).
-			if reason != driver.GPULostDestroyed && g.ctrl.State == webgl.StateLost {
+			// Recover automatically on non-explicit destruction (e.g. driver/GPU reset) for mounted views.
+			if !g.headless && reason != driver.GPULostDestroyed && g.ctrl.State == webgl.StateLost {
 				g.startInit()
 			}
-		}, nil)
+		}, func(js.Value) {
+			settleLost()
+		})
 	}
 
 	g.backend = b
@@ -382,10 +410,10 @@ func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value) {
 		features.IndirectFirstInstance = df.Call("has", "indirect-first-instance").Bool()
 		features.TextureCompressionASTC = df.Call("has", "texture-compression-astc").Bool()
 	}
-	adapterInfo := readWebGPUAdapterInfo(adapter)
 	if ev := g.ctrl.MarkReady(webgl.BackendWebGPU, surfFmt, limits, features, adapterInfo); ev != nil {
 		g.emitEvent(ev)
 	}
+	return b
 }
 
 // webgpuFormatUsages is what device does with the extended formats, by the WebGPU specification's texture format capabilities. Stencil8 is left out, because no attachment here is stencil alone.
@@ -524,6 +552,7 @@ func (b *webgpuBackend) destroySwapchainAttachments() {
 	if b.lastSurfaceTex.Truthy() {
 		b.lastSurfaceTex.Call("destroy")
 		b.lastSurfaceTex = js.Undefined()
+		b.lastSurfaceView = js.Undefined()
 	}
 	b.hasPresented = false
 }
@@ -538,6 +567,9 @@ func (b *webgpuBackend) recreateSwapchainAttachments() {
 		"format": b.surfaceFormatStr,
 		"usage":  int(webgpuTexCopySrc | webgpuTexCopyDst | webgpuTexRenderAttachment),
 	})
+	if !b.ctx.Truthy() && b.lastSurfaceTex.Truthy() {
+		b.lastSurfaceView = b.lastSurfaceTex.Call("createView")
+	}
 	if b.depthFormatStr != "" {
 		b.depthTex = b.device.Call("createTexture", map[string]any{
 			"size":        []any{b.width, b.height, 1},
@@ -1437,7 +1469,17 @@ func (b *webgpuBackend) readbackTimestamps(querySet, resolveBuf, readBuf js.Valu
 		querySet.Call("destroy")
 	}
 	mapPromise := readBuf.Call("mapAsync", int(webgpuMapRead))
+	b.pendingTimestamps++
+	done := func() {
+		if b.pendingTimestamps > 0 {
+			b.pendingTimestamps--
+		}
+		if b.onAsyncDone != nil {
+			b.onAsyncDone()
+		}
+	}
 	b.g.promiseThen(mapPromise, func(js.Value) {
+		defer done()
 		if b.destroyed || b.g.ctrl.State == webgl.StateDestroyed {
 			readBuf.Call("unmap")
 			cleanup()
@@ -1455,6 +1497,7 @@ func (b *webgpuBackend) readbackTimestamps(querySet, resolveBuf, readBuf js.Valu
 		cleanup()
 		entry.ready = true
 		b.flushPendingTimings()
+		done()
 	})
 }
 
@@ -1685,10 +1728,18 @@ func (b *webgpuBackend) execPass(enc js.Value, pass driver.GPUPass, swapTex *js.
 		var view, resolveView js.Value
 		volume := false
 		if ca.Texture == 0 {
-			if !swapTex.Truthy() {
-				*swapTex = b.ctx.Call("getCurrentTexture")
+			var swapView js.Value
+			if b.ctx.Truthy() {
+				if !swapTex.Truthy() {
+					*swapTex = b.ctx.Call("getCurrentTexture")
+				}
+				swapView = swapTex.Call("createView")
+			} else if b.lastSurfaceView.Truthy() {
+				swapView = b.lastSurfaceView
 			}
-			swapView := swapTex.Call("createView")
+			if !swapView.Truthy() {
+				continue
+			}
 			touchedSwap = true
 			if b.sampleCount > 1 && b.msaaColorView.Truthy() {
 				view = b.msaaColorView
@@ -1855,7 +1906,7 @@ func (b *webgpuBackend) execReadTexture(op driver.GPUResourceOp) {
 		readbackG = b.g.ctrl.Generation
 	)
 	if op.ReadbackSurface {
-		if b.hasPresented && b.lastSurfaceTex.Truthy() {
+		if !b.ctx.Truthy() || (b.hasPresented && b.lastSurfaceTex.Truthy()) {
 			srcTex = b.lastSurfaceTex
 		} else {
 			srcTex = b.ctx.Call("getCurrentTexture")
@@ -1964,6 +2015,7 @@ func (b *webgpuBackend) execReadTexture(op driver.GPUResourceOp) {
 
 func (b *webgpuBackend) cleanupResources(destroyDevice bool) {
 	b.destroyed = true
+	b.pendingTimestamps = 0
 	b.devListeners.release()
 	for id, buf := range b.buffers {
 		buf.gpuBuf.Call("destroy")

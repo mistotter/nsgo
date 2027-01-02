@@ -91,6 +91,23 @@ func (b *webgl2Backend) pollFences() {
 	}
 }
 
+// flushFences deletes every pending fence sync after gl.finish() has guaranteed completion and invokes their callbacks in submission order.
+func (b *webgl2Backend) flushFences() {
+	if b.polling {
+		js.Global().Call("clearTimeout", b.pollID)
+		b.polling = false
+	}
+	fences := b.fences
+	b.fences = nil
+	lost := !b.gl.Truthy() || b.gl.Call("isContextLost").Bool()
+	for _, f := range fences {
+		if !lost && f.sync.Truthy() {
+			b.gl.Call("deleteSync", f.sync)
+		}
+		f.done()
+	}
+}
+
 func (b *webgl2Backend) destroy() {
 	b.canvasListeners.release()
 	if b.polling {

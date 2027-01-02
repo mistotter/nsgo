@@ -89,6 +89,7 @@ type gpuView struct {
 	ctrl      *webgl.Controller
 	backend   gpuBackend
 	needsInit bool
+	headless  bool
 	listeners listeners
 
 	// pendingFuncs tracks all in-flight Promise and callback js.Funcs so every one is released on settlement or when the view unmounts.

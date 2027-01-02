@@ -226,7 +226,7 @@ var layers = []struct {
 	// Apps calling Apple frameworks NSGo does not wrap get the backends' own block bridge, main-thread queue and autorelease pools, forwarded rather than copied.
 	{"apple", []string{"internal/platform/apple", "internal/platform/objcblock"}},
 	// The headless GPU link imports the host's backend for its init alone, which sets driver.GPUHeadlessHost and starts nothing.
-	{"gpu/headless", []string{"internal/platform/android", "internal/platform/apple", "internal/platform/linux", "internal/platform/windows"}},
+	{"gpu/headless", []string{"internal/platform/android", "internal/platform/apple", "internal/platform/linux", "internal/platform/web", "internal/platform/windows"}},
 	{"gpu", []string{"core", "internal/colorspace", "internal/driver", "internal/logging", "internal/shader", "internal/shader/wgsl", "internal/shaderir/"}},
 	{"desktop/locales", []string{"core", "i18n"}},
 	{"desktop", []string{"core", "internal/systrash"}},

@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/internal/driver"
 )
 
-// HardwareRenderer hosts a hardware GPU device with no window, for offscreen rendering and readback in a process that mounts no View: Metal on macOS and iOS, OpenGL or Direct3D 11 on Windows, OpenGL on Linux. NewHardwareRendererFromConfig can also take a driver that draws on the CPU through those APIs (AdapterChoice). NewComputeRenderer makes one for compute passes and ray queries, which may run on Vulkan and draw nothing. Like SoftwareRenderer, it needs no core.Scope and no engine: create resources on its Device with a nil scope and close them, or the renderer, yourself.
+// HardwareRenderer hosts a hardware GPU device with no window, for offscreen rendering and readback in a process that mounts no View: Metal on macOS and iOS, OpenGL or Direct3D 11 on Windows, OpenGL on Linux, WebGPU or WebGL 2 on the web. NewHardwareRendererFromConfig can also take a driver that draws on the CPU through those APIs (AdapterChoice). NewComputeRenderer makes one for compute passes and ray queries, which may run on Vulkan and draw nothing. Like SoftwareRenderer, it needs no core.Scope and no engine: create resources on its Device with a nil scope and close them, or the renderer, yourself.
 //
 // A renderer and its Device belong to one goroutine at a time, as a view's Device belongs to the engine goroutine. To draw on several goroutines at once, make a renderer for each: every renderer has its own queue on the GPU.
 //
@@ -64,7 +64,7 @@ func NewHardwareRenderer(width, height int, depthFormat TextureFormat) (*Hardwar
 	return NewHardwareRendererFromConfig(width, height, HardwareRendererConfig{DepthFormat: depthFormat})
 }
 
-// NewHardwareRendererFromConfig creates a renderer as NewHardwareRenderer does, set up as cfg says. Software adapters are OpenGL on Mesa's llvmpipe on Linux and Direct3D 11 on WARP on Windows; no other target has one that draws without a view. Where cfg.Adapter finds no adapter, it returns an Error with ErrUnsupported.
+// NewHardwareRendererFromConfig creates a renderer as NewHardwareRenderer does, set up as cfg says. Software adapters are OpenGL on Mesa's llvmpipe on Linux, Direct3D 11 on WARP on Windows, and a browser's software WebGPU or WebGL 2 adapter on the web; no other target has one that draws without a view. Where cfg.Adapter finds no adapter, it returns an Error with ErrUnsupported.
 func NewHardwareRendererFromConfig(width, height int, cfg HardwareRendererConfig) (*HardwareRenderer, error) {
 	if width <= 0 || height <= 0 {
 		return nil, Error{Code: ErrInvalidDescriptor, Message: fmt.Sprintf("renderer size %dx%d must be positive", width, height)}
@@ -81,12 +81,12 @@ func NewHardwareRendererFromConfig(width, height int, cfg HardwareRendererConfig
 	})
 }
 
-// NewComputeRenderer creates a hardware GPU renderer for compute passes and ray queries, which has no surface to draw into. It takes the API that computes best on the host, which may not draw: Metal on macOS and iOS; Vulkan on Windows and Linux, with ray queries where the GPU traces them, falling back to the device NewHardwareRenderer makes; Vulkan on Android. Its Device's SupportsRenderPasses and SupportsRayQuery tell which it got. A program links the host's backend as for NewHardwareRenderer. On a machine with no hardware GPU that runs compute passes, or a target with no headless backend, it returns an Error with ErrUnsupported: fall back to NewSoftwareRenderer.
+// NewComputeRenderer creates a hardware GPU renderer for compute passes and ray queries, which has no surface to draw into. It takes the API that computes best on the host, which may not draw: Metal on macOS and iOS; Vulkan on Windows and Linux, with ray queries where the GPU traces them, falling back to the device NewHardwareRenderer makes; WebGPU on the web; Vulkan on Android. Its Device's SupportsRenderPasses and SupportsRayQuery tell which it got. A program links the host's backend as for NewHardwareRenderer. On a machine with no hardware GPU that runs compute passes, or a target with no headless backend, it returns an Error with ErrUnsupported: fall back to NewSoftwareRenderer.
 func NewComputeRenderer() (*HardwareRenderer, error) {
 	return NewComputeRendererFromConfig(ComputeRendererConfig{})
 }
 
-// NewComputeRendererFromConfig creates a renderer as NewComputeRenderer does, set up as cfg says. Software adapters are Vulkan's, such as Mesa's lavapipe and SwiftShader, falling back to the one NewHardwareRendererFromConfig makes; macOS and iOS have none. Where cfg.Adapter finds no adapter that runs compute passes, it returns an Error with ErrUnsupported.
+// NewComputeRendererFromConfig creates a renderer as NewComputeRenderer does, set up as cfg says. Software adapters are Vulkan's, such as Mesa's lavapipe and SwiftShader, falling back to the one NewHardwareRendererFromConfig makes, and a browser's fallback WebGPU adapter on the web; macOS and iOS have none. Where cfg.Adapter finds no adapter that runs compute passes, it returns an Error with ErrUnsupported.
 func NewComputeRendererFromConfig(cfg ComputeRendererConfig) (*HardwareRenderer, error) {
 	host, ok := driver.GPUHeadlessHost.(driver.GPUHeadlessComputeMaker)
 	if !ok {

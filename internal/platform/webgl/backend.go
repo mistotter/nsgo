@@ -987,6 +987,12 @@ func (b *Backend) pollTimings() {
 	}
 }
 
+// PollTimings drains any completed timer queries and reports whether any remain pending.
+func (b *Backend) PollTimings() bool {
+	b.pollTimings()
+	return !b.destroyed && len(b.pendingTimings) > 0
+}
+
 func (b *Backend) execOp(op driver.GPUResourceOp) {
 	gl := b.gl
 	switch op.Kind {
