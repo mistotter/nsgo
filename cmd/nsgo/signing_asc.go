@@ -1401,7 +1401,11 @@ func loadApplePKCS12(pathOrBase64, password string) (*apk.Key, error) {
 	if err != nil {
 		decoded, decErr := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(pathOrBase64), ""))
 		if decErr != nil {
-			return nil, err
+			// The value may be mangled base64 rather than a path, so leave it out of the error.
+			if pathErr, ok := errors.AsType[*os.PathError](err); ok {
+				err = pathErr.Err
+			}
+			return nil, fmt.Errorf("the value is neither base64 nor a file that can be read: %w", err)
 		}
 		data = decoded
 	}

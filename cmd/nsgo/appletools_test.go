@@ -46,3 +46,19 @@ func TestAppleKeyOffMac(t *testing.T) {
 		t.Errorf("a self-signed certificate, which has no chain: %v", err)
 	}
 }
+
+// A certificate given as mangled base64 stays out of the error, which a CI log keeps.
+func TestApplePKCS12ErrorHidesValue(t *testing.T) {
+	for _, secret := range []string{"MIIKtruncated-url_safe", strings.Repeat("MIIKquoted", 1000) + "'"} {
+		t.Setenv(appleCertEnv, secret)
+		t.Setenv(appleInstallerCertEnv, secret)
+		_, signing := appleSigningKey("Example")
+		_, installer := installerCertificate("TEAM123456")
+		_, identity := certificateIdentity(nil)
+		for _, err := range []error{signing, installer, identity} {
+			if err == nil || strings.Contains(err.Error(), "MIIK") || !strings.Contains(err.Error(), "neither base64 nor a file") {
+				t.Errorf("error = %.200v", err)
+			}
+		}
+	}
+}
