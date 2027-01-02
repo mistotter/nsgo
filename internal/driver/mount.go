@@ -525,6 +525,8 @@ const (
 	ItemSaveVideo
 	// ItemWatchIdle has the platform say with EventIdleWatch Count when the user has made no input in any app for Time and when they make one again (On), or ends watch Count. Sent only where Environment.CanWatchIdle is set.
 	ItemWatchIdle
+	// ItemSignInWithGoogle requests a Google ID token via Credential Manager (GoogleSignIn); the platform answers with EventSignInWithGoogle carrying Count and Data a *GoogleSignInAnswer. Sent only where the environment says SignInWithGoogle.
+	ItemSignInWithGoogle
 )
 
 // EditAction is an editing action of an input's edit menus (ItemEditMenu, EventEditAction, ItemEditCommand), and a bitmask of them, such as the actions an input's EventContextMenu reports it can take.
@@ -843,6 +845,10 @@ func (m MountItem) Auth() *AuthRequest            { v, _ := m.Payload.(*AuthRequ
 func (m MountItem) Cookies() *WebCookiesRequest   { v, _ := m.Payload.(*WebCookiesRequest); return v }
 func (m MountItem) AppleSignIn() *AppleSignInRequest {
 	v, _ := m.Payload.(*AppleSignInRequest)
+	return v
+}
+func (m MountItem) GoogleSignIn() *GoogleSignInRequest {
+	v, _ := m.Payload.(*GoogleSignInRequest)
 	return v
 }
 func (m MountItem) Speak() *SpeakRequest           { v, _ := m.Payload.(*SpeakRequest); return v }
@@ -1671,7 +1677,7 @@ type ViewProps struct {
 	// DragFiles are the absolute paths of the local files a drag on the view carries out of the app (core.DesktopViewProps.DragFiles), URLs on the web, nil for none; the view's events then hold EventDragFilesEnd. The list is shared and never changed, as Actions is; read it with DragFileList. DragFilesMove lets the destination move them rather than copy them.
 	DragFiles     *[]string
 	DragFilesMove bool
-	// LoadDragFile writes one of DragFiles once the destination asks for it (core.DesktopViewProps.LoadDragFile), nil for files that are there. iOS and Android call it on a goroutine of its own.
+	// LoadDragFile writes one of DragFiles once the destination asks for it (core.DesktopViewProps.LoadDragFile), nil for files that are there. macOS, Windows, Linux, iOS and Android call it on a goroutine of its own.
 	LoadDragFile *func(ctx context.Context, path string) error
 	// AcceptsValueDrop reports whether the view accepts desktop value drops (core.DesktopViewProps.OnValueDrop != nil). DropValueTypes, when non-nil and non-empty, restricts accepted payload Type names; read it with DropValueTypeList. DropValueActions, when non-zero, restricts accepted DragActions.
 	AcceptsValueDrop bool
@@ -1931,9 +1937,10 @@ type SharedTextLayout interface {
 
 // PreparedText is text a TextEngine shaped.
 type PreparedText interface {
-	// Measure returns the size of the text wrapped at maxWidth (Auto: no
-	// wrapping).
-	Measure(maxWidth Points) Size
+	// Measure returns the size of the text wrapped at maxExtent (Auto: no
+	// wrapping). For horizontal text maxExtent is the wrapping width; for
+	// vertical text it is the wrapping height.
+	Measure(maxExtent Points) Size
 	// Layout returns the text laid out in size, for the main thread to
 	// draw.
 	Layout(size Size) TextLayout

@@ -349,6 +349,15 @@ func writeGradient(w *writer, g *driver.CanvasGradient) {
 	}
 }
 
+// What msgNativeFocus and extNativeFocus carry, as Protocol.java's NATIVE_FOCUS_*.
+const (
+	nativeFocusFocus    = 1
+	nativeFocusBlur     = 2
+	nativeFocusReply    = 0
+	nativeFocusNext     = 1
+	nativeFocusPrevious = 2
+)
+
 // What a msgSurface reports, after the surface's ID, as Protocol.java's SURFACE_*.
 const (
 	// surfaceState is the window's size and place in points, then the environment as msgEnvironment's; the first attaches the tree.
@@ -730,6 +739,8 @@ type writer struct {
 	selectionCount bool
 	// imageSize is set for a runtime that negotiated featImageSize (writeDrawImageFlags).
 	imageSize bool
+	// canvasDither is set for a runtime that negotiated featCanvasDither (writeDrawing).
+	canvasDither bool
 }
 
 func (w *writer) byte(b byte)            { w.buf = append(w.buf, b) }
@@ -852,6 +863,7 @@ func readEnvironmentEighth(r *reader) (driver.Environment, byte) {
 	eighth := readEighthCapabilities(r)
 	env.ClipboardWriteResult = clipboardWriteResultSupported(third, eighth)
 	env.TreeOrder = eighth&capTreeOrder != 0
+	env.SignInWithGoogle = googleSignInSupported(third, eighth)
 	return env, eighth
 }
 
@@ -1107,6 +1119,9 @@ const capTreeOrder = 4
 // capCanvasTextLanguage is the eighth capability byte's bit for a runtime whose CanvasNode, CanvasSplit and CanvasDamage read bit 4 of DrawFillText and DrawStrokeText's flags byte and the trailing language tag, applying it via Paint.setTextLocale (Protocol.CAP_CANVAS_TEXT_LANGUAGE). Older prebuilt runtimes leave it clear so Go omits the language tag and keeps the prior op encoding.
 const capCanvasTextLanguage = 8
 
+// capGoogleSignIn is the eighth capability byte's bit for an embedded runtime with Credential Manager Google ID dependencies on the classpath or an NsgoGoogleSignInBridge registered that reads extGoogleSignIn (Protocol.CAP_GOOGLE_SIGN_IN). Standalone APKs and older prebuilt runtimes leave it clear so Env.CanSignInWithGoogle stays false.
+const capGoogleSignIn = 16
+
 // readEighthCapabilities reads the eighth capability byte appended after the short date pattern; older runtimes stop earlier and read as 0.
 func readEighthCapabilities(r *reader) byte {
 	if len(r.buf) > 0 {
@@ -1118,6 +1133,11 @@ func readEighthCapabilities(r *reader) byte {
 // clipboardWriteResultSupported reports whether a runtime with these third and eighth capability bytes answers extClipboard text writes in msgClipboardReply.
 func clipboardWriteResultSupported(third, eighth byte) bool {
 	return eighth&capClipboardWriteResult != 0 && third&capExtendedMessages != 0
+}
+
+// googleSignInSupported reports whether an embedded runtime with these third and eighth capability bytes handles extGoogleSignIn via Credential Manager or an NsgoGoogleSignInBridge.
+func googleSignInSupported(third, eighth byte) bool {
+	return eighth&capGoogleSignIn != 0 && third&capExtendedMessages != 0
 }
 
 // networkOf reads the network from the environment's second flag byte, or msgNetwork's: bit 8 says it is known, 16 that it is online and 32 expensive.
@@ -1993,12 +2013,15 @@ func writeTextPrepare(w *writer, t *driver.AttributedText, surface uint32) {
 		sp := &t.Spans[i]
 		w.flags(sp.Hidden, sp.LinkOnly())
 	}
-	// A first-line indent and then where lines break follow them only when the text has either, so a runtime that predates them reads every other text unchanged.
-	if t.Style.Indent > 0 || t.Style.LineBreak != 0 {
+	// A first-line indent, where lines break, and writing mode follow only when needed, so a runtime that predates them reads every other text unchanged.
+	if t.Style.Indent > 0 || t.Style.LineBreak != 0 || t.Style.WritingMode != 0 {
 		w.points(max(t.Style.Indent, 0))
 	}
-	if t.Style.LineBreak != 0 {
+	if t.Style.LineBreak != 0 || t.Style.WritingMode != 0 {
 		w.byte(byte(t.Style.LineBreak))
+	}
+	if t.Style.WritingMode != 0 {
+		w.byte(byte(t.Style.WritingMode))
 	}
 	// The surface ID comes after everything else, which a runtime that predates it never reads; the base style's flag says it is there.
 	w.u32(surface)
