@@ -324,7 +324,8 @@ func (g *gpuView) finishWebGPUInit(navGPU, adapter, device, ctx js.Value) {
 		Anisotropy:       true,
 		TimestampQueries: b.timestampQueries,
 		Texture3D:        true,
-		FormatUsages:     b.formatUsages,
+		// WGSL 1.0 has no precise qualifier or finite-math opt-out; PreciseMath stays false.
+		FormatUsages: b.formatUsages,
 	}
 	if df := device.Get("features"); df.Truthy() {
 		features.TextureCompressionBC = df.Call("has", "texture-compression-bc").Bool()
