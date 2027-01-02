@@ -176,7 +176,7 @@ const (
 	msgAssetPacks = 55
 	// msgImageDecodeReply answers extImageDecode: its request ID, an error ("" for none), the image's upright size, then the decoded pixels' width, height and row stride and their premultiplied RGBA rows, none for a probe (imagedecode.go). It comes in bulk fragments when it is longer than one.
 	msgImageDecodeReply = 56
-	// msgDecodersReply answers extDecoders: its request ID, an error ("" for none), then MediaCodecList's decoders, each a name and the MediaCodec types it decodes, then the types ImageDecoder reads (mediasupport.go).
+	// msgDecodersReply answers extDecoders: its request ID, an error ("" for none), then MediaCodecList's decoders, each a name and the MediaCodec types it decodes, then the types ImageDecoder reads, then optional UI/sans-serif/serif/monospace families (mediasupport.go).
 	msgDecodersReply = 57
 	// msgGPUFrameDone answers the done token of an extGPUFrame, a u64, once the GPU has finished the frame or the runtime dropped it, where the runtime negotiated featGPUFrameDone (gpu_runtime.go, GpuView.java).
 	msgGPUFrameDone = 58
@@ -192,6 +192,8 @@ const (
 	msgNetwork = 63
 	// msgGoogleSignInReply answers extGoogleSignIn with JSON carrying a Google ID credential or error (GoogleSignIn.java, googlesignin.go).
 	msgGoogleSignInReply = 64
+	// msgNativeFocus reports focus and blur of a Go NativeFocuser component's view, where the runtime negotiated featNativeFocus (nativefocus.go, NsgoView.java).
+	msgNativeFocus = 65
 )
 
 // Extended Go-to-Java message kinds, the sub-kind byte of a msgExtended message, kept in sync with Protocol.java's EXT_* constants (TestJavaExtendedKindsMatchGo). Each is extName = n, with n from 1 up: 0 is never a kind, so a msgExtended message whose sub-kind was left out is refused rather than read as one.
@@ -266,6 +268,8 @@ const (
 	extServiceItem = 38
 	// extGoogleSignIn sends a Google ID sign-in request as JSON to Credential Manager or an embedded host's NsgoGoogleSignInBridge (googlesignin.go, GoogleSignIn.java), answered by msgGoogleSignInReply.
 	extGoogleSignIn = 39
+	// extNativeFocus answers msgNativeFocus's focus request and carries NativeContext.FocusNext and FocusPrevious, where the runtime negotiated featNativeFocus (nativefocus.go, NsgoView.java).
+	extNativeFocus = 40
 	// extDownload carries a process-wide background download command as JSON, which NsgoEngine hands to BackgroundDownloadService.
 	extDownload = 5
 	// extGPUFrame submits an off-commit 3D GPU frame to GpuView.java, gpu.go's encoding.
@@ -888,6 +892,11 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 				// A pan's start and end carry its bound values as the size.
 				ev.Values, ev.Size = driver.Point{X: ev.Size.Width, Y: ev.Size.Height}, driver.Size{}
 			}
+			if ev.Kind == driver.EventFocus {
+				if nh := natives.Load(); nh != nil && nh.nativeFocused != nil {
+					nh.nativeFocused(s, from, ev.ID)
+				}
+			}
 			if ev.Kind == driver.EventViewDrag && ev.Count != 0 {
 				s.answerViewDrag(target, from, ev.Count, ev)
 			} else if ev.Kind == driver.EventScroll && s.awaitingFrame(from) {
@@ -1078,6 +1087,8 @@ func (s *surface) serve(app engine.App, opts Options, test *testOpen) {
 			s.fileDrags.receive(&r, s.sendDragFileReply)
 		case msgNetwork:
 			s.networkChanged(r.byte())
+		case msgNativeFocus:
+			s.handleNativeFocus(&r)
 		case msgAssetPacks:
 			playPacks.report(payload)
 		case msgGPUEvent:
@@ -2519,6 +2530,7 @@ func (s *surface) mount(v *treeView, b *driver.MountBatch) error {
 			}
 			w.selectionCount = feats&featShownText != 0
 			w.imageSize = feats&featImageSize != 0
+			w.canvasDither = feats&featCanvasDither != 0
 			encodeBatchWithCanvasTextLanguage(w, sent, first, s.scrollTargetCap.Load(), s.panScrollHandoffCap.Load(), s.activeDescendantCap.Load(), s.documentCap.Load(), s.scrollFadingAndPinCap.Load(), s.nativeCheckpointCap.Load(), s.imageStillCap.Load(), s.deviceCredentialCap.Load(), s.headerSearchCap.Load(), feats&featSelectionHighlight != 0, feats&featKeyframeFrameRate != 0, feats&featWheelActivation != 0, feats&featMaskImage != 0, feats&featModalBackPreview != 0, feats&featKeyframeFill != 0, feats&featSoundRegion != 0, feats&featStyleShadow != 0, feats&featClipPath != 0, s.accessibilityCurrentCap.Load(), s.canvasTextLanguageCap.Load(), s.eventIDs.Load(), v.language, requests, nativeItems, shaderItems, canvasesMap)
 		})
 		if err != nil {
