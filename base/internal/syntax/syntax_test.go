@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -365,6 +366,44 @@ func TestLexLinesRecoversFromLexerPanic(t *testing.T) {
 			t.Fatalf("LexLinesContext on cancelled panic = (%+v, %v), want (nil, false)", toks, ok)
 		}
 	})
+}
+
+// Lexing this text takes many seconds, most of them without a token to look at the context at.
+func TestLexLinesContextCancelsBetweenTokens(t *testing.T) {
+	for _, name := range []string{"jungle", "jsonata"} {
+		t.Run(name, func(t *testing.T) {
+			lexer := syntax.Lexer(name)
+			if lexer == nil {
+				t.Fatalf("Lexer(%q) = nil", name)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			done := make(chan bool, 1)
+			go func() {
+				toks, ok := syntax.LexLinesContext(ctx, lexer, []string{strings.Repeat("?", 100_000)}, 0)
+				done <- ok || toks != nil
+			}()
+			select {
+			case kept := <-done:
+				if kept {
+					t.Error("a cancelled LexLinesContext returned tokens or ok=true")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("LexLinesContext went on for 10s after its context ended")
+			}
+		})
+	}
+}
+
+// A lexer that embeds one language in another lexes in Tokenise, which returns what it recovers as an error.
+func TestLexLinesContextCancelsADelegatingLexer(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	language := panickingLexer{cancelOnPanic: cancel}
+	toks, ok := syntax.LexLinesContext(ctx, chroma.DelegatingLexer(syntax.Lexer("html"), language), []string{"func main()"}, 0)
+	if ok || toks != nil {
+		t.Errorf("LexLinesContext = (%v, %v), want (nil, false)", toks, ok)
+	}
 }
 
 func BenchmarkLexLines1000(b *testing.B) {

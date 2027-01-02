@@ -338,8 +338,21 @@ func LexLinesContext(ctx context.Context, lexer chroma.Lexer, lines []string, ma
 			out, ok = make([][]Tok, len(lines)), true
 		}
 	}()
-	it, err := lexer.Tokenise(text, chroma.WithState("root"), chroma.WithEnsureLF(false))
+	options := []chroma.TokeniseOption{chroma.WithState("root"), chroma.WithEnsureLF(false)}
+	if ctx.Done() != nil {
+		// A lexer can try rules for seconds without giving a token, as Jungle's does on a run of question marks, so a cancellation also stops it between two matches, by a panic recovered above.
+		options = append(options, chroma.WithTrace(func(chroma.Trace) {
+			if err := ctx.Err(); err != nil {
+				panic(err)
+			}
+		}))
+	}
+	it, err := lexer.Tokenise(text, options...)
 	if err != nil {
+		// A lexer that delegates to another returns the panic of a cancellation as its error.
+		if ctx.Err() != nil {
+			return nil, false
+		}
 		return out, true
 	}
 	slabSize := tokSlabSize(len(lines))
