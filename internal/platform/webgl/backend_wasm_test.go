@@ -628,3 +628,139 @@ struct Tiny { x: f32, y: f32 }
 		t.Errorf("uboBinds[2] = %+v, want ranged offset 256 padded size 16", m.uboBinds[2])
 	}
 }
+
+func TestWebGL2UntimedFrameClearsPassTimings(t *testing.T) {
+	m := newMockJSWebGL2(t)
+
+	available := true
+	disjoint := false
+	nextQueryID := 1
+	liveQueries := map[int]bool{}
+
+	setFn := func(name string, fn func(args []js.Value) any) {
+		jf := js.FuncOf(func(_ js.Value, args []js.Value) any { return fn(args) })
+		m.funcs = append(m.funcs, jf)
+		m.val.Set(name, jf)
+	}
+	timerExt := js.Global().Get("Object").New()
+	timerExt.Set("TIME_ELAPSED_EXT", int(glTimeElapsedEXT))
+	timerExt.Set("GPU_DISJOINT_EXT", int(glGPUDisjointEXT))
+	setFn("getExtension", func(args []js.Value) any {
+		if args[0].String() == "EXT_disjoint_timer_query_webgl2" {
+			return timerExt
+		}
+		return js.Null()
+	})
+	origGetParam := m.val.Get("getParameter")
+	setFn("getParameter", func(args []js.Value) any {
+		if args[0].Int() == int(glGPUDisjointEXT) {
+			return disjoint
+		}
+		return origGetParam.Invoke(args[0])
+	})
+	setFn("createQuery", func([]js.Value) any {
+		id := nextQueryID
+		nextQueryID++
+		liveQueries[id] = true
+		q := js.Global().Get("Object").New()
+		q.Set("_id", id)
+		return q
+	})
+	setFn("beginQuery", func([]js.Value) any { return nil })
+	setFn("endQuery", func([]js.Value) any { return nil })
+	setFn("deleteQuery", func(args []js.Value) any {
+		if args[0].Truthy() {
+			delete(liveQueries, args[0].Get("_id").Int())
+		}
+		return nil
+	})
+	setFn("getQueryParameter", func(args []js.Value) any {
+		switch uint32(args[1].Int()) {
+		case glQueryResultAvailable:
+			return available
+		case glQueryResult:
+			return float64(500_000) // 500us
+		}
+		return 0
+	})
+
+	var timingEvents [][]driver.GPUPassTiming
+	ctrl := NewController(1)
+	ctrl.Width, ctrl.Height = 8, 8
+	b := New(m.val, ctrl, func(ev *driver.GPUEvent) {
+		if ev.Kind == driver.GPUEventPassTimings {
+			timingEvents = append(timingEvents, ev.PassTimings)
+		}
+	}, Options{Shared: true})
+	defer b.Destroy()
+	ready := b.MarkReady()
+	if ready == nil || !ready.Features.TimestampQueries {
+		t.Fatalf("expected TimestampQueries=true, got %+v", ready)
+	}
+
+	untimedPass := driver.GPUPass{ColorAttachments: []driver.GPUColorAttachment{{LoadOp: driver.GPULoadClear, StoreOp: driver.GPUStoreStore}}}
+	timedPass := func(label string) driver.GPUPass {
+		p := untimedPass
+		p.TimingLabel = label
+		return p
+	}
+
+	// Initial untimed frame emits no timing events.
+	b.Submit(driver.GPUFrame{Passes: []driver.GPUPass{untimedPass}})
+	if len(timingEvents) != 0 {
+		t.Fatalf("initial untimed frame emitted %+v, want none", timingEvents)
+	}
+
+	// Timed frame emits its timings.
+	b.Submit(driver.GPUFrame{Passes: []driver.GPUPass{timedPass("first")}})
+	if len(timingEvents) != 1 || len(timingEvents[0]) != 1 || timingEvents[0][0].Label != "first" {
+		t.Fatalf("after timed frame: timingEvents = %+v, want [[first]]", timingEvents)
+	}
+	timingEvents = nil
+
+	// Ops-only flush preserves timings and emits no event.
+	b.Submit(driver.GPUFrame{Ops: []driver.GPUResourceOp{{Kind: driver.GPUOpCreateBuffer, ID: 1, Buffer: &driver.GPUBufferDesc{Size: 16, Usage: driver.GPUBufferUniform}}}})
+	if len(timingEvents) != 0 {
+		t.Fatalf("ops-only flush emitted %+v, want none", timingEvents)
+	}
+
+	// First untimed frame emits one empty GPUEventPassTimings.
+	b.Submit(driver.GPUFrame{Passes: []driver.GPUPass{untimedPass}})
+	if len(timingEvents) != 1 || len(timingEvents[0]) != 0 {
+		t.Fatalf("after untimed frame: timingEvents = %+v, want [empty]", timingEvents)
+	}
+	timingEvents = nil
+
+	// Second consecutive untimed frame emits no redundant empty event.
+	b.Submit(driver.GPUFrame{Passes: []driver.GPUPass{untimedPass}})
+	if len(timingEvents) != 0 {
+		t.Fatalf("second untimed frame emitted %+v, want none", timingEvents)
+	}
+
+	// Pipelined timed -> untimed -> timed while queries are not ready yet drains in FIFO order once ready.
+	available = false
+	b.Submit(driver.GPUFrame{Passes: []driver.GPUPass{timedPass("p1")}})
+	b.Submit(driver.GPUFrame{Passes: []driver.GPUPass{untimedPass}})
+	b.Submit(driver.GPUFrame{Passes: []driver.GPUPass{timedPass("p3")}})
+	if len(timingEvents) != 0 {
+		t.Fatalf("before queries ready: timingEvents = %+v, want none", timingEvents)
+	}
+
+	available = true
+	b.pollTimings()
+	if len(timingEvents) != 3 {
+		t.Fatalf("pipelined timingEvents len = %d (%+v), want 3", len(timingEvents), timingEvents)
+	}
+	if len(timingEvents[0]) != 1 || timingEvents[0][0].Label != "p1" {
+		t.Errorf("timingEvents[0] = %+v, want [p1]", timingEvents[0])
+	}
+	if len(timingEvents[1]) != 0 {
+		t.Errorf("timingEvents[1] = %+v, want empty clear", timingEvents[1])
+	}
+	if len(timingEvents[2]) != 1 || timingEvents[2][0].Label != "p3" {
+		t.Errorf("timingEvents[2] = %+v, want [p3]", timingEvents[2])
+	}
+	if len(liveQueries) != 0 {
+		t.Fatalf("leaked %d WebGL2 queries", len(liveQueries))
+	}
+}

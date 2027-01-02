@@ -124,6 +124,8 @@ type gpuRender struct {
 	last                 objc.ID // the command buffer committed last
 	timestampCounterSet  objc.ID
 	calCPU, calGPU       uint64
+	hasPassTimings       bool
+	lastTimingDone       chan struct{}
 	samplePoolMu         sync.Mutex
 	samplePool           []metalSampleBuf
 	samplePoolClosed     bool
@@ -853,6 +855,8 @@ func (r *gpuRender) releaseResources(closing bool) {
 	}
 	r.surface, r.msaa, r.depth = nil, nil, nil
 	r.freshColor, r.freshDepth = true, true
+	r.hasPassTimings = false
+	r.lastTimingDone = nil
 	if r.queue != 0 {
 		r.queue.Send(selRelease)
 		r.queue = 0
@@ -2099,9 +2103,23 @@ func (r *gpuRender) run(frame driver.GPUFrame) {
 		r.presentWith(frame.PresentMode)
 		r.present(f)
 	}
+	hasTimed := f.sampleBuf.buf != 0 && len(f.timedPasses) > 0
+	clearTimings := false
+	if r.timestampCounterSet != 0 && frame.PublishesPassTimings() {
+		if hasTimed {
+			r.hasPassTimings = true
+		} else if r.hasPassTimings {
+			r.hasPassTimings = false
+			clearTimings = true
+		}
+	}
+	if clearTimings && f.cb == 0 {
+		// Order the clear behind any in-flight timed command buffer on this queue.
+		_ = f.commandBuffer()
+	}
 	ok := true
 	if f.cb != 0 {
-		r.commit(f.cb, frame.OnComplete, f.sampleBuf, f.timedPasses, f.stagingChunks)
+		r.commit(f.cb, frame.OnComplete, f.sampleBuf, f.timedPasses, clearTimings, f.stagingChunks)
 		if len(f.readbacks) > 0 {
 			f.cb.Send(sel("waitUntilCompleted"))
 			ok = f.cb.Send(sel("status")) == mtlCommandBufferStatusCompleted
@@ -2109,6 +2127,15 @@ func (r *gpuRender) run(frame driver.GPUFrame) {
 	} else {
 		r.releaseSampleBuffer(f.sampleBuf)
 		r.releaseStagingChunks(f.stagingChunks)
+		if clearTimings {
+			if r.lastTimingDone != nil {
+				<-r.lastTimingDone
+				r.lastTimingDone = nil
+			}
+			if r.emit != nil {
+				r.emit(&driver.GPUEvent{Kind: driver.GPUEventPassTimings, Generation: r.generation.Load()})
+			}
+		}
 		// Nothing reached the GPU, so the frame is done already.
 		completeFrame(frame)
 	}
@@ -3237,7 +3264,7 @@ func (r *gpuRender) handleCommandBufferError(gen uint32, devGen uint64, errCode 
 }
 
 // commit commits cb, reporting any GPU failure or pass timings once the GPU finishes it, and runs done, when set, afterwards.
-func (r *gpuRender) commit(cb objc.ID, done func(), sampleBuf metalSampleBuf, timedPasses []gpuTimedPass, stagingChunks []metalStagingChunk) {
+func (r *gpuRender) commit(cb objc.ID, done func(), sampleBuf metalSampleBuf, timedPasses []gpuTimedPass, clearTimings bool, stagingChunks []metalStagingChunk) {
 	if len(timedPasses) == 0 && sampleBuf.buf != 0 {
 		r.releaseSampleBuffer(sampleBuf)
 		sampleBuf = metalSampleBuf{}
@@ -3254,6 +3281,20 @@ func (r *gpuRender) commit(cb objc.ID, done func(), sampleBuf metalSampleBuf, ti
 		}
 		return
 	}
+	if r.lastTimingDone != nil {
+		select {
+		case <-r.lastTimingDone:
+			r.lastTimingDone = nil
+		default:
+		}
+	}
+	hasTimed := sampleBuf.buf != 0 && len(timedPasses) > 0
+	var prevTiming, nextTiming chan struct{}
+	if hasTimed || clearTimings {
+		prevTiming = r.lastTimingDone
+		nextTiming = make(chan struct{})
+		r.lastTimingDone = nextTiming
+	}
 	cb.Send(selRetain)
 	gen, devGen, emit := r.generation.Load(), r.deviceGen, r.emit
 	dev := r.device
@@ -3263,6 +3304,9 @@ func (r *gpuRender) commit(cb objc.ID, done func(), sampleBuf metalSampleBuf, ti
 	baseCPU, baseGPU := r.calCPU, r.calGPU
 	r.inflight.Add(1)
 	finish := sync.OnceFunc(func() {
+		if nextTiming != nil {
+			close(nextTiming)
+		}
 		if dev != 0 {
 			dev.Send(selRelease)
 		}
@@ -3289,14 +3333,21 @@ func (r *gpuRender) commit(cb objc.ID, done func(), sampleBuf metalSampleBuf, ti
 			r.handleCommandBufferError(gen, devGen, errCode, errorText(err))
 			return
 		}
-		if status == mtlCommandBufferStatusCompleted && sampleBuf.buf != 0 && len(timedPasses) > 0 {
-			var timings []driver.GPUPassTiming
-			WithPool(func() {
-				nowCPU, nowGPU := sampleMetalTimestampsFor(dev)
-				timings = resolveMetalPassTimings(sampleBuf, timedPasses, baseCPU, baseGPU, nowCPU, nowGPU)
-			})
-			if len(timings) > 0 && emit != nil {
-				emit(&driver.GPUEvent{Kind: driver.GPUEventPassTimings, Generation: gen, PassTimings: timings})
+		if status == mtlCommandBufferStatusCompleted && (hasTimed || clearTimings) {
+			if prevTiming != nil {
+				<-prevTiming
+			}
+			if hasTimed {
+				var timings []driver.GPUPassTiming
+				WithPool(func() {
+					nowCPU, nowGPU := sampleMetalTimestampsFor(dev)
+					timings = resolveMetalPassTimings(sampleBuf, timedPasses, baseCPU, baseGPU, nowCPU, nowGPU)
+				})
+				if len(timings) > 0 && emit != nil {
+					emit(&driver.GPUEvent{Kind: driver.GPUEventPassTimings, Generation: gen, PassTimings: timings})
+				}
+			} else if clearTimings && emit != nil {
+				emit(&driver.GPUEvent{Kind: driver.GPUEventPassTimings, Generation: gen})
 			}
 		}
 	}, finish)

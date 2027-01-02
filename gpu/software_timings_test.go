@@ -353,9 +353,11 @@ func TestHeadlessViewUntimedFrameClearsPassTimings(t *testing.T) {
 	app.Advance(16 * time.Millisecond)
 	app.Advance(16 * time.Millisecond)
 	app.Advance(16 * time.Millisecond)
+	app.Advance(16 * time.Millisecond)
+	app.Advance(16 * time.Millisecond)
 
-	if len(seenByFrame) < 4 {
-		t.Fatalf("recorded %d frames, want at least 4", len(seenByFrame))
+	if len(seenByFrame) < 6 {
+		t.Fatalf("recorded %d frames, want at least 6", len(seenByFrame))
 	}
 	if len(seenByFrame[0]) != 0 {
 		t.Errorf("frame 1 saw %v, want empty", seenByFrame[0])
@@ -368,6 +370,12 @@ func TestHeadlessViewUntimedFrameClearsPassTimings(t *testing.T) {
 	}
 	if !slices.Equal(seenByFrame[3], []string{"third"}) {
 		t.Errorf("frame 4 saw %v, want [third]", seenByFrame[3])
+	}
+	if len(seenByFrame[4]) != 0 {
+		t.Errorf("frame 5 saw %v after untimed frame 4, want empty", seenByFrame[4])
+	}
+	if len(seenByFrame[5]) != 0 {
+		t.Errorf("frame 6 saw %v after consecutive untimed frame 5, want empty", seenByFrame[5])
 	}
 	// OnPassTimings should fire only for timed frames (1 and 3), not untimed frames.
 	if callbackCount != 2 {

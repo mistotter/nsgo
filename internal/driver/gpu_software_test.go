@@ -757,6 +757,12 @@ func TestGPUSoftwarePassTimingHandler(t *testing.T) {
 				t.Fatalf("after untimed: LastPassTimings = %+v, want empty", got)
 			}
 
+			// A consecutive untimed frame must keep timings empty without a redundant publication.
+			submit("")
+			if got := dev.LastPassTimings(); len(got) != 0 {
+				t.Fatalf("after second untimed: LastPassTimings = %+v, want empty", got)
+			}
+
 			// Differently labeled timed frame replaces timings.
 			submit("second")
 			if got := dev.LastPassTimings(); len(got) != 1 || got[0].Label != "second" {
@@ -778,5 +784,25 @@ func TestGPUSoftwarePassTimingHandler(t *testing.T) {
 				t.Errorf("published[2] = %+v, want [second]", published[2])
 			}
 		})
+	}
+}
+
+func TestGPUFramePublishesPassTimings(t *testing.T) {
+	if (GPUFrame{Ops: []GPUResourceOp{{Kind: GPUOpReadTexture}}}).PublishesPassTimings() {
+		t.Fatal("ops-only frame must not publish pass timings")
+	}
+	for _, tc := range []struct {
+		name  string
+		frame GPUFrame
+	}{
+		{"present", GPUFrame{Present: true}},
+		{"fence", GPUFrame{FenceID: 1}},
+		{"passes", GPUFrame{Passes: []GPUPass{{}}}},
+		{"copies", GPUFrame{Copies: []GPUCopyOp{{}}}},
+		{"accel", GPUFrame{AccelOps: []GPUAccelOp{{}}}},
+	} {
+		if !tc.frame.PublishesPassTimings() {
+			t.Errorf("%s frame should publish pass timings", tc.name)
+		}
 	}
 }

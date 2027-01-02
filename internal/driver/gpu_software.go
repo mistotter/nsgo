@@ -885,11 +885,14 @@ func (d *GPUSoftwareDevice) execFrame(frame GPUFrame, pipelined bool) ([]GPUSoft
 		}
 	}
 	d.compiling.Wait()
-	publishTimings := frame.Present || frame.FenceID != 0 || len(frame.Passes) > 0 || len(frame.Copies) > 0 || len(frame.AccelOps) > 0
+	publishTimings := frame.PublishesPassTimings()
 	var onPassTimings func([]GPUPassTiming)
 	if publishTimings {
+		hadTimings := len(d.lastTimings) > 0
 		d.lastTimings = timings
-		onPassTimings = d.onPassTimings
+		if len(timings) > 0 || hadTimings {
+			onPassTimings = d.onPassTimings
+		}
 	}
 	d.mu.Unlock()
 	if onPassTimings != nil {

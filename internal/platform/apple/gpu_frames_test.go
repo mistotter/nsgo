@@ -218,7 +218,7 @@ func TestGPURenderCloseAndDroppedFramesAlwaysComplete(t *testing.T) {
 	t.Run("commit_zero_command_buffer_completes", func(t *testing.T) {
 		r := &gpuRender{}
 		var completed atomic.Int32
-		r.commit(0, func() { completed.Add(1) }, metalSampleBuf{}, nil, nil)
+		r.commit(0, func() { completed.Add(1) }, metalSampleBuf{}, nil, false, nil)
 		if got := completed.Load(); got != 1 {
 			t.Fatalf("commit(0) completed %d times, want 1", got)
 		}

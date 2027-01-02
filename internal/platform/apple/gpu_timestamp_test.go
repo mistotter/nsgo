@@ -202,3 +202,102 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 		t.Errorf("heavy-pass duration (%v) should exceed light-pass duration (%v)", got[1].Duration, got[0].Duration)
 	}
 }
+
+func TestMetalUntimedFrameClearsPassTimingsRealGPU(t *testing.T) {
+	if !GPUSupported() {
+		t.Skip("Metal unavailable")
+	}
+	events := make(chan *driver.GPUEvent, 64)
+	h, err := newGPUHeadless(driver.GPUViewConfig{ColorFormat: driver.GPUFormatRGBA8Unorm, SampleCount: 1}, 16, 16, func(ev *driver.GPUEvent) {
+		events <- ev
+	})
+	if err != nil {
+		t.Skipf("headless Metal unavailable: %v", err)
+	}
+	defer h.Release()
+
+	ready := h.Ready()
+	if !ready.Features.TimestampQueries {
+		t.Skip("Metal device does not support stage-boundary timestamp queries")
+	}
+
+	drainTimings := func() [][]driver.GPUPassTiming {
+		var out [][]driver.GPUPassTiming
+		for len(events) > 0 {
+			ev := <-events
+			if ev.Kind == driver.GPUEventError {
+				t.Fatalf("GPU error %d: %s", ev.ErrorCode, ev.Message)
+			}
+			if ev.Kind == driver.GPUEventPassTimings {
+				out = append(out, ev.PassTimings)
+			}
+		}
+		return out
+	}
+
+	untimedPass := driver.GPUPass{
+		ColorAttachments: []driver.GPUColorAttachment{{LoadOp: driver.GPULoadClear, StoreOp: driver.GPUStoreStore}},
+	}
+	timedPass := func(label string) driver.GPUPass {
+		p := untimedPass
+		p.TimingLabel = label
+		return p
+	}
+
+	// Initial untimed frame emits no GPUEventPassTimings.
+	h.Submit(driver.GPUFrame{Generation: ready.Generation, Passes: []driver.GPUPass{untimedPass}})
+	h.Wait()
+	if got := drainTimings(); len(got) != 0 {
+		t.Fatalf("initial untimed frame emitted %+v, want none", got)
+	}
+
+	// Timed frame emits its timings.
+	h.Submit(driver.GPUFrame{Generation: ready.Generation, Passes: []driver.GPUPass{timedPass("first")}})
+	h.Wait()
+	if got := drainTimings(); len(got) != 1 || len(got[0]) != 1 || got[0][0].Label != "first" {
+		t.Fatalf("after timed frame: emitted %+v, want [[first]]", got)
+	}
+
+	// Ops-only flush (ReadTexture on surface) must not clear PassTimings.
+	h.Submit(driver.GPUFrame{
+		Generation: ready.Generation,
+		Ops:        []driver.GPUResourceOp{{Kind: driver.GPUOpReadTexture, ReadbackID: 1, ReadbackSurface: true}},
+	})
+	h.Wait()
+	if got := drainTimings(); len(got) != 0 {
+		t.Fatalf("ops-only flush emitted %+v, want none", got)
+	}
+
+	// Untimed frame emits exactly one empty GPUEventPassTimings.
+	h.Submit(driver.GPUFrame{Generation: ready.Generation, Passes: []driver.GPUPass{untimedPass}})
+	h.Wait()
+	if got := drainTimings(); len(got) != 1 || len(got[0]) != 0 {
+		t.Fatalf("after untimed frame: emitted %+v, want [empty]", got)
+	}
+
+	// Consecutive untimed frame emits no redundant empty event.
+	h.Submit(driver.GPUFrame{Generation: ready.Generation, Passes: []driver.GPUPass{untimedPass}})
+	h.Wait()
+	if got := drainTimings(); len(got) != 0 {
+		t.Fatalf("second untimed frame emitted %+v, want none", got)
+	}
+
+	// Pipelined timed -> untimed -> timed back-to-back without waiting delivers in strict FIFO order.
+	h.Submit(driver.GPUFrame{Generation: ready.Generation, Passes: []driver.GPUPass{timedPass("p1")}})
+	h.Submit(driver.GPUFrame{Generation: ready.Generation, Passes: []driver.GPUPass{untimedPass}})
+	h.Submit(driver.GPUFrame{Generation: ready.Generation, Passes: []driver.GPUPass{timedPass("p3")}})
+	h.Wait()
+	got := drainTimings()
+	if len(got) != 3 {
+		t.Fatalf("pipelined emitted %d timing events (%+v), want 3", len(got), got)
+	}
+	if len(got[0]) != 1 || got[0][0].Label != "p1" {
+		t.Errorf("got[0] = %+v, want [p1]", got[0])
+	}
+	if len(got[1]) != 0 {
+		t.Errorf("got[1] = %+v, want empty clear", got[1])
+	}
+	if len(got[2]) != 1 || got[2][0].Label != "p3" {
+		t.Errorf("got[2] = %+v, want [p3]", got[2])
+	}
+}

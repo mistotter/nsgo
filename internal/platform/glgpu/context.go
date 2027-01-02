@@ -375,6 +375,7 @@ type glPendingTimingPass struct {
 
 type glPendingTimingFrame struct {
 	passes []glPendingTimingPass
+	clear  bool
 }
 
 type glGPUBuffer struct {
@@ -523,6 +524,7 @@ type glGPUContext struct {
 	surfaceBlitFlipLoc  int32
 
 	hasDisjoint      bool
+	hasPassTimings   bool
 	pendingTimings   []glPendingTimingFrame
 	completedTimings [][]driver.GPUPassTiming
 }
@@ -848,6 +850,7 @@ func (c *glGPUContext) destroyAll() {
 	}
 	c.pendingTimings = nil
 	c.completedTimings = nil
+	c.hasPassTimings = false
 	c.lastOffscreenColors = 0
 }
 
@@ -862,6 +865,20 @@ func (c *glGPUContext) drainTimings(force bool) [][]driver.GPUPassTiming {
 	return out
 }
 
+func (c *glGPUContext) enqueueTimingFrame(tf glPendingTimingFrame, timer glTimerAPI) {
+	if len(c.pendingTimings) >= glMaxPendingTimingFrames {
+		if timer != nil {
+			for _, p := range c.pendingTimings[0].passes {
+				timer.DeleteQuery(p.glQuery)
+			}
+		}
+		copy(c.pendingTimings, c.pendingTimings[1:])
+		c.pendingTimings[len(c.pendingTimings)-1] = tf
+	} else {
+		c.pendingTimings = append(c.pendingTimings, tf)
+	}
+}
+
 func (c *glGPUContext) pollTimings(force bool) {
 	if c == nil || len(c.pendingTimings) == 0 {
 		return
@@ -874,6 +891,11 @@ func (c *glGPUContext) pollTimings(force bool) {
 	consumed := 0
 	var disjoint bool
 	for _, pf := range c.pendingTimings {
+		if pf.clear {
+			consumed++
+			c.completedTimings = append(c.completedTimings, nil)
+			continue
+		}
 		if !force {
 			ready := true
 			for _, p := range pf.passes {
@@ -1015,17 +1037,11 @@ func (c *glGPUContext) executeFrameResolved(frame driver.GPUFrame, msaa *glSwapc
 		}
 	}
 	if len(timedFrame) > 0 {
-		if len(c.pendingTimings) >= glMaxPendingTimingFrames {
-			if timer != nil {
-				for _, p := range c.pendingTimings[0].passes {
-					timer.DeleteQuery(p.glQuery)
-				}
-			}
-			copy(c.pendingTimings, c.pendingTimings[1:])
-			c.pendingTimings[len(c.pendingTimings)-1] = glPendingTimingFrame{passes: timedFrame}
-		} else {
-			c.pendingTimings = append(c.pendingTimings, glPendingTimingFrame{passes: timedFrame})
-		}
+		c.hasPassTimings = true
+		c.enqueueTimingFrame(glPendingTimingFrame{passes: timedFrame}, timer)
+	} else if c.features.TimestampQueries && c.hasPassTimings && frame.PublishesPassTimings() {
+		c.hasPassTimings = false
+		c.enqueueTimingFrame(glPendingTimingFrame{clear: true}, timer)
 	}
 	// Each pass answered for itself, copies before it included.
 	unchecked := copyIdx < len(frame.Copies) || len(pendingRead) > 0

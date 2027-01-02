@@ -141,6 +141,7 @@ type gl2TimingPass struct {
 type gl2TimingFrame struct {
 	generation uint32
 	passes     []gl2TimingPass
+	clear      bool
 }
 
 // Backend runs a KindGPU view's frames on a WebGL 2 context. It draws a frame's swapchain passes into Options.Target, the context's own drawing buffer when that is null, and reports to the view through the controller and emit.
@@ -164,6 +165,7 @@ type Backend struct {
 	maxAniso           float64
 	timerExt           js.Value
 	hasTimerQueries    bool
+	hasPassTimings     bool
 	timeElapsedEnum    int
 	gpuDisjointEnum    int
 	pendingTimings     []gl2TimingFrame
@@ -276,6 +278,7 @@ func (b *Backend) ContextLost() *driver.GPUEvent {
 	}
 	b.cancelTimingPoll()
 	b.pendingTimings = nil
+	b.hasPassTimings = false
 	b.hasTimerQueries = false
 	b.timerExt = js.Undefined()
 	b.clearGLObjectMaps()
@@ -853,19 +856,12 @@ func (b *Backend) Submit(frame driver.GPUFrame) {
 		}
 	}
 	if len(timedPasses) > 0 {
-		tf := gl2TimingFrame{generation: b.ctrl.Generation, passes: timedPasses}
-		if len(b.pendingTimings) >= gl2MaxPendingTimingFrames {
-			for _, p := range b.pendingTimings[0].passes {
-				if p.query.Truthy() {
-					b.gl.Call("deleteQuery", p.query)
-				}
-			}
-			copy(b.pendingTimings, b.pendingTimings[1:])
-			b.pendingTimings[len(b.pendingTimings)-1] = tf
-		} else {
-			b.pendingTimings = append(b.pendingTimings, tf)
-		}
+		b.hasPassTimings = true
+		b.enqueueTimingFrame(gl2TimingFrame{generation: b.ctrl.Generation, passes: timedPasses})
 		b.scheduleTimingPoll()
+	} else if b.hasTimerQueries && b.hasPassTimings && frame.PublishesPassTimings() {
+		b.hasPassTimings = false
+		b.enqueueTimingFrame(gl2TimingFrame{generation: b.ctrl.Generation, clear: true})
 	}
 	for ; copyIdx < len(frame.Copies); copyIdx++ {
 		b.execCopy(frame.Copies[copyIdx])
@@ -873,6 +869,21 @@ func (b *Backend) Submit(frame driver.GPUFrame) {
 	b.resolveMSAA()
 	for _, rb := range readbacks {
 		b.execReadTexture(rb)
+	}
+	b.pollTimings()
+}
+
+func (b *Backend) enqueueTimingFrame(tf gl2TimingFrame) {
+	if len(b.pendingTimings) >= gl2MaxPendingTimingFrames {
+		for _, p := range b.pendingTimings[0].passes {
+			if p.query.Truthy() {
+				b.gl.Call("deleteQuery", p.query)
+			}
+		}
+		copy(b.pendingTimings, b.pendingTimings[1:])
+		b.pendingTimings[len(b.pendingTimings)-1] = tf
+	} else {
+		b.pendingTimings = append(b.pendingTimings, tf)
 	}
 }
 
@@ -913,6 +924,14 @@ func (b *Backend) pollTimings() {
 	consumed := 0
 	var disjoint bool
 	for _, tf := range b.pendingTimings {
+		if tf.clear {
+			consumed++
+			b.report(&driver.GPUEvent{
+				Kind:       driver.GPUEventPassTimings,
+				Generation: tf.generation,
+			})
+			continue
+		}
 		ready := true
 		for _, p := range tf.passes {
 			if !b.gl.Call("getQueryParameter", p.query, int(glQueryResultAvailable)).Bool() {
@@ -2323,6 +2342,7 @@ func (b *Backend) Destroy() {
 			}
 		}
 		b.pendingTimings = nil
+		b.hasPassTimings = false
 		for id, buf := range b.buffers {
 			gl.Call("deleteBuffer", buf.glBuf)
 			delete(b.buffers, id)

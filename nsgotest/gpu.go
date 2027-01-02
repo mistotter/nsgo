@@ -142,16 +142,17 @@ type GPUFrameRecord struct {
 }
 
 type gpuViewState struct {
-	id         driver.NodeID
-	cfg        driver.GPUViewConfig
-	generation uint32
-	ready      bool
-	lost       bool
-	overrideW  int
-	overrideH  int
-	sdrWhite   float32 // SetGPUSDRWhiteScale's, 0 for the app's
-	soft       *driver.GPUSoftwareDevice
-	frames     []GPUFrameRecord
+	id             driver.NodeID
+	cfg            driver.GPUViewConfig
+	generation     uint32
+	ready          bool
+	lost           bool
+	hasPassTimings bool
+	overrideW      int
+	overrideH      int
+	sdrWhite       float32 // SetGPUSDRWhiteScale's, 0 for the app's
+	soft           *driver.GPUSoftwareDevice
+	frames         []GPUFrameRecord
 }
 
 func (a *App) ensureGPUState(id driver.NodeID) *gpuViewState {
@@ -399,16 +400,30 @@ func (a *App) submitGPU(frame driver.GPUFrame) {
 			},
 		})
 	}
-	if frame.Present || frame.FenceID != 0 || len(frame.Passes) > 0 || len(frame.Copies) > 0 || len(frame.AccelOps) > 0 {
-		owner.post(driver.Event{
-			Kind: driver.EventGPU,
-			ID:   frame.ViewID,
-			Data: &driver.GPUEvent{
-				Kind:        driver.GPUEventPassTimings,
-				Generation:  st.generation,
-				PassTimings: st.soft.LastPassTimings(),
-			},
-		})
+	if frame.PublishesPassTimings() {
+		timings := st.soft.LastPassTimings()
+		if len(timings) > 0 {
+			st.hasPassTimings = true
+			owner.post(driver.Event{
+				Kind: driver.EventGPU,
+				ID:   frame.ViewID,
+				Data: &driver.GPUEvent{
+					Kind:        driver.GPUEventPassTimings,
+					Generation:  st.generation,
+					PassTimings: timings,
+				},
+			})
+		} else if st.hasPassTimings {
+			st.hasPassTimings = false
+			owner.post(driver.Event{
+				Kind: driver.EventGPU,
+				ID:   frame.ViewID,
+				Data: &driver.GPUEvent{
+					Kind:       driver.GPUEventPassTimings,
+					Generation: st.generation,
+				},
+			})
+		}
 	}
 }
 
@@ -537,6 +552,7 @@ func (a *App) TriggerGPUDeviceLostWithReason(selector string, reason GPUDeviceLo
 	}
 	st.lost = true
 	st.ready = false
+	st.hasPassTimings = false
 	a.post(driver.Event{
 		Kind: driver.EventGPU,
 		ID:   v.ID,
@@ -565,6 +581,7 @@ func (a *App) RestoreGPUDevice(selector string) {
 	}
 	st.lost = false
 	st.ready = true
+	st.hasPassTimings = false
 	st.generation++
 	st.soft = a.newGPUDevice(w, h, st.cfg)
 	surfFmt, surfCS := resolveTestSurface(st.cfg)

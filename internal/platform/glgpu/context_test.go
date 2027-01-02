@@ -2007,6 +2007,76 @@ func TestGLGPUTimestampQueries(t *testing.T) {
 	}
 }
 
+func TestGLGPUUntimedFrameClearsPassTimings(t *testing.T) {
+	gl := newMockTimerGL(true, true)
+	gl.available = true
+	ctx := newGLGPUContext(gl, true, 1, driver.DefaultGPULimits(), driver.GPUFeatures{})
+	defer ctx.destroyAll()
+
+	untimedPass := driver.GPUPass{ColorAttachments: []driver.GPUColorAttachment{{LoadOp: driver.GPULoadClear, StoreOp: driver.GPUStoreStore}}}
+	timedPass := func(label string) driver.GPUPass {
+		p := untimedPass
+		p.TimingLabel = label
+		return p
+	}
+
+	// Initial untimed frame emits no timing batches.
+	ctx.executeFrame(driver.GPUFrame{Passes: []driver.GPUPass{untimedPass}}, 1, 16, 16)
+	if batches := ctx.drainTimings(false); len(batches) != 0 {
+		t.Fatalf("initial untimed frame emitted %+v, want none", batches)
+	}
+
+	// Timed frame emits its batch.
+	ctx.executeFrame(driver.GPUFrame{Passes: []driver.GPUPass{timedPass("first")}}, 1, 16, 16)
+	batches := ctx.drainTimings(false)
+	if len(batches) != 1 || len(batches[0]) != 1 || batches[0][0].Label != "first" {
+		t.Fatalf("after timed frame: batches = %+v, want [[first]]", batches)
+	}
+
+	// Ops-only flush must not emit a clear batch.
+	ctx.executeFrame(driver.GPUFrame{Ops: []driver.GPUResourceOp{{Kind: driver.GPUOpCreateBuffer, ID: 1, Buffer: &driver.GPUBufferDesc{Size: 16, Usage: driver.GPUBufferUniform}}}}, 1, 16, 16)
+	if batches := ctx.drainTimings(false); len(batches) != 0 {
+		t.Fatalf("ops-only flush emitted %+v, want none", batches)
+	}
+
+	// First untimed frame emits exactly one empty batch to clear PassTimings.
+	ctx.executeFrame(driver.GPUFrame{Passes: []driver.GPUPass{untimedPass}}, 1, 16, 16)
+	batches = ctx.drainTimings(false)
+	if len(batches) != 1 || len(batches[0]) != 0 {
+		t.Fatalf("after untimed frame: batches = %+v, want [empty]", batches)
+	}
+
+	// Second consecutive untimed frame emits no redundant empty batch.
+	ctx.executeFrame(driver.GPUFrame{Passes: []driver.GPUPass{untimedPass}}, 1, 16, 16)
+	if batches := ctx.drainTimings(false); len(batches) != 0 {
+		t.Fatalf("second untimed frame emitted %+v, want none", batches)
+	}
+
+	// Pipelined timed -> untimed -> timed while queries are not ready yet must drain in strict FIFO order.
+	gl.available = false
+	ctx.executeFrame(driver.GPUFrame{Passes: []driver.GPUPass{timedPass("p1")}}, 1, 16, 16)
+	ctx.executeFrame(driver.GPUFrame{Passes: []driver.GPUPass{untimedPass}}, 1, 16, 16)
+	ctx.executeFrame(driver.GPUFrame{Passes: []driver.GPUPass{timedPass("p3")}}, 1, 16, 16)
+	if batches := ctx.drainTimings(false); len(batches) != 0 {
+		t.Fatalf("before queries ready: batches = %+v, want none", batches)
+	}
+
+	gl.available = true
+	batches = ctx.drainTimings(false)
+	if len(batches) != 3 {
+		t.Fatalf("pipelined batches len = %d (%+v), want 3", len(batches), batches)
+	}
+	if len(batches[0]) != 1 || batches[0][0].Label != "p1" {
+		t.Errorf("batches[0] = %+v, want [p1]", batches[0])
+	}
+	if len(batches[1]) != 0 {
+		t.Errorf("batches[1] = %+v, want empty clear batch", batches[1])
+	}
+	if len(batches[2]) != 1 || batches[2][0].Label != "p3" {
+		t.Errorf("batches[2] = %+v, want [p3]", batches[2])
+	}
+}
+
 func TestGLGPUCompressedTextureFormatsAndUpload(t *testing.T) {
 	gl := newMockGL()
 	ctx := newGLGPUContext(gl, true, 1, driver.DefaultGPULimits(), driver.GPUFeatures{
