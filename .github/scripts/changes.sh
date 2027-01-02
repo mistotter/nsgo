@@ -67,7 +67,7 @@ apple_own=false
 while IFS= read -r path; do
   case "$path" in
     internal/platform/macos/* | internal/platform/ios/* | internal/platform/apple/* | internal/platform/applelog/* | internal/platform/tvos/* | internal/platform/watchos/* | internal/platform/objcblock/* | \
-      internal/purego/* | cmd/nsgo/ios* | cmd/nsgo/macos* | cmd/nsgo/apple* | cmd/nsgo/watch* | cmd/nsgo/widget* | cmd/nsgo/storekit* | cmd/nsgo/notarize* | cmd/nsgo/sign* | \
+      internal/purego/* | cmd/nsgo/ios* | cmd/nsgo/macos* | cmd/nsgo/apple* | cmd/nsgo/watch* | cmd/nsgo/widget* | cmd/nsgo/storekit* | cmd/nsgo/notarize* | cmd/nsgo/sign* | cmd/nsgo/codesign/* | cmd/nsgo/macpkg/* | \
       *_darwin.go | *_darwin_*.go | *_ios.go | *_ios_*.go | *.swift | *.m | go.mod | go.sum | .github/workflows/apple*)
       echo "$path is Apple's own code, so the pull request tests it on a Mac."
       apple_own=true

@@ -58,6 +58,11 @@ jobs:
           "$NSGO" test -run '^TestOnMainExitPropagation$' ./internal/platform/macos -- -race
           "$NSGO" test -env NSGO_TEST_UNIFIED_LOG=1 ./internal/platform/applelog
           "$NSGO" test ./internal/platform/macos -- -tags=nsgotest -skip '^(TestAccessoryWindowFullScreenNative|TestChildWindowFollowsParent|TestInputMethodCommitAndSinkCandidates|TestBackdropColorFiltersChangeWhatIsBehind|TestPanelsRemainVisibleWithoutAnOnscreenOwnerNative|TestOverlayShowsPastItsWindow|TestOverlayPanelTopNearMenuBarPress|TestCoveredWindowDoesNotHoverOnBackgroundRepick|TestHoverReturnsAsOverlayPanelCloses)$'
+      - name: Compare signatures and packages with Apple's tools
+        # Every system signs and packages Apple's targets in Go; only a Mac has the tools whose output these tests compare that with, and elsewhere they skip.
+        run: |
+          "$NSGO" test ./cmd/nsgo/codesign ./cmd/nsgo/macpkg
+          "$NSGO" test -run '^TestReadProductbuildPackage$' ./cmd/nsgo
       - name: Test native macOS web views
         run: |
           "$NSGO" test -target macos ./internal/testhost/testdata/websource
