@@ -123,7 +123,7 @@ func TestSwapBundlesExchangesThemAtomically(t *testing.T) {
 	}
 }
 
-// The helper, this test binary started in its apply mode, waits for the app to exit, swaps the staged bundle's Contents in place while keeping the .app directory, and removes the old one.
+// The helper, this test binary started in its apply mode, waits for the app to exit, swaps the staged bundle's Contents in place while keeping the .app directory, and keeps the previous bundle in the rollback folder until the new version confirms startup.
 func TestUpdateHelperSwapsOnceTheAppExited(t *testing.T) {
 	dir := t.TempDir()
 	bundle := signedApp(t, dir, "dev.nsgo.hello", "old")
@@ -164,6 +164,9 @@ func TestUpdateHelperSwapsOnceTheAppExited(t *testing.T) {
 	}
 	if has(stage) {
 		t.Fatal("the old bundle stayed staged")
+	}
+	if !marked(filepath.Join(rollbackDir(bundle), "Hello.app"), "old") || !has(pendingMarkerPath(rollbackDir(bundle))) {
+		t.Fatal("the previous bundle and pending marker were not kept for rollback")
 	}
 	if out, err := exec.Command("/usr/bin/codesign", "--verify", "--deep", "--strict", bundle).CombinedOutput(); err != nil {
 		t.Fatalf("codesign verify after Contents swap: %v\n%s", err, out)

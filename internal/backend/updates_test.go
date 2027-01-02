@@ -225,3 +225,10 @@ func TestRuntimeConfigurationFindsTheRunningTargetsPackage(t *testing.T) {
 		t.Errorf("asked %q", asked)
 	}
 }
+
+func TestRuntimeConfigurationDeferConfirmation(t *testing.T) {
+	configureUpdates(t, updater.Config{DeferConfirmation: true})
+	if c := updateConfig(); !c.DeferConfirmation {
+		t.Error("updateConfig().DeferConfirmation = false, want true")
+	}
+}
