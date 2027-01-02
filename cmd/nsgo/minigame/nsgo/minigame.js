@@ -9,10 +9,11 @@
 const goExec = require('./wasm_exec.js')
 const config = require('./config.js')
 const { globalOf, apiOf } = require('./api.js')
-const { instantiate, osOf, deviceModelOf, followNetwork, goGlobal, errorText, resourcePackages, primarySplitImports, initSplitChunks, TextEncoder, TextDecoder } = require('./runtime.js')
+const { instantiate, osOf, deviceModelOf, refreshRatesOf, followNetwork, goGlobal, errorText, resourcePackages, primarySplitImports, initSplitChunks, TextEncoder, TextDecoder } = require('./runtime.js')
 const signin = require('./signin.js')
 const hostAPIs = require('./host.js')
 const { updateManager } = require('./updates.js')
+const crashreport = require('./crashreport.js')
 const pixels = require('./pixels.js')
 const random = require('./random.js')
 const polyfills = require('./polyfills.js')
@@ -53,7 +54,8 @@ function gameHost(platform = config.platform || 'wechat') {
   const screen = api.createCanvas()
   const measuring = api.createOffscreenCanvas({ type: '2d', width: 1, height: 1 }).getContext('2d')
   /* global requestAnimationFrame, cancelAnimationFrame */
-  const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (f) => setTimeout(() => f(Date.now()), 16)
+  const nativeFrame = typeof requestAnimationFrame === 'function'
+  const raf = nativeFrame ? requestAnimationFrame : (f) => setTimeout(() => f(Date.now()), 16)
   const caf = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : (t) => clearTimeout(t)
   // network is the last state the host reported (runtime.js's followNetwork); an event sets it before the next snapshot reads it.
   const network = { state: undefined }
@@ -61,6 +63,7 @@ function gameHost(platform = config.platform || 'wechat') {
     api,
     screen,
     network,
+    nativeFrame,
     instantiate: (path, imports) => instantiate(LOADERS[platform] || LOADERS.wechat, path, imports),
     /** Loads subpackage name, calling onProgress with the task's progress events ({ progress } in percent, totalBytesWritten, totalBytesExpectedToWrite). */
     loadSubpackage: (name, onProgress) =>
@@ -222,9 +225,12 @@ function gameDevice(api, network) {
   const width = win.windowWidth || win.screenWidth
   const height = win.windowHeight || win.screenHeight
   const safe = win.safeArea || { top: 0, left: 0, right: width, bottom: height }
+  const rates = refreshRatesOf(win, dev)
   const snapshot = {
     width,
     height,
+    screenWidth: win.screenWidth || width,
+    screenHeight: win.screenHeight || height,
     pixelRatio: win.pixelRatio || 2,
     dark: base.theme === 'dark',
     fontScale: base.fontSizeScaleFactor || 1,
@@ -241,6 +247,8 @@ function gameDevice(api, network) {
     audio: typeof api.createInnerAudioContext === 'function',
     webAudio: typeof api.createWebAudioContext === 'function',
   }
+  if (rates.refreshRate > 0) snapshot.refreshRate = rates.refreshRate
+  if (rates.maxRefreshRate > 0) snapshot.maxRefreshRate = rates.maxRefreshRate
   // The host's capsule, its menu and close buttons over the screen's top right, which the safe area leaves out (wx and tt both have getMenuButtonBoundingClientRect); a host without it, or one that reports an empty frame, leaves it out.
   const menu = typeof api.getMenuButtonBoundingClientRect === 'function' ? api.getMenuButtonBoundingClientRect() : null
   if (menu && menu.width > 0 && menu.height > 0) snapshot.menuButton = { x: menu.left, y: menu.top, width: menu.width, height: menu.height }
@@ -316,6 +324,7 @@ function start(host = gameHost()) {
     // Mini games only.
     platform: config.platform,
     screen: host.screen,
+    nativeFrame: Boolean(host.nativeFrame),
     /** The package path an asset: path's file is at: its subpackage's resources/ folder, else the main package's. */
     assetPath: (path) => packages.path(path),
     /** The folders the asset reader reads an asset: path from. */
@@ -342,7 +351,21 @@ function start(host = gameHost()) {
   // wasm_exec.js only checks that run gets an instance. WeChat DevTools' simulator makes WXWebAssembly's instances in another realm, where instanceof Object is false, so any object passes (#3135).
   goExec(g, TextEncoder, TextDecoder, g.performance, g.crypto, { Instance: { [Symbol.hasInstance]: (v) => v !== null && typeof v === 'object' } })
   const go = new g.Go()
-  go.env = Object.assign({}, config.env, { NSGO_WASM: 'nsgoWasm' })
+  const crashLaunch = crashreport.newLaunchID()
+  const crashStore =
+    config.release || config.crashReports === true
+      ? crashreport.createCrashStore(host.api, {
+          id: config.id,
+          version: config.version,
+          build: config.build,
+          platform: config.platform,
+          game: true,
+          launch: crashLaunch,
+        })
+      : null
+  const crashWatch = crashreport.watchGo(go, g, crashStore, TextDecoder)
+  const detachCrashHost = crashreport.attachHost(host, crashStore)
+  go.env = Object.assign({}, config.env, { NSGO_WASM: 'nsgoWasm', NSGO_CRASH_LAUNCH: crashLaunch })
   const send = (...args) => {
     if (!stopped && bridge.event) bridge.event(...args)
   }
@@ -383,7 +406,16 @@ function start(host = gameHost()) {
       return initSplitChunks(config.wasmChunks, host, packages, go.importObject, instance).then((loader) => {
         chunkLoader = loader
         polyfills.install(g, host)
-        go.run(instance).catch((err) => console.error('nsgo: the game stopped', err))
+        Promise.resolve()
+          .then(() => go.run(instance))
+          .catch((err) => {
+            if (!stopped && crashWatch) crashWatch.fail(err)
+            console.error('nsgo: the game stopped', err)
+          })
+          .finally(() => {
+            detachCrashHost()
+            if (!stopped && crashWatch) crashWatch.finish()
+          })
         return started
       })
     })
@@ -419,6 +451,7 @@ function start(host = gameHost()) {
       const unfollowNetwork = followNetwork(host, send)
       return {
         stop() {
+          detachCrashHost()
           unfollowNetwork()
           if (keyDown && typeof host.api.offKeyDown === 'function') host.api.offKeyDown(keyDown)
           if (keyUp && typeof host.api.offKeyUp === 'function') host.api.offKeyUp(keyUp)
