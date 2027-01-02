@@ -741,6 +741,8 @@ type writer struct {
 	selectionActions bool
 	// dragFiles is set for a runtime that negotiated featDragFiles (ViewProps).
 	dragFiles bool
+	// gpuResolutionScale is set for a runtime that negotiated featGPUResolutionScale (writeGPUViewConfig).
+	gpuResolutionScale bool
 	// accessibilityPosition is set for a runtime that negotiated featAccessibilityPosition (ViewProps).
 	accessibilityPosition bool
 	// menuIcon encodes a menu entry's icon for a runtime that negotiated featMenuIcons, else nil (writeMenuEntries).
