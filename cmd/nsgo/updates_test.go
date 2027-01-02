@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/cmd/nsgo/apk"
 	"github.com/nsgo-dev/nsgo/internal/driver"
 	"github.com/nsgo-dev/nsgo/updater/updatekey"
 )
@@ -46,9 +47,10 @@ func TestUpdatesConfig(t *testing.T) {
 		{"updates: {automatic: false}", "key holds no public key"},
 		{"updates: {key: updates.pub}", "updates: key"},
 		{"updates: {channel: brew}", "is not direct, store, steam or none"},
-		{"updates: {interval: 30m, channel: store}", "at least an hour"},
-		{"updates: {interval: daily, channel: store}", "at least an hour"},
+		{"updates: {interval: 4m, channel: store}", "at least 5m"},
+		{"updates: {interval: daily, channel: store}", "at least 5m"},
 		{"updates: {interval: 6h}", "key holds no public key"},
+		{"updates: {interval: 5m}", "key holds no public key"},
 	} {
 		dir := t.TempDir()
 		writeFiles(t, dir, map[string]string{"nsgo.yaml": "name: app\nid: dev.example.app\n" + c.yaml + "\n"})
@@ -124,13 +126,13 @@ func TestUpdateChannels(t *testing.T) {
 		t.Errorf("a store's build: %v", err)
 	}
 	// Stores review REQUEST_INSTALL_PACKAGES, which only the direct channel's installs need.
-	const install = "android.permission.REQUEST_INSTALL_PACKAGES"
+	install := apk.Permission{Name: "android.permission.REQUEST_INSTALL_PACKAGES"}
 	if slices.Contains(p.androidPermissions(), install) {
 		t.Errorf("a store's Android app asks for %v", p.androidPermissions())
 	}
 	// None, as from -channel none, checks nothing, a key or not.
 	p, _ = updatingProject(t, "")
-	if perms := p.androidPermissions(); !slices.Equal(perms, []string{install}) {
+	if perms := p.androidPermissions(); !slices.Equal(perms, []apk.Permission{install}) {
 		t.Errorf("a direct Android app asks for %v, want the installer's permission", perms)
 	}
 	p.Updates.Channel = channelNone

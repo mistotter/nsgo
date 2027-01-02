@@ -31,9 +31,13 @@ ui.Input{
 - `OnKeyPress` and `OnPaste` hear keys and pastes; with `PasteBehavior: core.PasteReport`, call `Ref.InsertText` to replace the selection or insert at the caret as one edit obeying single-line, `MaxLength`, `Readonly` and `Disabled` rules without firing another paste.
 - On macOS, Windows, Linux and the web, `Ref.SetSelection` and `Ref.InsertText` reveal the caret while the field has the focus and keep an unfocused field's viewport still. On macOS, a nonempty selection reveals the range's end regardless of selection direction.
 - `OnContextMenu` replaces the platform's edit menu with your own: on a right-click, Control-click or the [context menu key](ui/menu.md#context-menus), and the touch edit menu on iOS 16 and later and Android (`ContextMenuEvent.Anchor` gives the selected lines' or field's vertical band so a menu opens beside the text rather than over it). Selection stays native. `Ref.EditActions` says which of `Cut`, `Copy`, `Paste`, `SelectAll`, `Undo` and `Redo` the field offered, and `Ref` runs them. A field in a `ContextMenu`'s trigger opens that menu instead.
+- On iOS a custom editor can supply `Input.IOS.HistoryActions`, a function returning the available `EditUndo` and `EditRedo` bits, and run them in `OnEditAction`. Return zero for an empty history. Leave the function nil for UIKit's own undo history.
+- For a custom document editor, set `core.Input.NativeEdits` and subscribe to selection changes. When `Ref.InputBefore()` returns a snapshot, map the native text in `OnChange` or the offsets in `OnSelectionChange` yourself. The UTF-16 selection always refers to the snapshot text. `OnChange` sees the state before the edit. `OnSelectionChange` sees the state before an independent move, or the resulting text and selection when the move accompanies an edit. Until the field knows the selection in its current text, `InputBefore` returns false and the field keeps its usual behavior.
 - `Suggest` with a `ui.SuggestList` offers completions after `@` or another trigger, and with `Several` it stays open for more rows while Command or Control is down.
 
 ## Values set while composing
+
+On Windows, `OnSelectionChange` reports positions in committed text. For the caret inside the composition, read `Composition.Selection` in `OnCompositionChange` when `HasSelection` is true.
 
 The field holds back a `Value` you set while an input method composes, so it never breaks the composition. If the user cancels, the field shows the last value you set, with no `OnChange`. If they commit text `OnChange` hasn't heard, that edit is newer: `OnChange` hears it made to your value, or on HarmonyOS to the text from before it. On macOS, iOS, Android and the web `OnChange` hears text as it's composed, so your value stays when that text is committed unchanged. On Windows and Linux `OnChange` hears it only on commit.
 
@@ -41,7 +45,7 @@ A selection you set while composing, with `Ref.SetSelection` or `SelectedRange`,
 
 ## Sending a draft
 
-On macOS, `OnCompositionChange` reports an explicit nonempty replacement in `Composition.Replacement` throughout composition. The UTF-16 range refers to the original field text. In a rich editor it refers to the hidden input's local window. A stale range is omitted. Other compositions and the end event leave it nil.
+On macOS, `OnCompositionChange` reports an explicit nonempty replacement in `Composition.Replacement` throughout composition. The UTF-16 range refers to the original field text. In a rich editor it refers to the hidden input's local window. A stale range is omitted unless the rich editor can map it to its last insertion. Other compositions and the end event leave it nil.
 
 `Ref.CommitComposition` requests a commit. On Windows, Linux and in headless tests the draft may still lack the word being composed when the call returns. Wait for `OnCompositionChange` with `Composing: false` before reading and clearing the draft. It follows the final `OnChange`. When the user isn't composing, send immediately: there's no event to wait for.
 
@@ -151,6 +155,7 @@ ui.NumberInput{Value: gravity.Get, OnChange: gravity.Set, Min: 0, Max: 100, Step
 
 - `CardStyle` changes the card; `DividerInset` adjusts dividers.
 - `LeadingWidth`, `TileSize` and `MinHeight` size a row.
+- A `Control` too wide to leave the text a readable width, about two words, goes under it. `Style: core.Style{Wrap: core.NoWrap}` keeps it beside the text.
 - `TileColor` and `IconColor` color an icon and its tile, `SymbolFunc` and `IconColorFunc` have it follow a state, `TitleMaxLines` and `DetailMaxLines` limit the lines, `ValueStyle` styles the value, and `Accessory: ui.FormRowAccessoryExternal` ends a row that leaves the app in an arrow.
 - `IconVariant: ui.FormRowIconPlain` shows the icon in its color without a tile, as a state's.
 - `Menu` is the row's context menu; `SwipeLeading` and `SwipeTrailing` are the actions a swipe reveals, which screen readers offer as well. A full swipe runs the first when it is a `ui.SwipeActionDanger`.

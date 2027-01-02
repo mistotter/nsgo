@@ -68,23 +68,36 @@ func loadAccessibility(uikit uintptr) {
 	}
 }
 
+// accessProtocols returns the UIAccessibility table protocols conformed to by
+// NsgoView and NsgoRuleView so VoiceOver queries DataTable row counts and cell
+// ranges on tables/grids with AccessibilityPosition.
+func accessProtocols() []*objc.Protocol {
+	var out []*objc.Protocol
+	for _, name := range []string{"UIAccessibilityContainerDataTable", "UIAccessibilityContainerDataTableCell"} {
+		if p := objc.GetProtocol(name); p != nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // accessMethods are what every view answers VoiceOver's actions with.
 func accessMethods() []objc.MethodDef {
 	standard := func(name string) func(objc.ID, objc.SEL) bool {
 		return func(self objc.ID, _ objc.SEL) bool {
 			v := views[self]
-			return v != nil && v.action(name)
+			return v != nil && v.native == self && v.action(name)
 		}
 	}
 	return []objc.MethodDef{
 		{Cmd: sel("accessibilityActivate"), Fn: accessibilityActivate},
 		{Cmd: sel("accessibilityIncrement"), Fn: func(self objc.ID, _ objc.SEL) {
-			if v := views[self]; v != nil {
+			if v := views[self]; v != nil && v.native == self {
 				v.action(driver.ActionIncrement)
 			}
 		}},
 		{Cmd: sel("accessibilityDecrement"), Fn: func(self objc.ID, _ objc.SEL) {
-			if v := views[self]; v != nil {
+			if v := views[self]; v != nil && v.native == self {
 				v.action(driver.ActionDecrement)
 			}
 		}},
@@ -94,7 +107,167 @@ func accessMethods() []objc.MethodDef {
 		{Cmd: sel("accessibilityLabel"), Fn: accessibilityLabel},
 		{Cmd: sel("accessibilityAttributedLabel"), Fn: accessibilityAttributedLabel},
 		{Cmd: sel("accessibilityElements"), Fn: accessibilityElements},
+		{Cmd: sel("accessibilityRowCount"), Fn: accessibilityRowCount},
+		{Cmd: sel("accessibilityColumnCount"), Fn: accessibilityColumnCount},
+		{Cmd: sel("accessibilityDataTableCellElementForRow:column:"), Fn: accessibilityDataTableCell},
+		{Cmd: sel("accessibilityRowRange"), Fn: accessibilityRowRange},
+		{Cmd: sel("accessibilityColumnRange"), Fn: accessibilityColumnRange},
 	}
+}
+
+func (v *view) dataTableEnclosingRow() *view {
+	for p := v.up; p != nil; p = p.up {
+		r := p.viewProps().Role
+		if r == driver.RoleRow {
+			return p
+		}
+		if isDataTableContainerRole(r) {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (v *view) dataTableRowCells() []*view {
+	var cells []*view
+	var walk func(c *view)
+	walk = func(c *view) {
+		for _, k := range c.treeChildren() {
+			if k == nil || k.HidesAccess() {
+				continue
+			}
+			r := k.viewProps().Role
+			if isDataTableCellRole(r) {
+				cells = append(cells, k)
+				continue
+			}
+			if r == driver.RoleRow || isDataTableContainerRole(r) {
+				continue
+			}
+			walk(k)
+		}
+	}
+	walk(v)
+	return cells
+}
+
+func (v *view) dataTableRows(fn func(*view) bool) {
+	var walk func(c *view) bool
+	walk = func(c *view) bool {
+		for _, k := range c.treeChildren() {
+			if k == nil || k.HidesAccess() {
+				continue
+			}
+			r := k.viewProps().Role
+			if isDataTableContainerRole(r) {
+				continue
+			}
+			if r == driver.RoleRow {
+				if !fn(k) {
+					return false
+				}
+				continue
+			}
+			if !walk(k) {
+				return false
+			}
+		}
+		return true
+	}
+	walk(v)
+}
+
+func (v *view) dataTableColumnCount() uint {
+	if v.viewProps().Position.RowCount <= 0 {
+		return 0
+	}
+	cols := 0
+	v.dataTableRows(func(row *view) bool {
+		if n := len(row.dataTableRowCells()); n > cols {
+			cols = n
+		}
+		return true
+	})
+	if cols == 0 {
+		return 1
+	}
+	return uint(cols)
+}
+
+func (v *view) dataTableCellPosition() (rowIndex, colIndex int) {
+	p := v.viewProps()
+	rowIndex = max(p.Position.RowIndex, 0)
+	if isDataTableCellRole(p.Role) {
+		if row := v.dataTableEnclosingRow(); row != nil {
+			if rowIndex == 0 {
+				rowIndex = max(row.viewProps().Position.RowIndex, 0)
+			}
+			if rowIndex > 0 {
+				for i, cell := range row.dataTableRowCells() {
+					if cell == v {
+						colIndex = i
+						break
+					}
+				}
+			}
+		}
+	}
+	return rowIndex, colIndex
+}
+
+func accessibilityRowCount(self objc.ID, _ objc.SEL) uint {
+	if v := views[self]; v != nil && v.native == self && v.viewProps().Position.RowCount > 0 {
+		return uint(v.viewProps().Position.RowCount)
+	}
+	return 0
+}
+
+func accessibilityColumnCount(self objc.ID, _ objc.SEL) uint {
+	if v := views[self]; v != nil && v.native == self {
+		return v.dataTableColumnCount()
+	}
+	return 0
+}
+
+func accessibilityDataTableCell(self objc.ID, _ objc.SEL, row, col uint) objc.ID {
+	v := views[self]
+	if v == nil || v.native != self || v.viewProps().Position.RowCount <= 0 {
+		return 0
+	}
+	var target objc.ID
+	v.dataTableRows(func(rv *view) bool {
+		if rv.viewProps().Position.RowIndex == int(row)+1 {
+			if cells := rv.dataTableRowCells(); len(cells) > 0 {
+				if int(col) < len(cells) {
+					target = cells[col].native
+				}
+			} else if col == 0 {
+				target = rv.native
+			}
+			return false
+		}
+		return true
+	})
+	return target
+}
+
+func accessibilityRowRange(self objc.ID, _ objc.SEL) apple.NSRange {
+	if v := views[self]; v != nil && v.native == self {
+		rowIndex, _ := v.dataTableCellPosition()
+		loc, length := dataTableRange(rowIndex)
+		return apple.NSRange{Location: loc, Length: length}
+	}
+	return apple.NSRange{Location: axNSNotFound, Length: 0}
+}
+
+func accessibilityColumnRange(self objc.ID, _ objc.SEL) apple.NSRange {
+	if v := views[self]; v != nil && v.native == self {
+		rowIndex, colIndex := v.dataTableCellPosition()
+		if rowIndex > 0 {
+			return apple.NSRange{Location: uint(colIndex), Length: 1}
+		}
+	}
+	return apple.NSRange{Location: axNSNotFound, Length: 0}
 }
 
 func nsOrNil(s string) objc.ID { return apple.OptionalNSString(s) }
@@ -261,7 +434,7 @@ func accessibilityElements(self objc.ID, cmd objc.SEL) objc.ID {
 // accessibilityLabel answers VoiceOver with spokenLabel, read when asked
 // so that it follows the texts inside.
 func accessibilityLabel(self objc.ID, cmd objc.SEL) objc.ID {
-	if v := views[self]; v != nil && v.id != 0 {
+	if v := views[self]; v != nil && v.native == self && v.id != 0 {
 		return nsOrNil(v.spokenLabel())
 	}
 	return apple.SendSuper[objc.ID](self, cmd)
@@ -269,7 +442,7 @@ func accessibilityLabel(self objc.ID, cmd objc.SEL) objc.ID {
 
 // accessibilityAttributedLabel attaches UIAccessibilityTextAttributeHeadingLevel to a levelled heading's label so VoiceOver announces its level and includes it in the heading-level rotor.
 func accessibilityAttributedLabel(self objc.ID, cmd objc.SEL) objc.ID {
-	if v := views[self]; v != nil && v.id != 0 && headingLevelKey != 0 {
+	if v := views[self]; v != nil && v.native == self && v.id != 0 && headingLevelKey != 0 {
 		if level := headingLevel(v.viewProps()); level > 0 {
 			if label := v.spokenLabel(); label != "" {
 				n := objc.ID(apple.Class("NSNumber")).Send(sel("numberWithInt:"), level)
@@ -337,6 +510,9 @@ func (v *view) announceActiveDescendant(prevActive driver.NodeID) {
 	}
 	id := v.viewProps().ActiveDescendant
 	if id == 0 || int(id) >= len(v.surface.views) {
+		return
+	}
+	if v.surface.batchFocused[id] {
 		return
 	}
 	target := v.surface.views[id]
@@ -450,8 +626,6 @@ func (v *view) updateAccessibility() {
 		return
 	}
 	v.keepVoiceOver()
-	// UIAccessibilityContainerType's none, list and semantic group.
-	const noContainer, list, semanticGroup = 0, 2, 4
 	pressable := !p.LabelPress && (v.events.Has(driver.EventPress) || v.events.Has(driver.EventLongPress))
 	var t uint64
 	role := p.Role
@@ -467,15 +641,12 @@ func (v *view) updateAccessibility() {
 	case driver.RoleRadioGroup, driver.RoleTabList, driver.RoleMenu, driver.RoleDialog, driver.RoleAlertDialog, driver.RoleAlert, driver.RoleStatus, driver.RoleTimer,
 		driver.RoleTable, driver.RoleGrid, driver.RoleTreeGrid, driver.RoleRowGroup, driver.RoleRow, driver.RoleListbox, driver.RoleGroup,
 		driver.RoleRegion, driver.RoleNavigation, driver.RoleTree, driver.RoleToolbar, driver.RoleTabPanel, driver.RoleList:
-		// Groups are containers, so their children stay accessible; VoiceOver tells when it enters and leaves a list.
+		// Groups are containers, so their children stay accessible; VoiceOver tells when it enters and leaves a list or data table.
 		if v.axElement {
 			apple.Msg(native, selSetIsAccessibilityElement, 0)
 			v.axElement = false
 		}
-		container := uint8(semanticGroup)
-		if role == driver.RoleList {
-			container = list
-		}
+		container := dataTableContainerType(p)
 		if v.axContainer != container {
 			v.axContainer = container
 			apple.Msg(native, selSetAccessibilityContainerType, uintptr(container))
@@ -538,9 +709,9 @@ func (v *view) updateAccessibility() {
 		el = 1
 	}
 	apple.Msg(native, selSetIsAccessibilityElement, el)
-	if v.axContainer != noContainer {
-		v.axContainer = noContainer
-		apple.Msg(native, selSetAccessibilityContainerType, noContainer)
+	if v.axContainer != axContainerNone {
+		v.axContainer = axContainerNone
+		apple.Msg(native, selSetAccessibilityContainerType, uintptr(axContainerNone))
 	}
 	if !element {
 		return
@@ -669,7 +840,7 @@ func (v *view) action(name string) bool {
 // Escape and the back button do, closing popups and popping screens.
 func accessibilityEscape(self objc.ID, _ objc.SEL) bool {
 	v := views[self]
-	if v == nil {
+	if v == nil || v.container == self {
 		return false
 	}
 	if v.action(driver.ActionEscape) {
@@ -685,11 +856,11 @@ func accessibilityEscape(self objc.ID, _ objc.SEL) bool {
 func accessibilityActivate(self objc.ID, _ objc.SEL) bool {
 	v := views[self]
 	switch {
-	case v == nil:
+	case v == nil || v.native != self:
 		return false
 	case v.menuButton != 0:
-		// UIKit taps the activation point in its place, which the menu button takes and opens its menu.
-		return false
+		// UIKit taps the activation point in its place, which the menu button takes and opens its menu. A TV has no taps.
+		return onTV() && v.openMenu()
 	case v.action(driver.ActionActivate):
 		return true
 	case !v.events.Has(driver.EventPress):
@@ -703,7 +874,7 @@ func accessibilityActivate(self objc.ID, _ objc.SEL) bool {
 // nsgo:allow-duplicate The callback resolves a backend-owned view; action lookup lives in apple.CustomAccessibilityAction.
 func accessibilityCustom(self objc.ID, _ objc.SEL, action objc.ID) bool {
 	v := views[self]
-	if v == nil {
+	if v == nil || v.native != self {
 		return false
 	}
 	return apple.CustomAccessibilityAction(action, v.viewProps().ActionList(), v.action)

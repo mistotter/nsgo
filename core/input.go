@@ -95,6 +95,44 @@ const (
 	KeyboardAppearanceDark    = driver.KeyboardAppearanceDark
 )
 
+// InputSnapshot pairs a field's native text with a UTF-16 selection in it.
+// OnChange sees the state before the edit. OnSelectionChange sees the
+// selection before an independent move, or the resulting text and selection
+// when the move accompanies an edit. Replacement is the explicit range
+// taken back at composition start, or zero when none was specified.
+type InputSnapshot struct {
+	Text        string
+	Selection   TextRange
+	Replacement TextRange
+}
+
+// InputBefore returns a NativeEdits field's state for the current OnChange,
+// OnSelectionChange or initial OnCompositionChange callback. Editors
+// drawing their own text can map the edit even while a value is on its
+// way to the field. It returns false outside the callback or when the
+// platform does not supply a snapshot.
+func (r *Ref) InputBefore() (InputSnapshot, bool) {
+	if r == nil || r.n == nil || r.n.deleted || r.n.input == nil || r.n.input.before == nil {
+		return InputSnapshot{}, false
+	}
+	return *r.n.input.before, true
+}
+
+func (in *inputNode) hasSnapshot(ev *driver.Event) bool {
+	return in.nativeEdits && ev.Shown != nil && ev.ShownSelection != nil
+}
+
+func (in *inputNode) withSnapshot(ev *driver.Event, f func()) {
+	if !in.hasSnapshot(ev) {
+		f()
+		return
+	}
+	prev := in.before
+	in.before = &InputSnapshot{Text: *ev.Shown, Selection: *ev.ShownSelection, Replacement: ev.CompositionReplacement}
+	defer func() { in.before = prev }()
+	f()
+}
+
 // SetSelection selects start to end, in UTF-16 units, in the element, a
 // text field; equal offsets place the caret. While an input method composes, the
 // last one set waits for the composition's end, as a Value does, and is dropped
@@ -311,16 +349,23 @@ func (t *Tree) prepareInput(n *node) {
 		if !inputContentAffectsLayout(n) {
 			in.measured.release()
 			in.measuredDirty = true
+			in.measuredOK, in.fitValid = false, false
 		} else {
 			if in.measured.setValue(t, in) {
+				in.measuredOK = false
 				in.platformScroll = Size{}
 				t.markLayout(n)
+			}
+			if !in.inGrowing {
+				in.inGrowing = true
+				t.growingInputs = append(t.growingInputs, n)
 			}
 			in.measuredDirty = false
 		}
 	} else if in.measured.prepared != nil {
 		in.measured.release()
 		in.measuredDirty = false
+		in.measuredOK, in.fitValid = false, false
 		in.platformScroll = Size{}
 		t.markLayout(n)
 	}
@@ -340,6 +385,7 @@ func (t *Tree) prepareInput(n *node) {
 func (in *inputNode) measure(known layout.Size[layout.Opt], available layout.Size[layout.AvailableSpace]) Size {
 	m := Size{Width: defaultInputWidth, Height: ceil(in.lineH, in.ratio)}
 	if in.measured.prepared == nil {
+		in.measuredOK = false
 		return m
 	}
 	width := defaultInputWidth
@@ -348,9 +394,74 @@ func (in *inputNode) measure(known layout.Size[layout.Opt], available layout.Siz
 	} else if known.Width.Valid {
 		width = Points(known.Width.Value)
 	}
-	// The editor gets whole pixels, no fewer than these.
-	m.Height = max(m.Height, ceil(in.measured.height(floor(max(width, 0), in.ratio)), in.ratio))
+	width = max(width, 0)
+	at := roundPixel(width, in.ratio)
+	if in.fitValid && in.fitRatio == in.ratio && in.fitFor == width {
+		at = in.fitWidth
+	}
+	m.Height = max(m.Height, ceil(in.measured.height(at), in.ratio))
+	in.measureWidth, in.measuredAt, in.measuredH, in.measuredOK = width, at, m.Height, true
 	return m
+}
+
+// refitInputs re-lays out growing multiline inputs whose rounded content width
+// differs from the width they were measured at, so a fractional width or
+// position neither hides a line nor leaves an empty one.
+func (t *Tree) refitInputs() {
+	var refitCount map[*node]int
+	for range 3 {
+		changed := false
+		w := 0
+		for _, n := range t.growingInputs {
+			in := n.input
+			if n.deleted || in == nil || in.measured.prepared == nil {
+				if in != nil {
+					in.inGrowing = false
+				}
+				continue
+			}
+			t.growingInputs[w] = n
+			w++
+			if n.hidden {
+				continue
+			}
+			if _, fixed := n.style.Height.Points(); fixed {
+				continue
+			}
+			width := roundPixel(in.config.Content.Size.Width, t.ratio)
+			if in.measuredOK && in.measuredAt == width {
+				continue
+			}
+			h := max(ceil(in.lineH, t.ratio), ceil(in.measured.height(width), t.ratio))
+			if (in.measuredOK && h == in.measuredH) || h == roundPixel(in.config.Content.Size.Height, t.ratio) {
+				in.measuredAt, in.measuredH, in.measuredOK = width, h, true
+				if !in.fitValid || in.fitRatio != t.ratio {
+					in.fitFor, in.fitWidth, in.fitRatio, in.fitValid = in.measureWidth, width, t.ratio, true
+				} else if in.fitFor == in.measureWidth {
+					in.fitWidth = width
+				}
+				continue
+			}
+			in.fitFor, in.fitWidth, in.fitRatio, in.fitValid = in.measureWidth, width, t.ratio, true
+			if refitCount == nil {
+				refitCount = make(map[*node]int)
+			}
+			if refitCount[n] >= 2 && in.measuredOK && h < in.measuredH {
+				// Keep the taller height if a cyclic layout oscillates width with height.
+				in.fitWidth = in.measuredAt
+				continue
+			}
+			refitCount[n]++
+			t.markLayout(n)
+			changed = true
+		}
+		clear(t.growingInputs[w:])
+		t.growingInputs = t.growingInputs[:w]
+		if !changed {
+			return
+		}
+		t.layout()
+	}
 }
 
 // reportContentSize queues OnContentSizeChange when the size of field n's

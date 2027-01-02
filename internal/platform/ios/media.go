@@ -514,6 +514,9 @@ func (v *view) styleLayer(vs *driver.ViewStyle, bound uint16) {
 	}
 	v.bound = bound
 	apple.RestyleLayerGeometry(layer, shown, &drawn, 0, bound, &v.layerGeom)
+	if shown != nil && comesIntoSight(apple.LayerOpacity(shown), apple.LayerOpacity(&drawn)) && hasGlass() {
+		v.tellAlpha()
+	}
 	clipChanged := apple.TextBackgroundChanged(v.drawnStyle(), &drawn)
 	if drawn == *v.viewStyle() {
 		v.drawn = v.viewStyle()
@@ -709,14 +712,13 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 		if factory == nil && c.Component == driver.SplitViewComponent {
 			factory = func(cx *driver.NativeContext) driver.NativeComponent { return newSplitView(s, cx) }
 		}
-		if factory == nil && c.Component == driver.SwitchComponent {
-			factory = newSwitch
-		}
 		if factory == nil && c.Component == driver.SymbolComponent {
 			factory = newSymbol
 		}
 		if factory == nil && !onTV() {
 			switch c.Component {
+			case driver.SwitchComponent:
+				factory = newSwitch
 			case driver.ButtonComponent:
 				factory = func(cx *driver.NativeContext) driver.NativeComponent { return newUIButton(s, v, cx) }
 			case driver.SegmentedComponent:

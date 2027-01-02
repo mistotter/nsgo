@@ -1060,6 +1060,96 @@ func editModelOf(text string) *editModel {
 	return m
 }
 
+func TestInputSelectionAfterValue(t *testing.T) {
+	in := &textInput{w: &window{}}
+	var got []driver.Event
+	in.fs.Events = 1 << driver.EventSelectionChange
+	in.fs.Dispatch = func(ev driver.Event) { got = append(got, ev) }
+	in.setValue("abc", 0)
+	in.setValue("ab", 0)
+	in.model.moveTo(1, false)
+	in.reportSelection()
+	in.setValue("", 0)
+	in.fs.Edited("x")
+	if len(got) != 2 {
+		t.Fatalf("got %d reports, want a move and an edit", len(got))
+	}
+	for i, want := range []driver.TextRange{{Start: 2, End: 2}, {}} {
+		if r := got[i].ShownSelection; r == nil || *r != want {
+			t.Errorf("selection before report %d = %v, want %v", i, r, want)
+		}
+	}
+}
+
+func TestRichEditPreeditSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, left, right string
+		tsf, cancel       bool
+	}{
+		{name: "IMM32 commit"},
+		{name: "TSF commit in text", left: "🙂", right: "abc", tsf: true},
+		{name: "TSF cancel and type", left: "🙂", right: "abc", tsf: true, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := tc.left + tc.right
+			in := &textInput{w: &window{}, re: &richEditHost{}, reBaseline: start}
+			in.fs.Value(start, 0)
+			at := driver.UTF16Len(tc.left)
+			before := driver.TextRange{Start: at, End: at}
+			in.fs.SetSelection(before)
+			var reports []driver.Event
+			in.fs.Events = 1 << driver.EventSelectionChange
+			in.fs.Dispatch = func(ev driver.Event) { reports = append(reports, ev) }
+
+			// Mirror the text and caret RichEdit gives us on each notification.
+			report := func(insert string) {
+				in.model.text = tc.left + insert + tc.right
+				in.model.moveTo(len(tc.left)+len(insert), false)
+				in.reportRichEditText()
+				in.reportSelection()
+			}
+			for _, preedit := range []string{"n", "ni"} {
+				if tc.tsf {
+					// TSF can report a selection before its posted message runs.
+					in.re.tsfCurrent = &tsfComposition{text: preedit, cursor: len(preedit)}
+				} else {
+					in.re.composing = true
+				}
+				report(preedit)
+				in.re.composing = true
+				in.model.composition = &imeText{text: preedit, cursor: len(preedit)}
+				in.compose()
+				if doc := in.uiaDocument(); doc.Text != in.model.text || doc.Selection.End != at+len(preedit) {
+					t.Errorf("UIA during %q = %+v", preedit, doc)
+				}
+			}
+			in.re.composing, in.re.tsfCurrent, in.model.composition = false, nil, nil
+			insert := "你"
+			if tc.cancel {
+				report("")
+				in.compose()
+				insert = "x"
+			}
+			report(insert)
+			in.compose()
+			end := tc.left + insert + tc.right
+			after := driver.TextRange{Start: at + 1, End: at + 1}
+			if len(reports) != 2 {
+				t.Fatalf("got %d reports, want one edit and its selection", len(reports))
+			}
+			edit, move := reports[0], reports[1]
+			if edit.Kind != driver.EventChangeText || edit.Text != end || edit.Shown == nil || *edit.Shown != start ||
+				edit.ShownSelection == nil || *edit.ShownSelection != before {
+				t.Errorf("got %v to %q from selection %v, want edit to %q from %q at %v", edit.Kind, edit.Text, edit.ShownSelection, end, start, before)
+			}
+			if move.Kind != driver.EventSelectionChange || move.Index != after.Start || int(move.Count) != after.End ||
+				move.Shown == nil || *move.Shown != end || move.ShownSelection == nil || *move.ShownSelection != after {
+				t.Errorf("got %v at %d-%d with snapshot selection %v, want selection %v in %q", move.Kind, move.Index, move.Count, move.ShownSelection, after, end)
+			}
+		})
+	}
+}
+
 // TestEditModelKeepsUndoOverAValue undoes what was typed before and after the app changed the text.
 func TestEditModelKeepsUndoOverAValue(t *testing.T) {
 	m := editModelOf("")
@@ -1374,6 +1464,72 @@ func TestTabFocusScope(t *testing.T) {
 	w.setFocus(o2.field)
 	if !w.tab(false) || w.focus != o1.field {
 		t.Fatalf("Tab from o2 focused %v, want o1", w.focusedView())
+	}
+}
+
+func TestTabHonorsTabAfter(t *testing.T) {
+	w := &window{root: 1}
+	visible := driver.ViewStyle{Opacity: 1}
+	mk := func(id driver.NodeID, kind driver.ViewKind, parent *view, props driver.ViewProps) *view {
+		v := &view{id: id, kind: kind, style: new(visible), parent: parent, props: &props}
+		if kind == driver.KindInput {
+			v.field = newTextInput(w, v)
+		}
+		if parent != nil {
+			parent.children = append(parent.children, v)
+		}
+		for len(w.views) <= int(id) {
+			w.views = append(w.views, nil)
+		}
+		w.views[id] = v
+		return v
+	}
+	root := mk(1, driver.KindView, nil, driver.ViewProps{})
+	before := mk(2, driver.KindInput, root, driver.ViewProps{})
+	trigger := mk(3, driver.KindInput, root, driver.ViewProps{})
+	// Non-focusable child inside trigger, as core emits TabAfter for a button's label.
+	triggerLabel := mk(4, driver.KindText, trigger, driver.ViewProps{})
+	after := mk(5, driver.KindInput, root, driver.ViewProps{})
+
+	pop := mk(6, driver.KindView, root, driver.ViewProps{Role: driver.RoleDialog, TabAfter: triggerLabel.id})
+	pop1 := mk(7, driver.KindInput, pop, driver.ViewProps{})
+	pop2 := mk(8, driver.KindInput, pop, driver.ViewProps{})
+
+	nested := mk(9, driver.KindView, root, driver.ViewProps{Role: driver.RoleDialog, TabAfter: pop1.id})
+	nested1 := mk(10, driver.KindInput, nested, driver.ViewProps{})
+
+	// Forward Tab order: before -> trigger -> pop1 -> nested1 -> pop2 -> after -> before.
+	want := []*view{before, trigger, pop1, nested1, pop2, after}
+	for i, v := range want {
+		if !w.tab(false) || w.focus != v.field {
+			t.Fatalf("Tab step %d: got %v, want view %d", i, w.focusedView(), v.id)
+		}
+	}
+	if !w.tab(false) || w.focus != before.field {
+		t.Fatalf("Tab wrap: got %v, want before (%d)", w.focusedView(), before.id)
+	}
+	// Backward Shift+Tab order: before -> after -> pop2 -> nested1 -> pop1 -> trigger -> before.
+	for i, v := range slices.Backward(want) {
+		if !w.tab(true) || w.focus != v.field {
+			t.Fatalf("Shift+Tab step %d: got %v, want view %d", i, w.focusedView(), v.id)
+		}
+	}
+
+	// Hidden overlay with TabAfter is skipped.
+	nested.ownStyle().Hidden = true
+	w.setFocus(pop1.field)
+	if !w.tab(false) || w.focus != pop2.field {
+		t.Fatalf("Tab past hidden nested overlay: got %v, want pop2", w.focusedView())
+	}
+	if !w.tab(true) || w.focus != pop1.field {
+		t.Fatalf("Shift+Tab past hidden nested overlay: got %v, want pop1", w.focusedView())
+	}
+
+	// focusStart after triggerLabel continues into the spliced popover.
+	w.setFocus(nil)
+	w.focusStart, w.focusStartIn = triggerLabel.id, root.id
+	if !w.tab(false) || w.focus != pop1.field {
+		t.Fatalf("Tab from focusStart at triggerLabel: got %v, want pop1", w.focusedView())
 	}
 }
 
@@ -1915,6 +2071,108 @@ func TestSelectionItemsKeepTheirPatternWhenUnselected(t *testing.T) {
 	row := &view{kind: driver.KindView, props: &driver.ViewProps{Role: driver.RoleRow}}
 	if s := e.spec(row); s.selectable {
 		t.Error("a row without selection support exposed SelectionItem")
+	}
+}
+
+func TestGridAndGridItemPatterns(t *testing.T) {
+	grid := &view{id: 1, kind: driver.KindView, props: &driver.ViewProps{
+		Role:     driver.RoleTreeGrid,
+		Label:    "Files",
+		Position: driver.AccessibilityPosition{RowCount: 50},
+	}}
+	body := &view{id: 2, kind: driver.KindView, parent: grid, props: &driver.ViewProps{Role: driver.RoleRowGroup}}
+	row := &view{id: 3, kind: driver.KindView, parent: body, props: &driver.ViewProps{
+		Role:     driver.RoleRow,
+		Position: driver.AccessibilityPosition{RowIndex: 5, PosInSet: 2, SetSize: 6},
+	}}
+	headerCell := &view{id: 4, kind: driver.KindView, parent: row, props: &driver.ViewProps{Role: driver.RoleRowHeader, Label: "main.go"}}
+	valueCell := &view{id: 5, kind: driver.KindView, parent: row, props: &driver.ViewProps{Role: driver.RoleCell, Label: "2 KB"}}
+	plainRow := &view{id: 6, kind: driver.KindView, parent: body, props: &driver.ViewProps{Role: driver.RoleRow}}
+	grid.children = []*view{body}
+	body.children = []*view{row, plainRow}
+	row.children = []*view{headerCell, valueCell}
+
+	w := &window{hwnd: 1, root: 1, views: []*view{nil, grid, body, row, headerCell, valueCell, plainRow}}
+	gridEl := w.element(1, 0)
+	rowEl := w.element(3, 0)
+	cell0El := w.element(4, 0)
+	cell1El := w.element(5, 0)
+	plainRowEl := w.element(6, 0)
+
+	// Grid pattern on the table/grid container.
+	var gridPtr unsafe.Pointer
+	if hr := uiaGetPatternProvider(&gridEl.simple, patternGrid, &gridPtr); hr != sOK || gridPtr != unsafe.Pointer(&gridEl.grid) {
+		t.Fatalf("grid pattern = (%#x, %p), want (0, %p)", hr, gridPtr, &gridEl.grid)
+	}
+	defer uiaRelease((*uiaIface)(gridPtr))
+
+	var rows, cols int32
+	if hr := uiaGridRowCount(&gridEl.grid, &rows); hr != sOK || rows != 50 {
+		t.Fatalf("Grid.RowCount = (%#x, %d), want (0, 50)", hr, rows)
+	}
+	if hr := uiaGridColumnCount(&gridEl.grid, &cols); hr != sOK || cols != 2 {
+		t.Fatalf("Grid.ColumnCount = (%#x, %d), want (0, 2)", hr, cols)
+	}
+
+	// Grid.GetItem returns mounted cells by 0-based (row, col), nil for virtualized rows, and E_INVALIDARG out of range.
+	var itemPtr unsafe.Pointer
+	if hr := uiaGridGetItem(&gridEl.grid, 4, 1, &itemPtr); hr != sOK || itemPtr != unsafe.Pointer(&cell1El.simple) {
+		t.Fatalf("Grid.GetItem(4, 1) = (%#x, %p), want (0, %p)", hr, itemPtr, &cell1El.simple)
+	}
+	uiaRelease((*uiaIface)(itemPtr))
+
+	if hr := uiaGridGetItem(&gridEl.grid, 10, 0, &itemPtr); hr != sOK || itemPtr != nil {
+		t.Fatalf("Grid.GetItem(virtualized) = (%#x, %p), want (0, nil)", hr, itemPtr)
+	}
+	if hr := uiaGridGetItem(&gridEl.grid, 50, 0, &itemPtr); hr != 0x80070057 {
+		t.Fatalf("Grid.GetItem(out of bounds) = %#x, want E_INVALIDARG", hr)
+	}
+
+	// GridItem pattern on the row itself (0-based row 4, col 0) and on its cells (col 0 and col 1).
+	for _, tc := range []struct {
+		name    string
+		el      *uiaElement
+		wantRow int32
+		wantCol int32
+	}{
+		{"row", rowEl, 4, 0},
+		{"row header cell", cell0El, 4, 0},
+		{"data cell", cell1El, 4, 1},
+	} {
+		var giPtr unsafe.Pointer
+		if hr := uiaGetPatternProvider(&tc.el.simple, patternGridItem, &giPtr); hr != sOK || giPtr != unsafe.Pointer(&tc.el.gridItem) {
+			t.Fatalf("%s: GridItem pattern = (%#x, %p)", tc.name, hr, giPtr)
+		}
+		var r, c, rs, cs int32
+		if hr := uiaGridItemRow(&tc.el.gridItem, &r); hr != sOK || r != tc.wantRow {
+			t.Errorf("%s: Row = (%#x, %d), want (0, %d)", tc.name, hr, r, tc.wantRow)
+		}
+		if hr := uiaGridItemColumn(&tc.el.gridItem, &c); hr != sOK || c != tc.wantCol {
+			t.Errorf("%s: Column = (%#x, %d), want (0, %d)", tc.name, hr, c, tc.wantCol)
+		}
+		if hr := uiaGridItemRowSpan(&tc.el.gridItem, &rs); hr != sOK || rs != 1 {
+			t.Errorf("%s: RowSpan = (%#x, %d), want (0, 1)", tc.name, hr, rs)
+		}
+		if hr := uiaGridItemColumnSpan(&tc.el.gridItem, &cs); hr != sOK || cs != 1 {
+			t.Errorf("%s: ColumnSpan = (%#x, %d), want (0, 1)", tc.name, hr, cs)
+		}
+		var container unsafe.Pointer
+		if hr := uiaGridItemContainingGrid(&tc.el.gridItem, &container); hr != sOK || container != unsafe.Pointer(&gridEl.simple) {
+			t.Errorf("%s: ContainingGrid = (%#x, %p), want (0, %p)", tc.name, hr, container, &gridEl.simple)
+		}
+		if container != nil {
+			uiaRelease((*uiaIface)(container))
+		}
+		uiaRelease((*uiaIface)(giPtr))
+	}
+
+	// Row without RowIndex exposes no GridItem pattern; PosInSet/SetSize stay intact on rowEl.
+	var noPtr unsafe.Pointer
+	if hr := uiaGetPatternProvider(&plainRowEl.simple, patternGridItem, &noPtr); hr != sOK || noPtr != nil {
+		t.Fatalf("plainRow GridItem = (%#x, %p), want (0, nil)", hr, noPtr)
+	}
+	if s := rowEl.spec(row); s.posInSet != 2 || s.setSize != 6 {
+		t.Errorf("row PosInSet/SetSize = (%d, %d), want (2, 6)", s.posInSet, s.setSize)
 	}
 }
 
@@ -3942,5 +4200,33 @@ func TestFieldAtSkipsPointerEventsNoneInput(t *testing.T) {
 	w.focusView(sink)
 	if w.focus != sink.field {
 		t.Fatalf("focusView on PointerEventsNone sink gave w.focus = %v, want sink.field", w.focus)
+	}
+}
+
+// TestAReleaseAfterAFocusLossIsNotHeardAgain holds a button as the window loses the focus, which reports it up: the release that comes later is not a second one, and the next press is heard whole (#7751).
+func TestAReleaseAfterAFocusLossIsNotHeardAgain(t *testing.T) {
+	var heard []driver.EventKind
+	eng := engine.Start(noopPlatform{}, func(*core.Scope) core.Node { return core.View{} }, engine.Options{
+		Event: func(_ uint32, ev driver.Event) {
+			if ev.Kind == driver.EventMouseDown || ev.Kind == driver.EventMouseUp {
+				heard = append(heard, ev.Kind)
+			}
+		},
+	})
+	t.Cleanup(eng.Close)
+	root := &view{id: 1, kind: driver.KindView, style: &driver.ViewStyle{Opacity: 1}, events: 1 << driver.EventMouseDown,
+		frame: driver.Bounds{Size: driver.Size{Width: 300, Height: 200}}}
+	w := &window{engine: eng, root: root.id, views: []*view{nil, root}, animator: driver.NewAnimator(func(driver.Event) {}), ticking: true}
+	at := driver.Point{X: 60, Y: 50}
+	for _, b := range []driver.MouseButton{driver.MouseButtonLeft, driver.MouseButtonMiddle, driver.MouseButtonForward} {
+		heard = nil
+		w.mouseButtonDown(b, at, 1)
+		w.releaseMouseButtons()
+		w.mouseButtonUp(b, at)
+		w.mouseButtonDown(b, at, 1)
+		w.mouseButtonUp(b, at)
+		if want := []driver.EventKind{driver.EventMouseDown, driver.EventMouseUp, driver.EventMouseDown, driver.EventMouseUp}; !slices.Equal(heard, want) {
+			t.Errorf("%s across a focus loss: heard %v, want %v", b, heard, want)
+		}
 	}
 }

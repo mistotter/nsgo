@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/cmd/nsgo/apk"
 )
 
 // Android's PackageParser takes segments of letters, digits and underscores that start with a letter; Apple's CFBundleIdentifier takes letters, digits, hyphens and dots.
@@ -65,7 +67,17 @@ func TestHotReload(t *testing.T) {
 
 func TestAndroidPermissions(t *testing.T) {
 	dir := t.TempDir()
-	yaml := "name: Test\nandroid:\n  permissions: [REQUEST_INSTALL_PACKAGES, com.example.READ]\n"
+	yaml := `name: Test
+android:
+  permissions:
+    - CAMERA
+    - com.example.READ
+    - name: BLUETOOTH
+      max_sdk_version: 30
+    - name: BLUETOOTH_SCAN
+      uses_permission_flags: neverForLocation
+  direct_permissions: [REQUEST_INSTALL_PACKAGES]
+`
 	if err := os.WriteFile(filepath.Join(dir, "nsgo.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -73,8 +85,23 @@ func TestAndroidPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := p.Android.Permissions; len(got) != 2 || got[0] != "android.permission.REQUEST_INSTALL_PACKAGES" || got[1] != "com.example.READ" {
-		t.Fatalf("permissions = %v", got)
+	every := []apk.Permission{
+		{Name: "android.permission.CAMERA"},
+		{Name: "com.example.READ"},
+		{Name: "android.permission.BLUETOOTH", MaxSDKVersion: 30},
+		{Name: "android.permission.BLUETOOTH_SCAN", UsesPermissionFlags: "neverForLocation"},
+	}
+	install := apk.Permission{Name: "android.permission.REQUEST_INSTALL_PACKAGES"}
+	for channel, want := range map[string][]apk.Permission{
+		"":            append(slices.Clone(every), install),
+		channelNone:   append(slices.Clone(every), install),
+		channelDirect: append(slices.Clone(every), install),
+		channelStore:  every,
+	} {
+		p.Updates.Channel = channel
+		if got := p.androidPermissions(); !slices.Equal(got, want) {
+			t.Errorf("channel %q asks for %+v, want %+v", channel, got, want)
+		}
 	}
 }
 

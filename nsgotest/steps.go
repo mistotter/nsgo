@@ -236,7 +236,7 @@ func (a *App) pressAt(v *View, at driver.Point, index int, mods driver.Modifiers
 			a.target.prepareKeyboard()
 		}
 		a.target.press(at, 0, mods)
-		if runtime.GOOS == "ios" || a.env != nil && a.env.OS == core.OSIOS {
+		if runtime.GOOS == "ios" || a.env != nil && (a.env.OS == core.OSIOS || a.env.OS == core.OSMacOS) {
 			a.recordViewMenu(v)
 		}
 		return
@@ -276,7 +276,7 @@ func (a *App) pressAt(v *View, at driver.Point, index int, mods driver.Modifiers
 			a.failWithDumpf("nsgotest: the system switch is disabled: a pressable view that takes no input")
 		}
 		checked, _ := v.NativeProps["checked"].(bool)
-		a.dispatch(driver.Event{Kind: driver.EventNative, ID: v.ID, Text: "change", Data: !checked})
+		a.changeNative(v, !checked)
 		return
 	}
 	if v.Kind == KindNative && v.Component == driver.ButtonComponent && (v.NativeProps["disabled"] == true || v.disabled(nil)) {
@@ -458,6 +458,9 @@ func (a *App) viewAtFrom(root *View, p driver.Point, ok func(*View) bool) *View 
 		s := v.Animated.Apply(v.Style)
 		if s.Hidden || v.covered || (v.Kind != KindModal && s.Opacity <= 0) || v.Node != nil {
 			return nil
+		}
+		if v.placedIn() == nil {
+			at = p
 		}
 		local, mapped := driver.IntoView(v.placed(), v.pointerMatrix(), at)
 		if !mapped {
@@ -1252,7 +1255,7 @@ func (a *App) SelectTab(selector string, index int) {
 		if native != nil {
 			a.target.check(native.SelectTab(v.ID, index))
 		} else if v.NativeProps["selectedIndex"] != index {
-			a.dispatch(driver.Event{Kind: driver.EventNative, ID: v.ID, Text: "change", Data: index})
+			a.changeNative(v, index)
 		}
 		a.done()
 		return
@@ -1270,7 +1273,7 @@ func (a *App) SelectTab(selector string, index int) {
 	if native != nil {
 		a.target.check(native.SelectTab(v.ID, index))
 	} else {
-		a.dispatch(driver.Event{Kind: driver.EventNative, ID: v.ID, Text: "change", Data: float64(index)})
+		a.changeNative(v, float64(index))
 	}
 	a.done()
 }
@@ -1648,6 +1651,14 @@ func (a *App) press(key, code string) {
 	if a.keyDown(keyMods, name, code, identity, repeat) {
 		a.keyMatcher.Reset()
 		return
+	}
+	// Editors taking text commands can keep their bindings installed while
+	// the input method has the keys. Escape still cancels the composition below.
+	if k != "escape" && a.env != nil && (a.env.OS == driver.OSMacOS || a.env.OS == driver.OSIOS) {
+		if v := a.focusedView(); v != nil && v.Input.ReportTextCommands && v.Composing != "" {
+			a.keyMatcher.Reset()
+			return
+		}
 	}
 	if modifierKey(name) && !repeat {
 		a.modifierMove()

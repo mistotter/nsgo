@@ -194,6 +194,7 @@ const (
 	epAutoFocus
 	epMultiline
 	epContinueLists
+	epNativeEdits
 	epMaxLength
 	epReturnKeyType
 	epSubmitBehavior
@@ -591,8 +592,9 @@ func PropKeyboardType(kt KeyboardType) ElementProp {
 func PropKeyboardAppearance(ka KeyboardAppearance) ElementProp {
 	return ElementProp{kind: epKeyboardAppearance, num: uint64(ka)}
 }
-func PropAutoFocus(v bool) ElementProp { return ElementProp{kind: epAutoFocus, num: boolNum(v)} }
-func PropMultiline(v bool) ElementProp { return ElementProp{kind: epMultiline, num: boolNum(v)} }
+func PropAutoFocus(v bool) ElementProp   { return ElementProp{kind: epAutoFocus, num: boolNum(v)} }
+func PropMultiline(v bool) ElementProp   { return ElementProp{kind: epMultiline, num: boolNum(v)} }
+func PropNativeEdits(v bool) ElementProp { return ElementProp{kind: epNativeEdits, num: boolNum(v)} }
 func PropContinueLists(v bool) ElementProp {
 	return ElementProp{kind: epContinueLists, num: boolNum(v)}
 }
@@ -2191,6 +2193,9 @@ func (t *Tree) applyElementProp(cx *Scope, n *node, prop ElementProp) elemDirty 
 		val := prop.str
 		in.value = val
 		in.valueFn = func() string { return val }
+		if in.composed != nil && in.value != in.composed.value {
+			in.composed = nil
+		}
 		if in.suggest != nil {
 			in.suggest.sync(in.value)
 		}
@@ -2285,6 +2290,12 @@ func (t *Tree) applyElementProp(cx *Scope, n *node, prop ElementProp) elemDirty 
 		t.refreshBar(n)
 		t.markResolve(n)
 		return edTouch | edLayout
+	case epNativeEdits:
+		if n.kind != driver.KindInput {
+			return 0
+		}
+		n.input.nativeEdits = prop.num != 0
+		return edTouch
 	case epContinueLists:
 		if n.kind != driver.KindInput {
 			return 0

@@ -6,6 +6,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/i18n"
 	"maps"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -66,8 +67,14 @@ var Parameters = map[string][]string{
 	"GuidePickerInputMonitoring": {"app"},
 	"GuidePickerMediaLibrary":    {"app"},
 	"GuidePickerScreenRecording": {"app"},
+	"GuidePickerOpen":            {"permission"},
 	"RoleHeadingLevel":           {"level"},
 	"StateLevel":                 {"level"},
+	"StatePositionInSet":         {"index", "count"},
+	"StatePosition":              {"index"},
+	"StateRowOfCount":            {"row", "count"},
+	"StateRow":                   {"row"},
+	"StateRowCount":              {"count"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -88,8 +95,14 @@ type Translation struct {
 	GuidePickerInputMonitoring func(app string) string
 	GuidePickerMediaLibrary    func(app string) string
 	GuidePickerScreenRecording func(app string) string
+	GuidePickerOpen            func(permission string) string
 	RoleHeadingLevel           func(level string) string
 	StateLevel                 func(level string) string
+	StatePositionInSet         func(index string, count string) string
+	StatePosition              func(index string) string
+	StateRowOfCount            func(row string, count string) string
+	StateRow                   func(row string) string
+	StateRowCount              func(count int) string
 }
 
 var supplyMu sync.Mutex
@@ -123,10 +136,6 @@ const (
 	textScanCode
 	textTakePhoto
 	textGuideDragHint
-	textGuidePickerCopy
-	textGuidePickerCopied
-	textGuidePickerFailed
-	textGuidePickerPaste
 	textPermissionAccessibility
 	textPermissionDeviceControl
 	textPermissionSystemAndAppProtectionOverride
@@ -229,10 +238,6 @@ var keyOfText = [numTexts]string{
 	"scanCode",
 	"takePhoto",
 	"guideDragHint",
-	"guidePickerCopy",
-	"guidePickerCopied",
-	"guidePickerFailed",
-	"guidePickerPaste",
 	"permissionAccessibility",
 	"permissionDeviceControl",
 	"permissionSystemAndAppProtectionOverride",
@@ -333,10 +338,6 @@ OK
 Scan Code
 Take Photo
 Drag
-Copy App Path
-Copied
-Copy Failed
-In the chooser, press ⇧⌘G and paste.
 Accessibility
 Device Control and Data Access
 System & App Protection Override
@@ -437,10 +438,6 @@ OK
 コードをスキャン
 写真を撮る
 ドラッグ
-アプリのパスをコピー
-コピー済み
-コピー失敗
-ファイル選択画面で ⇧⌘G を押してパスをペーストします。
 アクセシビリティ
 デバイスコントロールとデータアクセス
 システムとアプリの保護の上書き
@@ -541,10 +538,6 @@ var textsZhHans = i18n.NewTextLines(`
 扫码
 拍照
 拖移
-拷贝 App 路径
-已拷贝
-拷贝失败
-在文件选取窗口中按 ⇧⌘G，粘贴路径。
 辅助功能
 设备控制和数据访问
 系统与App保护覆盖
@@ -645,10 +638,6 @@ var textsZhHant = i18n.NewTextLines(`
 掃描條碼
 拍照
 拖移
-拷貝 App 路徑
-已拷貝
-拷貝失敗
-在檔案選擇視窗中按 ⇧⌘G，貼上路徑。
 輔助使用
 裝置控制與資料取用
 覆蓋系統與App防護
@@ -808,8 +797,14 @@ func init() {
 		i18n.MessageSpec{Key: "guidePickerInputMonitoring", Params: []i18n.Param{{Name: "app", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "guidePickerMediaLibrary", Params: []i18n.Param{{Name: "app", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "guidePickerScreenRecording", Params: []i18n.Param{{Name: "app", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "guidePickerOpen", Params: []i18n.Param{{Name: "permission", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "roleHeadingLevel", Params: []i18n.Param{{Name: "level", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "stateLevel", Params: []i18n.Param{{Name: "level", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "statePositionInSet", Params: []i18n.Param{{Name: "index", Kind: i18n.ParamString}, {Name: "count", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "statePosition", Params: []i18n.Param{{Name: "index", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "stateRowOfCount", Params: []i18n.Param{{Name: "row", Kind: i18n.ParamString}, {Name: "count", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "stateRow", Params: []i18n.Param{{Name: "row", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "stateRowCount", Params: []i18n.Param{{Name: "count", Kind: i18n.ParamInt}}},
 	)
 }
 
@@ -879,11 +874,29 @@ func Supply(lang string, t Translation) {
 	if t.GuidePickerScreenRecording != nil {
 		s.GuidePickerScreenRecording = t.GuidePickerScreenRecording
 	}
+	if t.GuidePickerOpen != nil {
+		s.GuidePickerOpen = t.GuidePickerOpen
+	}
 	if t.RoleHeadingLevel != nil {
 		s.RoleHeadingLevel = t.RoleHeadingLevel
 	}
 	if t.StateLevel != nil {
 		s.StateLevel = t.StateLevel
+	}
+	if t.StatePositionInSet != nil {
+		s.StatePositionInSet = t.StatePositionInSet
+	}
+	if t.StatePosition != nil {
+		s.StatePosition = t.StatePosition
+	}
+	if t.StateRowOfCount != nil {
+		s.StateRowOfCount = t.StateRowOfCount
+	}
+	if t.StateRow != nil {
+		s.StateRow = t.StateRow
+	}
+	if t.StateRowCount != nil {
+		s.StateRowCount = t.StateRowCount
 	}
 	next[lang] = s
 	supplied.Store(&next)
@@ -1488,10 +1501,10 @@ func (msgs Messages) GuidePickerDeveloperTools(app string) string {
 	}
 }
 
-// GuidePickerFullDiskAccess says "Open Full Disk Access if needed. Select {app} or click + to add it."
+// GuidePickerFullDiskAccess says "Click + and choose {app}."
 // in the language the app shows under cx.
 //
-// The macOS guide's panel on macOS 27.3 and later, which explains the app picker of the Full Disk Access privacy pane instead of a drag; app is the app's name, shown in bold.
+// The second step of the macOS guide's panel on macOS 27.3 and later for Full Disk Access, whose list holds only the apps added to it; app is the app's name, shown in bold.
 func GuidePickerFullDiskAccess(cx *core.Scope, app string) string {
 	return For(cx).GuidePickerFullDiskAccess(app)
 }
@@ -1528,13 +1541,13 @@ func (msgs Messages) GuidePickerFullDiskAccess(app string) string {
 		}
 		switch lang {
 		case "", "en":
-			return "Open Full Disk Access if needed. Select " + msgs.arg(app) + " or click + to add it."
+			return "Click + and choose " + msgs.arg(app) + "."
 		case "ja":
-			return "必要に応じて「フルディスクアクセス」を開き、" + app + " を選ぶか「+」で追加します。"
+			return "「+」をクリックして " + app + " を選びます。"
 		case "zh-Hans":
-			return "如果还在“隐私与安全性”页面，请打开“完全磁盘访问权限”。选择 " + app + "，或点按“+”添加。"
+			return "点按“+”，然后选择 " + app + "。"
 		case "zh-Hant":
-			return "如有需要，請打開「完全取用磁碟」。選取 " + app + "，或按一下「+」加入。"
+			return "按一下「+」，然後選擇 " + app + "。"
 		}
 	}
 }
@@ -1692,41 +1705,56 @@ func (msgs Messages) GuidePickerScreenRecording(app string) string {
 	}
 }
 
-// GuidePickerCopy says "Copy App Path"
+// GuidePickerOpen says "Click {permission}."
 // in the language the app shows under cx.
 //
-// The macOS guide's button on macOS 27.3 and later that copies the app's path for the app chooser.
-func GuidePickerCopy(cx *core.Scope) string { return textFor(cx, textGuidePickerCopy) }
+// The first step of the macOS guide's panel on macOS 27.3 and later for a pane System Settings does not open by itself; permission is the title of the row to click, shown in bold.
+func GuidePickerOpen(cx *core.Scope, permission string) string {
+	return For(cx).GuidePickerOpen(permission)
+}
 
-// GuidePickerCopy is the package's GuidePickerCopy in the language of msgs.
-func (msgs Messages) GuidePickerCopy() string { return msgs.text(textGuidePickerCopy) }
-
-// GuidePickerCopied says "Copied"
-// in the language the app shows under cx.
-//
-// What the copy button of the macOS guide's picker instructions shows after copying the app's path.
-func GuidePickerCopied(cx *core.Scope) string { return textFor(cx, textGuidePickerCopied) }
-
-// GuidePickerCopied is the package's GuidePickerCopied in the language of msgs.
-func (msgs Messages) GuidePickerCopied() string { return msgs.text(textGuidePickerCopied) }
-
-// GuidePickerFailed says "Copy Failed"
-// in the language the app shows under cx.
-//
-// What the copy button of the macOS guide's picker instructions shows when the pasteboard refused the app's path.
-func GuidePickerFailed(cx *core.Scope) string { return textFor(cx, textGuidePickerFailed) }
-
-// GuidePickerFailed is the package's GuidePickerFailed in the language of msgs.
-func (msgs Messages) GuidePickerFailed() string { return msgs.text(textGuidePickerFailed) }
-
-// GuidePickerPaste says "In the chooser, press ⇧⌘G and paste."
-// in the language the app shows under cx.
-//
-// The hint under the copy button of the macOS guide's picker instructions on macOS 27.3 and later, telling the user how to use the copied path in the app chooser.
-func GuidePickerPaste(cx *core.Scope) string { return textFor(cx, textGuidePickerPaste) }
-
-// GuidePickerPaste is the package's GuidePickerPaste in the language of msgs.
-func (msgs Messages) GuidePickerPaste() string { return msgs.text(textGuidePickerPaste) }
+// GuidePickerOpen is the package's GuidePickerOpen in the language of msgs.
+func (msgs Messages) GuidePickerOpen(permission string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.GuidePickerOpen(permission))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "guidePickerOpen", permission); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].GuidePickerOpen; f != nil {
+					return f(permission)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "guidePickerOpen", permission); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].GuidePickerOpen; f != nil {
+					return f(permission)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "Click " + msgs.arg(permission) + "."
+		case "ja":
+			return "「" + permission + "」をクリックします。"
+		case "zh-Hans":
+			return "点按“" + permission + "”。"
+		case "zh-Hant":
+			return "按一下「" + permission + "」。"
+		}
+	}
+}
 
 // PermissionAccessibility says "Accessibility"
 // in the language the app shows under cx.
@@ -2381,6 +2409,264 @@ func StateCurrentTime(cx *core.Scope) string { return textFor(cx, textStateCurre
 
 // StateCurrentTime is the package's StateCurrentTime in the language of msgs.
 func (msgs Messages) StateCurrentTime() string { return msgs.text(textStateCurrentTime) }
+
+// StatePositionInSet says "{index} of {count}"
+// in the language the app shows under cx.
+//
+// What a screen reader without a native set-position attribute announces an item's 1-based position and total count in a set as.
+func StatePositionInSet(cx *core.Scope, index string, count string) string {
+	return For(cx).StatePositionInSet(index, count)
+}
+
+// StatePositionInSet is the package's StatePositionInSet in the language of msgs.
+func (msgs Messages) StatePositionInSet(index string, count string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.StatePositionInSet(index, count))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "statePositionInSet", index, count); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].StatePositionInSet; f != nil {
+					return f(index, count)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "statePositionInSet", index, count); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].StatePositionInSet; f != nil {
+					return f(index, count)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return msgs.arg(index) + " of " + msgs.arg(count)
+		case "ja":
+			return count + " 件中 " + index + " 件目"
+		case "zh-Hans":
+			return "第 " + index + " 项，共 " + count + " 项"
+		case "zh-Hant":
+			return "第 " + index + " 項，共 " + count + " 項"
+		}
+	}
+}
+
+// StatePosition says "item {index}"
+// in the language the app shows under cx.
+//
+// What a screen reader without a native set-position attribute announces an item's 1-based position when the set size is unknown.
+func StatePosition(cx *core.Scope, index string) string { return For(cx).StatePosition(index) }
+
+// StatePosition is the package's StatePosition in the language of msgs.
+func (msgs Messages) StatePosition(index string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.StatePosition(index))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "statePosition", index); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].StatePosition; f != nil {
+					return f(index)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "statePosition", index); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].StatePosition; f != nil {
+					return f(index)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "item " + msgs.arg(index)
+		case "ja":
+			return index + " 件目"
+		case "zh-Hans":
+			return "第 " + index + " 项"
+		case "zh-Hant":
+			return "第 " + index + " 項"
+		}
+	}
+}
+
+// StateRowOfCount says "row {row} of {count}"
+// in the language the app shows under cx.
+//
+// What a screen reader without a native table-row attribute announces a 1-based row index and total row count as.
+func StateRowOfCount(cx *core.Scope, row string, count string) string {
+	return For(cx).StateRowOfCount(row, count)
+}
+
+// StateRowOfCount is the package's StateRowOfCount in the language of msgs.
+func (msgs Messages) StateRowOfCount(row string, count string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.StateRowOfCount(row, count))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "stateRowOfCount", row, count); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].StateRowOfCount; f != nil {
+					return f(row, count)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "stateRowOfCount", row, count); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].StateRowOfCount; f != nil {
+					return f(row, count)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "row " + msgs.arg(row) + " of " + msgs.arg(count)
+		case "ja":
+			return count + " 行中 " + row + " 行目"
+		case "zh-Hans":
+			return "第 " + row + " 行，共 " + count + " 行"
+		case "zh-Hant":
+			return "第 " + row + " 列，共 " + count + " 列"
+		}
+	}
+}
+
+// StateRow says "row {row}"
+// in the language the app shows under cx.
+//
+// What a screen reader without a native table-row attribute announces a 1-based row index as.
+func StateRow(cx *core.Scope, row string) string { return For(cx).StateRow(row) }
+
+// StateRow is the package's StateRow in the language of msgs.
+func (msgs Messages) StateRow(row string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.StateRow(row))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "stateRow", row); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].StateRow; f != nil {
+					return f(row)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "stateRow", row); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].StateRow; f != nil {
+					return f(row)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "row " + msgs.arg(row)
+		case "ja":
+			return row + " 行目"
+		case "zh-Hans":
+			return "第 " + row + " 行"
+		case "zh-Hant":
+			return "第 " + row + " 列"
+		}
+	}
+}
+
+// StateRowCount says "{count, plural, one {# row} other {# rows}}"
+// in the language the app shows under cx.
+//
+// What a screen reader without a native table-row-count attribute announces a table's or grid's total row count as.
+func StateRowCount(cx *core.Scope, count int) string { return For(cx).StateRowCount(count) }
+
+// StateRowCount is the package's StateRowCount in the language of msgs.
+func (msgs Messages) StateRowCount(count int) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.StateRowCount(count))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "stateRowCount", count); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].StateRowCount; f != nil {
+					return f(count)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "stateRowCount", count); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].StateRowCount; f != nil {
+					return f(count)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			var b strings.Builder
+			switch i18n.Cardinal("en", float64(count)) {
+			case i18n.One:
+				b.WriteString(msgs.arg(i18n.FormatNumber("en", float64(count))))
+				b.WriteString(" row")
+			default:
+				b.WriteString(msgs.arg(i18n.FormatNumber("en", float64(count))))
+				b.WriteString(" rows")
+			}
+			return b.String()
+		case "ja":
+			return i18n.FormatNumber("ja", float64(count)) + " 行"
+		case "zh-Hans":
+			return i18n.FormatNumber("zh-Hans", float64(count)) + " 行"
+		case "zh-Hant":
+			return i18n.FormatNumber("zh-Hant", float64(count)) + " 列"
+		}
+	}
+}
 
 // SpokenSeparator says ", "
 // in the language the app shows under cx.

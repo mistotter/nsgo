@@ -28,6 +28,9 @@ type tableApp struct {
 // startTable shows build, a page of the app, with the system's controls.
 func startTable(t *testing.T, build func(cx *core.Scope) core.Node) *tableApp {
 	t.Helper()
+	if ios.OnTVForTest() {
+		t.Skip("tvOS does not use inset grouped UITableView for FormList")
+	}
 	return &tableApp{nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		ui.SetAdapt(cx, ui.Adapt{System: ui.SystemAuto, Touch: ui.TouchAuto})
 		return core.View{Style: core.Style{FlexGrow: 1, Background: core.ColorBackground}, Children: []core.Node{build(cx)}}
@@ -147,7 +150,7 @@ func TestFormListIsUIKitsTable(t *testing.T) {
 	if c := cell(got, "wifi"); c.Title != "Wi-Fi" || c.Secondary != "Home" || !c.Image || c.Accessory != 1 || !c.Element || !c.Button || c.Label != "Wi-Fi" || c.Value != "Home" || c.Height < 44 {
 		t.Errorf("Wi-Fi: %+v", c)
 	}
-	if c := cell(got, "build"); c.Secondary != "main · 3 minutes ago" || !c.AccessoryView || c.Height <= cell(got, "wifi").Height {
+	if c := cell(got, "build"); c.Secondary != "main · 3 minutes ago" || !c.AccessoryView || c.Height < cell(got, "wifi").Height {
 		t.Errorf("build: %+v", c)
 	}
 	if on, off := cell(got, "Automatic"), cell(got, "Dark"); on.Accessory != 3 || on.Tint != purple || !on.Selected || off.Accessory != 0 || off.Selected {
@@ -367,10 +370,16 @@ func TestFormListReusesCells(t *testing.T) {
 		t.Errorf("a jump to the end stopped at %v of %v", end.OffsetY, end.ContentHeight+end.InsetBottom-end.Height)
 	}
 	app.do(func() { ref.ScrollTo(core.Point{Y: -1000}, false) })
-	if top := app.table(); top.OffsetY != -top.InsetTop {
+	// The inset is a third of a point under a bar that ends at one, as before iOS 26, which a float32 rounds.
+	if top := app.table(); math.Abs(top.OffsetY+top.InsetTop) > 0.01 {
 		t.Errorf("a jump to the top stopped at %v below %v", top.OffsetY, top.InsetTop)
 	}
-	app.Drag("id:list", core.Point{Y: 150}, core.Point{Y: 350})
+	if nsgotest.Target() == "ios_simulator" {
+		app.Drag("id:list", core.Point{Y: 150}, core.Point{Y: 350})
+	} else {
+		// A physical iPhone's scripted touches do not pull a list past its edge.
+		ios.PullTableForTest("list")
+	}
 	app.wait("the refresh control does not spin", func(t ios.Table) bool { return t.Refreshing })
 	app.do(func() { refreshing.Set(false) })
 	app.wait("the refresh control spins on", func(t ios.Table) bool { return !t.Refreshing })
@@ -384,9 +393,11 @@ func TestFormListHoldsViews(t *testing.T) {
 	var text, note *core.Signal[string]
 	var lines *core.Signal[int]
 	var more *core.Signal[bool]
+	var ref *core.Ref
 	pressed, blurs := 0, 0
 	app := startTable(t, titledPage("Start a build", func(cx *core.Scope, scroll *core.Ref) core.Node {
 		text, note, lines, more = core.NewSignal(cx, ""), core.NewSignal(cx, "none"), core.NewSignal(cx, 3), core.NewSignal(cx, false)
+		ref = scroll
 		return ui.FormList{Ref: scroll, TestID: "list", Children: []core.Node{
 			ui.FormSection{Title: "Log", Children: []core.Node{
 				core.Func(func(cx *core.Scope) core.Node {
@@ -399,7 +410,7 @@ func TestFormListHoldsViews(t *testing.T) {
 			ui.FormSection{Title: "Build", Children: []core.Node{
 				ui.FormRow{Title: "Note", Value: note.Get, TestID: "note"},
 				core.Show{When: more.Get, Then: func(*core.Scope) core.Node { return ui.FormRow{Title: "Came", TestID: "came"} }},
-				ui.FormField{Title: "Branch", Input: base.Input{TestID: "field", Value: text.Get, OnBlur: func() { blurs++ }, OnChange: func(v string) { text.Set(v); note.Set(v) }}},
+				ui.FormField{Title: "Branch", Input: base.Input{TestID: "field", AutoCapitalize: core.AutoCapitalizeNone, NoAutoCorrect: true, Value: text.Get, OnBlur: func() { blurs++ }, OnChange: func(v string) { text.Set(v); note.Set(v) }}},
 			}},
 			ui.Button{Text: "Start", TestID: "start", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, OnPress: func() { pressed++ }},
 			ui.Spinner{TestID: "spinner", Label: "Loading"},
@@ -431,6 +442,8 @@ func TestFormListHoldsViews(t *testing.T) {
 	}
 	app.wait("the value did not follow the field", func(t ios.Table) bool { return cell(t, "note").Secondary == typed })
 	app.Screenshot("form-typed")
+	// The software keyboard covers the button on a phone as tall as an iPhone 16, where the press would type a letter.
+	app.do(func() { ref.ScrollToEnd(false) })
 	app.Press("id:start")
 	if pressed != 1 {
 		t.Errorf("the button on the page's background ran %d times", pressed)
@@ -438,6 +451,36 @@ func TestFormListHoldsViews(t *testing.T) {
 	if spins, w, h := ios.SpinnerForTest("spinner"); !spins || w < 15 || h < 15 {
 		t.Errorf("the spinner spins %v at %v by %v", spins, w, h)
 	}
+}
+
+// TestFormListRowsFitLongTexts checks that a row with a control is as tall as all lines of its title and the text below it, when it first shows and after its control grew.
+func TestFormListRowsFitLongTexts(t *testing.T) {
+	var wide *core.Signal[bool]
+	const first = "packsmith-0.2.0-windows-x64-setup.exe"
+	app := startTable(t, titledPage("Build", func(cx *core.Scope, scroll *core.Ref) core.Node {
+		wide = core.NewSignal(cx, false)
+		var rows []core.Node
+		for i := range 12 {
+			rows = append(rows, ui.FormRow{Icon: lucide.Package, Symbol: "shippingbox", IconVariant: ui.FormRowIconPlain, Title: first + strings.Repeat("x", i), TestID: fmt.Sprintf("row-%d", i), Detail: "20.8 MB",
+				Control: core.Show{When: func() bool { return true }, Then: func(*core.Scope) core.Node {
+					return ui.Button{TextFunc: func() string {
+						if wide.Get() {
+							return "Download"
+						}
+						return "Open"
+					}, Variant: ui.ButtonTinted, Size: ui.SizeSmall}
+				}}})
+		}
+		return ui.FormList{Ref: scroll, TestID: "list", Children: []core.Node{ui.FormSection{Title: "Packages", Children: rows}}}
+	}))
+	whole := func(t ios.Table) bool {
+		return len(t.Cells) > 3 && !slices.ContainsFunc(t.Cells, func(c ios.TableCell) bool { return c.TextCut })
+	}
+	app.wait("a row cuts its texts", whole)
+	app.Screenshot("long-texts")
+	app.do(func() { wide.Set(true) })
+	app.wait("a row cuts its texts beside a wider control", whole)
+	app.Screenshot("long-texts-wider")
 }
 
 // TestFormListIsFreed checks that UIKit frees a list, its data source and its cells once the page leaves, whatever its blocks and delegates keep.

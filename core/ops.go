@@ -681,6 +681,7 @@ func (t *Tree) setInput(n *node, v Input) {
 	in.selection, in.keyPress, in.composition = v.OnSelectionChange, v.OnKeyPress, v.OnCompositionChange
 	in.contentSize, in.caret, in.paste, in.editAction, in.textCommand, in.caretDrag = v.OnContentSizeChange, v.OnCaretMove, v.OnPaste, v.OnEditAction, v.OnTextCommand, v.OnCaretDrag
 	in.setContinueLists(v.ContinueLists)
+	in.nativeEdits = v.NativeEdits
 	if in.suggest != nil {
 		if in.selection == nil {
 			in.selection = func(TextRange) {}
@@ -723,12 +724,19 @@ func (t *Tree) setInput(n *node, v Input) {
 	if v.CompositionBox != nil {
 		in.config.CompositionBox = v.CompositionBox()
 	}
+	if v.IOS.HistoryActions != nil && n.owner.Env().OS() == OSIOS && n.owner.Env().Idiom() != IdiomTV {
+		in.config.ReportHistory = true
+		in.config.HistoryActions = v.IOS.HistoryActions()
+	}
 	t.refreshBar(n)
 	in.valueFn = nil
 	if v.Value != nil {
 		value := v.Value()
 		in.valueFn = func() string { return value }
 		in.value = value
+		if in.composed != nil && in.value != in.composed.value {
+			in.composed = nil
+		}
 	}
 	if in.suggest != nil {
 		in.suggest.sync(in.value)

@@ -9,13 +9,14 @@ type SystemSegment struct {
 	Disabled bool
 }
 
-// SystemSegmented is the platform's own segmented control: a UISegmentedControl on iOS, a native component the backend registers; ui.Tabs shows it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemSegmentedAvailable says whether it shows. It shows the user's choice at once, as the system's does.
+// SystemSegmented is the platform's own segmented control: a UISegmentedControl on iOS and an NSSegmentedControl on macOS, native components the backends register; ui.Tabs shows it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemSegmentedAvailable says whether it shows. It shows the user's choice at once, as the system's does.
 type SystemSegmented struct {
 	Ref *Ref
 	// Segments are the choices, tracked.
 	Segments func() []SystemSegment
 	// Selected is the chosen one's index, none when negative.
 	Selected func() int
+	// OnChange receives the index the user chose. When Selected stays another, the control goes back to it.
 	OnChange func(index int)
 	Disabled func() bool
 	// Label is what assistive technology reads for the control.
@@ -25,7 +26,7 @@ type SystemSegmented struct {
 	TestID    string
 }
 
-// SystemSegmentedAvailable reports whether the platform has a SystemSegmented: iOS, not a watch or a TV.
+// SystemSegmentedAvailable reports whether the platform has a SystemSegmented: macOS, or iOS (not a watch or a TV).
 func SystemSegmentedAvailable(cx *Scope) bool { return systemControlsOn(cx) }
 
 // Render implements Node.
@@ -33,7 +34,7 @@ func (s SystemSegmented) Render(cx *Scope) Node { return systemOrNothing(cx, s.T
 
 func (s SystemSegmented) native(cx *Scope) Node {
 	env := cx.Env()
-	return Native{Component: driver.SegmentedComponent, Style: s.Style, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID, Ref: s.Ref, role: RoleTabList, control: true,
+	return Native{Component: driver.SegmentedComponent, Style: s.Style, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID, Ref: s.Ref, role: RoleTabList, control: true, chosen: "selectedIndex",
 		PropsFunc: func() map[string]any {
 			var items []driver.SegmentItem
 			if s.Segments != nil {
@@ -66,10 +67,10 @@ type SystemSpinner struct {
 }
 
 // SystemSpinnerAvailable reports whether the platform has a SystemSpinner: iOS, not a watch or a TV.
-func SystemSpinnerAvailable(cx *Scope) bool { return systemControlsOn(cx) }
+func SystemSpinnerAvailable(cx *Scope) bool { return iosControlsOn(cx) }
 
 // Render implements Node.
-func (s SystemSpinner) Render(cx *Scope) Node { return systemOrNothing(cx, s.TestID, s.native) }
+func (s SystemSpinner) Render(cx *Scope) Node { return iosOrNothing(cx, s.TestID, s.native) }
 
 func (s SystemSpinner) native(cx *Scope) Node {
 	return Native{Component: driver.SpinnerComponent, Style: s.Style, Label: s.Label, LabelFunc: s.LabelFunc, TestID: s.TestID, role: RoleProgressBar, control: true,
@@ -85,7 +86,7 @@ func (s SystemSpinner) native(cx *Scope) Node {
 		}}
 }
 
-// SystemProgress is the platform's own bar of how far a task is: a UIProgressView on iOS, a native component the backend registers; ui.Progress and ui.Meter show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemProgressAvailable says whether it shows.
+// SystemProgress is the platform's own bar of how far a task is: a UIProgressView on iOS and an NSProgressIndicator on macOS, native components the backends register; ui.Progress and ui.Meter show it there under ui.Adapt.System. Elsewhere it shows nothing, and SystemProgressAvailable says whether it shows.
 type SystemProgress struct {
 	// Value is from 0 to 1.
 	Value func() float64
@@ -97,7 +98,7 @@ type SystemProgress struct {
 	TestID    string
 }
 
-// SystemProgressAvailable reports whether the platform has a SystemProgress: iOS, not a watch or a TV.
+// SystemProgressAvailable reports whether the platform has a SystemProgress: macOS, or iOS (not a watch or a TV).
 func SystemProgressAvailable(cx *Scope) bool { return systemControlsOn(cx) }
 
 // Render implements Node.

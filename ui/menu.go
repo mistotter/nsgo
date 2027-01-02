@@ -12,7 +12,7 @@ import (
 // MenuItem, MenuSeparator and Submenu, in any arrangement.
 
 // Menu opens its items from a trigger, which Trigger's look and content
-// draw. As Adapt.System says, on iOS it is the system's menu growing out of
+// draw. As Adapt.System says, on macOS and iOS it is the system's menu from
 // the system's button, which place it themselves, unless the menu sets Face,
 // Open or what hears of its opening, or holds more than MenuItem,
 // MenuSeparator and Submenu, or an item with Leading, Trailing or
@@ -191,15 +191,17 @@ var (
 		Disabled:     Dimmed(),
 		Hover:        &surfaceHoverStyle,
 		Active:       &surfacePressedStyle,
+		FocusVisible: &surfaceHoverStyle,
 	}
 	menuRowSheetStyle = core.Style{
-		Direction:  core.Row,
-		AlignItems: core.AlignCenter,
-		Gap:        12,
-		MinHeight:  core.Pt(sheetRowHeight),
-		Padding:    core.Symmetric(0, 20),
-		Disabled:   Dimmed(),
-		Active:     &surfacePressedStyle,
+		Direction:    core.Row,
+		AlignItems:   core.AlignCenter,
+		Gap:          12,
+		MinHeight:    core.Pt(sheetRowHeight),
+		Padding:      core.Symmetric(0, 20),
+		Disabled:     Dimmed(),
+		Active:       &surfacePressedStyle,
+		FocusVisible: &surfaceHoverStyle,
 	}
 )
 

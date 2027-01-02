@@ -9,7 +9,9 @@ import (
 
 // NavPage returns p, a page of a base.Nav, on the page's background under header, a NavHeader whose title and ends default to p's, unless p has a Header of its own. On iOS and Android a page's own Header becomes the system header's title view, filling the room between its ends when its views grow or take a percentage width and taking its content's size otherwise; it takes precedence over HeaderTitle and keeps p's left and right views, and only header's Scroll is used. Otherwise header supplies the title and ends. The system's back button pops the page, and the transparent header lies over the page, which scrolls under it with a progressive blur. A Select among the header's views takes p's HeaderStyle.TintColor, as header's Symbols do. Elsewhere the page's own Header, or NavHeader, is drawn above the page.
 func NavPage(cx *core.Scope, p base.NavPage, header NavHeader) base.NavPage {
-	p.Style = core.Style{Background: core.ColorBackground}.Merge(p.Style)
+	if !glassSidebarKey.Use(cx) {
+		p.Style = core.Style{Background: core.ColorBackground}.Merge(p.Style)
+	}
 	search := p.Search
 	if search == nil {
 		search = header.Search
@@ -48,7 +50,7 @@ func NavPage(cx *core.Scope, p base.NavPage, header NavHeader) base.NavPage {
 	return p
 }
 
-// systemNavPage shows header in the system's header. On iOS and Android it is transparent over p, with a bar under it that blurs the page's scroll view as far as the header reaches, the blur's tail included.
+// systemNavPage shows header in the system's header. On iOS and Android it is transparent over p, with a bar under it that blurs the page's scroll view as far as the header reaches, the blur's tail included. A search field stands in the header's last points, where the tail would leave the content sharp behind its words, so the tail starts below it.
 func systemNavPage(cx *core.Scope, p base.NavPage, header NavHeader) base.NavPage {
 	p.Header = nil
 	transparent := transparentHeader(cx)
@@ -85,10 +87,14 @@ func systemNavPage(cx *core.Scope, p base.NavPage, header NavHeader) base.NavPag
 	if scroll == nil {
 		scroll = func() *core.Ref { return header.Scroll }
 	}
+	tail := navEdgeTail
+	if p.Search != nil {
+		tail = 0
+	}
 	bar := core.Dynamic(func(cx *core.Scope) core.Node {
 		return core.View{EdgeBar: core.EdgeBar{Scroll: scroll(), Side: core.SideTop}, PointerEvents: core.PointerEventsNone,
 			Style:     core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Left: core.Pt(0)},
-			StyleFunc: func() core.Style { return core.Style{Height: core.Pt(max(0, core.Insets(cx).Top-navEdgeTail))} }}
+			StyleFunc: func() core.Style { return core.Style{Height: core.Pt(max(0, core.Insets(cx).Top-tail))} }}
 	})
 	p.Children = append(slices.Clip(p.Children), bar)
 	return p

@@ -58,6 +58,8 @@ type Options struct {
 	CheckForUpdates func()
 	// UpdateStaged has the app's bundle replaced with staged once the app has exited (restart.SetUpdate), which installing an update calls once it staged one.
 	UpdateStaged func(bundle, staged string)
+	// UpdateConfirmed marks a newly launched updated bundle as started once the app's first frame has mounted (restart.ConfirmUpdate), unless the app deferred confirmation.
+	UpdateConfirmed func()
 	// Components are the native components Native elements name.
 	Components driver.NativeComponents
 	// Material is the material behind the app's views, where they draw
@@ -196,6 +198,7 @@ type view struct {
 
 	component     driver.NativeComponent // a native view's
 	componentView objc.ID
+	menuEntries   []driver.MenuEntry // a SystemButton's ItemViewMenu
 
 	// props are the view's last props; the rest what access.go last
 	// gave AppKit.
@@ -216,6 +219,8 @@ type view struct {
 	selActions       []driver.SelectionAction
 	// screen is an ItemScreen's header state, nil for every other view.
 	screen *screenState
+	// split is the base.SplitView adopting this column box view (split.go).
+	split *splitView
 
 	// Compact flags and small enums, packed together to avoid alignment padding.
 	bound     uint16
@@ -423,12 +428,14 @@ type surface struct {
 	excludedFromCapture bool
 	toolbarSearch       *windowToolbarSearch
 	searchDirty         bool
+	// splits are the surface's base.SplitView splits (split.go).
+	splits map[*splitView]bool
 	// keysHeld are the keys whose down was reported, by AppKit key code: the view the down went to, 0 for none, and the name it reported, which the key's up reports wherever the focus has gone since.
 	keysHeld map[uint16]heldKey
 	// mouseHeld are the mouse buttons whose down was reported, by button: the view the down went to (nil/0 for none).
 	mouseHeld map[driver.MouseButton]heldMouseButton
-	// dragReleasedLeft is set when a file drag took the left button's release and reported it, so a mouse-up the window also delivers for the same press is not reported twice.
-	dragReleasedLeft bool
+	// releasedEarly are the mouse buttons reported up before the window heard them come up, as it stops being key or a file drag takes the left one's release: a mouse-up it also delivers for that press is not a second release.
+	releasedEarly driver.EarlyReleases
 	// aux follows the presses of buttons other than the left one toward an aux click; auxControl marks a left press made with Control, AppKit's secondary click, which clicks as the right button.
 	aux        driver.AuxClicks
 	auxControl bool
@@ -439,6 +446,7 @@ type surface struct {
 	axCovers              []*view // the outermost views the newest modal covers (coverAccessibility)
 	focusRequest          bool    // an explicit focus command may run during a click
 	suppressImplicitFocus bool    // suppresses AppKit's automatic key-view focus when the window becomes key or orders on screen
+	keyingPanel           bool    // handing key window to an overlay panel; suppresses owner resign-key teardown
 	fieldEditor           objc.ID // NSGo's field editor of the window, made as a field first edits
 	// content tracks live content layers, viewport-clipped text slices, and
 	// views deferred until visible.
@@ -691,10 +699,33 @@ func loadAppKit() {
 		// AppKit disables a nil-targeted Close item and its Cmd+W in a window without a close button: in a transparent one they reach performClose: above.
 		Cmd: sel("validateMenuItem:"),
 		Fn: func(self objc.ID, cmd objc.SEL, item objc.ID) bool {
-			if s := windowSurface(self); s != nil && s.transparent && s.id != 0 && objc.Send[objc.SEL](item, sel("action")) == sel("performClose:") {
-				return true
+			if s := windowSurface(self); s != nil {
+				act := objc.Send[objc.SEL](item, sel("action"))
+				if s.transparent && s.id != 0 && act == sel("performClose:") {
+					return true
+				}
+				if act == sel("toggleSidebar:") {
+					return s.activeSplit() != nil
+				}
 			}
 			return apple.SendSuper[bool](self, cmd, item)
+		},
+	}, {
+		Cmd: sel("validateUserInterfaceItem:"),
+		Fn: func(self objc.ID, cmd objc.SEL, item objc.ID) bool {
+			if s := windowSurface(self); s != nil && objc.Send[objc.SEL](item, sel("action")) == sel("toggleSidebar:") {
+				return s.activeSplit() != nil
+			}
+			return apple.SendSuper[bool](self, cmd, item)
+		},
+	}, {
+		Cmd: sel("toggleSidebar:"),
+		Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
+			if s := windowSurface(self); s != nil {
+				if sp := s.activeSplit(); sp != nil {
+					sp.toggleSidebar()
+				}
+			}
 		},
 	}, {
 		Cmd: sel("sendEvent:"),
@@ -761,6 +792,8 @@ func loadAppKit() {
 	}, {
 		Cmd: selAccessibilityChildrenInNavigationOrder, Fn: windowNavigationChildren,
 	}, {
+		Cmd: sel("accessibilityFocusedUIElement"), Fn: windowAccessibilityFocusedUIElement,
+	}, {
 		Cmd: sel("layoutIfNeeded"),
 		Fn: func(self objc.ID, cmd objc.SEL) {
 			apple.Super(self, cmd)
@@ -808,9 +841,10 @@ func loadAppKit() {
 		// takes them, as a text view would, rather than beep.
 		objc.MethodDef{Cmd: sel("keyDown:"), Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
 			// The content view is outside AppKit's key view loop; enter through the app's root instead.
-			const tab, shift = 48, 1 << 17
-			if v := views[self]; v != nil && objc.Send[uint16](event, sel("keyCode")) == tab {
-				v.surface.tabFromSurface(objc.Send[uint](event, sel("modifierFlags"))&shift != 0)
+			const tab = 48
+			flags := apple.Modifiers(objc.Send[uint](event, sel("modifierFlags")))
+			if v := views[self]; v != nil && objc.Send[uint16](event, sel("keyCode")) == tab && !flags.Platform && !flags.Control && !flags.Alt {
+				v.surface.tabFromSurface(flags.Shift)
 			}
 		}},
 		objc.MethodDef{Cmd: sel("nsgoSelectionAction:"), Fn: surfaceSelectionAction},
@@ -1009,6 +1043,7 @@ func Run(app engine.App, opts Options) {
 		s.close()
 	}
 	own = nil
+	resetUpdateStartup()
 	stopDockShortcuts()
 	engine.SyncStorage()
 	apple.AwaitWebStorage()
@@ -1402,6 +1437,9 @@ func (s *surface) close() {
 		s.scanner.finish(nil, "")
 	}
 	s.releasePointerIfLocked(false)
+	if stop, ok := customCursors.Get(); ok {
+		stop(s, nil)
+	}
 	s.stopPointerWatch()
 	if clear, ok := nowPlayingClears.Get(); ok {
 		clear(s)
@@ -2091,6 +2129,9 @@ func (s *surface) refresh() {
 			s.reviseKeyframes()
 		}
 		s.engine.SetEnvironment(env)
+		if lifecycleChanged || rescale {
+			s.followCursorPlay()
+		}
 		if lifecycleChanged && env.Lifecycle == driver.LifecycleActive && s.tracksAppActivation() {
 			s.menuPress = 0
 			// Overlays shown in the background waited for their panels.
@@ -2149,7 +2190,7 @@ func (s *surface) requestRefresh() {
 }
 
 func (s *surface) reportFrameWindow(env driver.Environment) {
-	s.devFrame.record(env)
+	s.devFrame.record(s, env)
 	window := s.window != 0 && s.kind != driver.SurfaceTrayIcon
 	s.engine.SetFrameWindow(window && env.Lifecycle != driver.LifecycleBackground,
 		window && (objc.Send[bool](s.window, sel("isKeyWindow")) || overlayPanelKey(s) || s.opensKey()))
@@ -2439,8 +2480,8 @@ func (s *surface) filterEvent(event objc.ID) objc.ID {
 	case typeKeyDown:
 		s.keyRepeats = objc.Send[bool](event, sel("isARepeat"))
 		if !s.hasKeys() {
-			// A panel whose focused view left keeps the keys, with nothing in it focused.
-			if s.focusWindow() != s.window && s.tabFromFocusStart(event) {
+			// A panel whose focused view left (or blurred on Return) keeps the keys, with nothing in it focused.
+			if s.focusWindow() != s.window && s.tabWhenUnfocused(event) {
 				return 0
 			}
 			break
@@ -2485,10 +2526,11 @@ func (s *surface) filterEvent(event objc.ID) objc.ID {
 		if s.keyScroll(event) {
 			return 0
 		}
-		if s.tabFromFocusStart(event) {
+		if s.tabWhenUnfocused(event) {
 			return 0
 		}
 	case typeLeftDown:
+		s.focusStart, s.focusStartIn = 0, 0
 		s.panelDrag = nil
 		s.pressedHit = 0
 		s.pressedViews = nil
@@ -2754,9 +2796,7 @@ func (s *surface) mouseButtonDownAt(btn driver.MouseButton, loc apple.CGPoint, m
 	if btn == driver.MouseButtonNone || s.engine == nil {
 		return false
 	}
-	if btn == driver.MouseButtonLeft {
-		s.dragReleasedLeft = false
-	}
+	s.releasedEarly.Forget(btn)
 	v := s.mouseViewAt(loc)
 	if v == nil && (!s.heldMouse || !s.inSurfaceAt(loc)) {
 		return false
@@ -2835,9 +2875,7 @@ func (s *surface) mouseButtonUpAt(btn driver.MouseButton, loc apple.CGPoint, mod
 		})
 		return
 	}
-	// A file drag took the left button's release and already reported it; a mouse-up the window also delivers for that press is not a second release.
-	if btn == driver.MouseButtonLeft && s.dragReleasedLeft {
-		s.dragReleasedLeft = false
+	if s.releasedEarly.Take(btn) {
 		return
 	}
 	if v := s.mouseViewAt(loc); v != nil {
@@ -2950,7 +2988,7 @@ func (s *surface) releaseMouseButtonAfterDrag(loc apple.CGPoint, mods driver.Mod
 	if clicks == 0 {
 		clicks = 1
 	}
-	s.dragReleasedLeft = true
+	s.releasedEarly.Add(driver.MouseButtonLeft)
 	s.mouseButtonUpAt(driver.MouseButtonLeft, loc, mods, clicks)
 }
 
@@ -2962,6 +3000,7 @@ func (s *surface) releaseMouseButtons() {
 	for b := driver.MouseButtonLeft; b <= driver.MouseButtonForward; b++ {
 		if h, ok := s.mouseHeld[b]; ok {
 			delete(s.mouseHeld, b)
+			s.releasedEarly.Add(b)
 			s.engine.Dispatch(driver.Event{Kind: driver.EventMouseUp, ID: h.id, Button: b})
 		}
 	}
@@ -3279,9 +3318,10 @@ func (s *surface) showAlert(a *driver.AlertConfig, reply func(index int, text st
 				answer(0)
 				return
 			}
-			activateApp()
 			placeCaret()
+			stop := s.activateForAlert()
 			response := objc.Send[int](alert, sel("runModal"))
+			stop()
 			alert.Send(selWindow).Send(sel("orderOut:"), objc.ID(0))
 			if finished {
 				// This modal loop consumed finish's stop: and wake event.
@@ -3527,6 +3567,11 @@ func (s *surface) apply(b *driver.MountBatch) {
 	s.batch++
 	s.inBatch = true
 	clear(s.batchAnnounced)
+	defer func() {
+		if len(s.splits) > 0 {
+			s.settleSplits()
+		}
+	}()
 	defer func() {
 		s.inBatch = false
 		clear(s.batchAnnounced)
@@ -3983,6 +4028,14 @@ func (s *surface) apply(b *driver.MountBatch) {
 			apple.Msg(v.native, selRemoveFromSuperview)
 		case driver.ItemInsert:
 			parentView := s.views[it.Parent]
+			if v.split != nil {
+				// A split's column box shows in the split, wherever the core puts it.
+				v.up = parentView
+				v.split.placeBox(v)
+				s.repick = true
+				s.appear(v, it.Transition())
+				break
+			}
 			parent := parentView.childHost()
 			// When a subtree holding inputs moves to another visible parent in
 			// the same NSWindow, addSubview: transfers it in place so focus,
@@ -4075,6 +4128,13 @@ func (s *surface) apply(b *driver.MountBatch) {
 			if vh := videos.Load(); vh != nil {
 				vh.seek(v, it.Time)
 			}
+		case driver.ItemViewMenu:
+			if !it.On {
+				v.menuEntries = it.Menu()
+				if nh := natives.Load(); nh != nil && nh.setMenu != nil {
+					nh.setMenu(v, v.menuEntries)
+				}
+			}
 		case driver.ItemNative:
 			if nh := natives.Load(); nh != nil {
 				nh.configure(s, v, it.Native())
@@ -4134,7 +4194,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 			wasActive := v.viewProps().ActiveDescendant
 			v.setProps(it.ViewProps)
 			p := it.ViewProps
-			if p != nil && p.ActiveDescendant != wasActive && p.ActiveDescendant != 0 {
+			if p != nil && p.ActiveDescendant != wasActive && (p.ActiveDescendant != 0 || wasActive != 0 && v.axElement && p.Role.HoldsRows()) {
 				activeChanged = append(activeChanged, v)
 			}
 			if p.BeyondWindow != wasBeyond {
@@ -4345,6 +4405,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 		s.panelRepick = false
 		s.pickHere()
 	}
+	s.confirmUpdateStartup()
 }
 
 // finish starts modal entrances once a batch's frames are set.
@@ -4528,6 +4589,9 @@ func (s *surface) delete(v *view, kept bool) {
 			nh.close(v)
 		}
 	}
+	if v.split != nil {
+		v.split.forgetBox(v)
+	}
 	layer := objc.ID(apple.Msg(v.native, selLayer))
 	apple.ForgetTransform(layer)
 	apple.ForgetDecor(layer)
@@ -4638,6 +4702,9 @@ func trackingArea(view objc.ID, moves bool) objc.ID {
 }
 
 func (v *view) dispatch(kind driver.EventKind) {
+	if kind == driver.EventFocus && v.surface != nil {
+		v.surface.focusStart, v.surface.focusStartIn = 0, 0
+	}
 	v.report(driver.Event{Kind: kind})
 }
 
@@ -5462,13 +5529,18 @@ func tracks(v *view, loc apple.CGPoint) bool {
 
 // updateCursor shows the cursor over hit, as Windows answers WM_SETCURSOR, while the app is active: macOS shows a background app's window with the active app's cursor, and the cursor area sets it as the app becomes active. A move sets it always, as the pointer may come from another app or the window's edge; otherwise it is set only when the app shows another, as -[NSCursor set] costs milliseconds with a customized pointer, and not while a button is down: a drag keeps the cursor it began with.
 func (s *surface) updateCursor(hit, up objc.ID, loc apple.CGPoint, always bool) {
-	app := objc.ID(apple.Class("NSApplication")).Send(sel("sharedApplication"))
-	if !objc.Send[bool](app, sel("isActive")) {
+	load, _ := customCursors.Get()
+	if load == nil {
+		load = func(*surface, *driver.CustomCursor) objc.ID { return 0 }
+	}
+	if !appIsActive() {
+		load(s, nil)
 		return
 	}
 	if s.thumb != nil {
+		load(s, nil)
 		c := nsCursor(driver.CursorDefault)
-		if always || objc.ID(apple.Msg(objc.ID(apple.Class("NSCursor")), selCurrentCursor)) != c {
+		if always || currentCursor() != c {
 			apple.Msg(c, selSetCursor)
 		}
 		return
@@ -5496,8 +5568,9 @@ func (s *surface) updateCursor(hit, up objc.ID, loc apple.CGPoint, always bool) 
 			hitCursor, _, _ = cursorAt(hit, up, loc)
 		}
 		if shouldShowGrabbingCursor(pressedHasGrabbing, pressedTargetCursor, panActive, panViewCursor, dragActive, hitCursor) {
+			load(s, nil)
 			c := nsCursor(driver.CursorGrabbing)
-			if objc.ID(apple.Msg(objc.ID(apple.Class("NSCursor")), selCurrentCursor)) != c {
+			if currentCursor() != c {
 				apple.Msg(c, selSetCursor)
 			}
 		}
@@ -5505,14 +5578,10 @@ func (s *surface) updateCursor(hit, up objc.ID, loc apple.CGPoint, always bool) 
 	}
 	cursor, custom, own := cursorAt(hit, up, loc)
 	if !own {
+		load(s, nil)
 		return
 	}
-	var c objc.ID
-	if custom != nil {
-		if load, ok := customCursors.Get(); ok {
-			c = load(s, custom)
-		}
-	}
+	c := load(s, custom)
 	if c == 0 {
 		if custom != nil {
 			c = nsCursor(custom.EffectiveFallback(cursor))
@@ -5520,7 +5589,7 @@ func (s *surface) updateCursor(hit, up objc.ID, loc apple.CGPoint, always bool) 
 			c = nsCursor(cursor)
 		}
 	}
-	if always || objc.ID(apple.Msg(objc.ID(apple.Class("NSCursor")), selCurrentCursor)) != c {
+	if always || currentCursor() != c {
 		apple.Msg(c, selSetCursor)
 	}
 }

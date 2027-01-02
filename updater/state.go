@@ -30,11 +30,12 @@ type Capability struct {
 	Origin   Origin
 }
 
-// State is the updater's latest knowledge. Reading Status in a binding tracks changes. AutomaticChecks and AutomaticDownloads are the user's choices (SetAutomaticChecks, SetAutomaticDownloads), else the app's defaults (Config.Schedule, nsgo.yaml's updates). Channel is the release channel the user opted into (SetChannel), "" for the default stream. Available is the newer release the last check found, its Version "" for none, and Releases those since the running version, newest first, Available first, as Update has them, their notes in the language the app shows, and Markdown once LoadNotes read a file of them. Checking is true while a check runs, from the call of Check, CheckInBackground, CheckDaily or Find until its answer, for a button to show as busy. Phase, Loaded and Total follow an in-app update that downloads and installs on Linux, Windows, macOS and Android (Download, Install).
+// State is the updater's latest knowledge. Reading Status in a binding tracks changes. AutomaticChecks and AutomaticDownloads are the user's choices (SetAutomaticChecks, SetAutomaticDownloads), else the app's defaults (Config.Schedule, nsgo.yaml's updates). Channel is the release channel the user opted into (SetChannel), "" for the default stream. Skipped is the version the user chose in the update window not to be offered again, "" for none: checks in the background say nothing about it, and neither should an app that shows what they find itself. Available is the newer release the last check found, its Version "" for none, and Releases those since the running version, newest first, Available first, as Update has them, their notes in the language the app shows, and Markdown once LoadNotes read a file of them. Checking is true while a check runs, from the call of Check, CheckInBackground, CheckDaily or Find until its answer, for a button to show as busy. Phase, Loaded and Total follow an in-app update that downloads and installs on Linux, Windows, macOS and Android (Download, Install).
 type State struct {
 	Capability                          Capability
 	AutomaticChecks, AutomaticDownloads bool
 	Channel                             string
+	Skipped                             string
 	Available                           Release
 	Releases                            []Release
 	LastCheck                           time.Time
@@ -62,6 +63,9 @@ const lastCheckKey = "last-check"
 const channelKey = "channel"
 const rolloutKey = "rollout-id"
 const migratedKey = "migrated"
+const skippedKey = "skipped-version"
+const failedVersionKey = "failed-version"
+const failedBuildKey = "failed-build"
 
 // Status returns tracked state and preferences, without checking for updates.
 func Status(cx *core.Scope) State {
@@ -83,6 +87,7 @@ func Status(cx *core.Scope) State {
 		if releaseChannels(cx, s) {
 			result.Channel, _ = storage.GetItem(channelKey)
 		}
+		result.Skipped, _ = storage.GetItem(skippedKey)
 		if value, ok := storage.GetItem(lastCheckKey); ok {
 			if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
 				result.LastCheck = time.Unix(seconds, 0)
@@ -103,6 +108,17 @@ func Status(cx *core.Scope) State {
 		result.AutomaticDownloads = false
 	}
 	return result
+}
+
+// skipVersion remembers version as the one background checks skip, so they
+// keep quiet about it while a check the user asks for still offers it.
+func skipVersion(cx *core.Scope, version string) {
+	if version == "" {
+		return
+	}
+	if err := scheduleStorage(cx).SetItem(skippedKey, version); err != nil {
+		logging.Errorf("updater: %v", err)
+	}
 }
 
 // SetAutomaticChecks persists the user's choice in the updater's private partition, which the daily schedule reads; a browser or a mini program's host, which keeps its own preferences, takes it itself.
@@ -206,14 +222,47 @@ func SetAutomaticDownloads(cx *core.Scope, on bool) {
 	}
 }
 
-// scheduleStorage gets the private partition without moving a caller's bindings under a new owner: GetItem below this call still tracks that caller. The choices an earlier build's updater kept are moved into it first (migrate).
+// scheduleStorage gets the private partition without moving a caller's bindings under a new owner: GetItem below this call still tracks that caller. The choices an earlier build's updater kept are moved into it first (migrate), and any rolled-back build reported by the backend is persisted alongside them.
 func scheduleStorage(cx *core.Scope) core.Storage {
 	part := cx.Child()
 	var storage core.Storage
 	part.Run(func() { part.ProvideStorage(schedulePartition, 0); storage = part.Storage() })
 	part.Dispose()
-	migrate(storage, core.UpdaterStatus(cx).Legacy)
+	s := core.UpdaterStatus(cx)
+	migrate(storage, s.Legacy)
+	syncFailedUpdate(storage, s.FailedVersion, s.FailedBuild)
 	return storage
+}
+
+// syncFailedUpdate persists the version and build of a rolled-back update into storage so background checks suppress that build across launches.
+func syncFailedUpdate(storage core.Storage, version, build string) {
+	version, build = strings.TrimSpace(version), strings.TrimSpace(build)
+	if version == "" && build == "" {
+		return
+	}
+	prevVersion, _ := storage.GetItem(failedVersionKey)
+	prevBuild, _ := storage.GetItem(failedBuildKey)
+	if prevVersion == version && prevBuild == build {
+		return
+	}
+	if version == "" {
+		storage.RemoveItem(failedVersionKey)
+	} else if err := storage.SetItem(failedVersionKey, version); err != nil {
+		logging.Errorf("updater: %v", err)
+	}
+	if build == "" {
+		storage.RemoveItem(failedBuildKey)
+	} else if err := storage.SetItem(failedBuildKey, build); err != nil {
+		logging.Errorf("updater: %v", err)
+	}
+}
+
+// failedUpdate returns the recorded version and build of a rolled-back update, if any.
+func failedUpdate(cx *core.Scope) (version, build string) {
+	storage := scheduleStorage(cx)
+	version, _ = storage.GetItem(failedVersionKey)
+	build, _ = storage.GetItem(failedBuildKey)
+	return strings.TrimSpace(version), strings.TrimSpace(build)
 }
 
 // migrate moves the choices the updater of the app's earlier builds kept, legacy, Sparkle's on macOS and WinSparkle's on Windows, into storage, the partition, once: at the first launch of a build that updates itself, each the user had made and has not made again here, then a mark that it ran, so a choice changed here later, such as the default stream chosen again, stays.

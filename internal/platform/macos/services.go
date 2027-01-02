@@ -247,7 +247,7 @@ func (s *surface) share(r driver.ShareRequest, id uint32) {
 func (s *surface) pickImages(r driver.PickRequest, id uint32) {
 	if s.test != nil && s.test.options.PickImages != nil {
 		s.test.options.PickImages(r, func(files []driver.PickedFile) {
-			s.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: driver.FinishPick(r, files, nil)})
+			s.engine.Dispatch(driver.ImagesResult(id, r, files, len(files)))
 		})
 		return
 	}
@@ -288,7 +288,7 @@ func (s *surface) pickImages(r driver.PickRequest, id uint32) {
 					files = append(files, f)
 				}
 			}
-			s.engine.Dispatch(driver.Event{Kind: driver.EventPick, Count: id, Data: driver.FinishPick(r, files, nil)})
+			s.engine.Dispatch(driver.ImagesResult(id, r, files, len(paths)))
 		}()
 	})
 }
@@ -316,7 +316,7 @@ func (s *surface) pickFiles(r driver.FilesRequest, id uint32) {
 	panel := objc.ID(apple.Class("NSOpenPanel")).Send(sel("openPanel"))
 	panel.Send(sel("setCanChooseFiles:"), true)
 	panel.Send(sel("setCanChooseDirectories:"), false)
-	panel.Send(sel("setAllowsMultipleSelection:"), r.Limit > 1)
+	panel.Send(sel("setAllowsMultipleSelection:"), driver.PicksSeveral(r.Limit))
 	panel.Send(sel("setAllowedContentTypes:"), apple.ContentTypes(r, true))
 	configureFilePanel(panel, r.Title, r.Button, r.Start)
 	panel.Send(sel("retain"))
@@ -344,7 +344,7 @@ func (s *surface) pickDirectories(r driver.DirectoriesRequest, id uint32) {
 	panel.Send(sel("setCanChooseFiles:"), false)
 	panel.Send(sel("setCanChooseDirectories:"), true)
 	panel.Send(sel("setCanCreateDirectories:"), true)
-	panel.Send(sel("setAllowsMultipleSelection:"), r.Limit > 1)
+	panel.Send(sel("setAllowsMultipleSelection:"), driver.PicksSeveral(r.Limit))
 	configureFilePanel(panel, r.Title, r.Button, r.Start)
 	panel.Send(sel("retain"))
 	s.beginFilePanel(panel, func(response int) {
@@ -461,6 +461,35 @@ func (s *surface) popupMenu(entries []driver.MenuEntry, p driver.Point, from dri
 // trackMenu shows a context menu at a point of view and returns once it closes. Tests replace it.
 var trackMenu = func(menu objc.ID, at apple.CGPoint, view objc.ID) {
 	menu.Send(sel("popUpMenuPositioningItem:atLocation:inView:"), objc.ID(0), at, view)
+}
+
+// trackPopUpMenu shows a pop-up menu positioned at item at a point of view and returns once it closes. Tests replace it.
+var trackPopUpMenu = func(menu, item objc.ID, at apple.CGPoint, view objc.ID) {
+	menu.Send(sel("popUpMenuPositioningItem:atLocation:inView:"), item, at, view)
+}
+
+// showButtonMenu tracks a SystemButton's menu and reports EventMenuClosed for viewID once it closes.
+func (s *surface) showButtonMenu(menu, posItem objc.ID, p driver.Point, from driver.Bounds, viewID driver.NodeID, popUp bool) {
+	if s.tracking {
+		s.nextPopups = append(s.nextPopups, func() { s.showButtonMenu(menu, posItem, p, from, viewID, popUp) })
+		return
+	}
+	if s.popup == menu && !finished {
+		s.aimPopup(menu)
+		s.tracking = true
+		if popUp {
+			trackPopUpMenu(menu, posItem, apple.CGPoint{X: float64(p.X), Y: float64(p.Y)}, s.native)
+		} else {
+			trackMenu(menu, s.popupAt(menu, p, from), s.native)
+		}
+		s.tracking = false
+	}
+	if s.popup == menu {
+		s.popup = 0
+	}
+	menu.Send(selRelease)
+	s.engine.Dispatch(driver.Event{Kind: driver.EventMenuClosed, ID: viewID})
+	s.drainNextPopups()
 }
 
 // showPopup tracks menu unless another replaced it, once the menu

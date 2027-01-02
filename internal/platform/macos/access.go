@@ -38,6 +38,10 @@ import (
 // - Views with KeyShortcuts expose AXKeyShortcutsValue, which WebKit gives
 //   aria-keyshortcuts, with the names Apple's keyboards have; AppKit has no
 //   attribute of its own for a control's shortcut.
+// - Views with Position expose AXIndex (accessibilityIndex, 0-based) for
+//   RowIndex, AXRowCount (accessibilityRowCount) for RowCount, and WebKit's
+//   AXARIAPosInSet / AXARIASetSize (1-based NSNumber) for PosInSet / SetSize,
+//   as AppKit's modern protocol has no selector for item set position.
 // - An input's editor is its element and answers for the input (editorAccessMethods); one with RoleCombobox is an editable combobox, AXComboBox, where a view with RoleCombobox is a select's pop-up button, and one with RoleSpinButton an editable AXIncrementor with the input's actions, where a view with RoleSpinButton is an incrementor of its own.
 
 const (
@@ -46,6 +50,10 @@ const (
 	axAttrChildrenInNavigationOrder = "AXChildrenInNavigationOrder"
 	axAttrInvalid                   = "AXInvalid"
 	axAttrARIACurrent               = "AXARIACurrent"
+	axAttrIndex                     = "AXIndex"
+	axAttrRowCount                  = "AXRowCount"
+	axAttrARIAPosInSet              = "AXARIAPosInSet"
+	axAttrARIASetSize               = "AXARIASetSize"
 	axAttrKeyShortcuts              = "AXKeyShortcutsValue"
 	axAttrActiveElement             = "AXActiveElement"
 	axAttrLinkedUIElements          = "AXLinkedUIElements"
@@ -154,6 +162,29 @@ func accessMethods() []objc.MethodDef {
 		{Cmd: sel("isAccessibilitySelectorAllowed:"), Fn: accessibilityAllowed},
 		{Cmd: selCustomAction, Fn: accessibilityCustom},
 		{Cmd: sel("accessibilityLabel"), Fn: accessibilityLabel},
+		{Cmd: sel("accessibilityFocusedUIElement"), Fn: func(self objc.ID, cmd objc.SEL) objc.ID {
+			return accessOnMainID(func() objc.ID {
+				if v := views[self]; v != nil && v.axElement && v.viewProps().Role.HoldsRows() {
+					if el := v.activeDescendantElement(); el != 0 {
+						return el
+					}
+				}
+				return apple.SendSuper[objc.ID](self, cmd)
+			})
+		}},
+		{Cmd: sel("isAccessibilityFocused"), Fn: func(self objc.ID, cmd objc.SEL) bool {
+			return accessOnMain(func() bool {
+				if v := views[self]; v != nil && v.axElement {
+					if v.viewProps().Role.HoldsRows() && v.isFirstResponder() && v.activeDescendantElement() != 0 {
+						return false
+					}
+					if v.isActiveRowFocus() {
+						return true
+					}
+				}
+				return apple.SendSuper[bool](self, cmd)
+			})
+		}},
 		{Cmd: selAccessibilityChildren, Fn: accessibilityChildren},
 		{Cmd: selAccessibilityChildrenInNavigationOrder, Fn: accessibilityChildren},
 		{Cmd: sel("accessibilityAttributeNames"), Fn: func(self objc.ID, cmd objc.SEL) objc.ID {
@@ -166,6 +197,18 @@ func accessMethods() []objc.MethodDef {
 				names = axAddAttr(names, axAttrInvalid)
 				if v.viewProps().Current.String() != "" {
 					names = axAddAttr(names, axAttrARIACurrent)
+				}
+				if pos := v.viewProps().Position; pos.RowIndex > 0 {
+					names = axAddAttr(names, axAttrIndex)
+				}
+				if pos := v.viewProps().Position; pos.RowCount > 0 {
+					names = axAddAttr(names, axAttrRowCount)
+				}
+				if pos := v.viewProps().Position; pos.PosInSet > 0 {
+					names = axAddAttr(names, axAttrARIAPosInSet)
+				}
+				if pos := v.viewProps().Position; pos.SetSize > 0 {
+					names = axAddAttr(names, axAttrARIASetSize)
 				}
 				if v.viewProps().KeyShortcuts != "" {
 					names = axAddAttr(names, axAttrKeyShortcuts)
@@ -192,6 +235,26 @@ func accessMethods() []objc.MethodDef {
 						return axInvalidValue(v.viewProps().Invalid)
 					case axAttrARIACurrent:
 						return axCurrentValue(v.viewProps().Current)
+					case axAttrIndex:
+						if n := v.viewProps().Position.RowIndex; n > 0 {
+							return nsInt(n - 1)
+						}
+						return 0
+					case axAttrRowCount:
+						if n := v.viewProps().Position.RowCount; n > 0 {
+							return nsInt(n)
+						}
+						return 0
+					case axAttrARIAPosInSet:
+						if n := v.viewProps().Position.PosInSet; n > 0 {
+							return nsInt(n)
+						}
+						return 0
+					case axAttrARIASetSize:
+						if n := v.viewProps().Position.SetSize; n > 0 {
+							return nsInt(n)
+						}
+						return 0
 					case axAttrKeyShortcuts:
 						return nsOrNil(driver.SpellKeyShortcuts(v.viewProps().KeyShortcuts, axKeyNames))
 					case axAttrActiveElement:
@@ -207,7 +270,7 @@ func accessMethods() []objc.MethodDef {
 			return accessOnMain(func() bool {
 				if v := views[self]; v != nil && v.axElement {
 					switch apple.GoString(name) {
-					case axAttrInvalid, axAttrARIACurrent, axAttrKeyShortcuts, axAttrActiveElement, axAttrLinkedUIElements:
+					case axAttrInvalid, axAttrARIACurrent, axAttrIndex, axAttrRowCount, axAttrARIAPosInSet, axAttrARIASetSize, axAttrKeyShortcuts, axAttrActiveElement, axAttrLinkedUIElements:
 						return false
 					}
 				}
@@ -384,6 +447,10 @@ func nsNumber(f float64) objc.ID {
 	return objc.ID(apple.Class("NSNumber")).Send(sel("numberWithDouble:"), f)
 }
 
+func nsInt(n int) objc.ID {
+	return objc.ID(apple.Class("NSNumber")).Send(sel("numberWithInteger:"), n)
+}
+
 func nsOrNil(s string) objc.ID { return apple.OptionalNSString(s) }
 
 func axInvalidValue(invalid bool) objc.ID {
@@ -412,8 +479,8 @@ func axAddAttr(names objc.ID, name string) objc.ID {
 
 // accessElement is the control's exposed element, an input's cell or text editor rather than its container.
 func (v *view) accessElement() objc.ID {
-	if sw := switchViewOf(v.component); sw != 0 {
-		return sw
+	if ctl := controlViewOf(v.component); ctl != 0 {
+		return ctl
 	}
 	if in := v.input; in != nil {
 		if in.multiline {
@@ -429,8 +496,8 @@ func (v *view) invalidElement() objc.ID {
 	if v.viewProps().ElementsHidden {
 		return 0
 	}
-	if s, ok := v.component.(*nsSwitch); ok {
-		return s.view
+	if ctl := invalidControlViewOf(v.component); ctl != 0 {
+		return ctl
 	}
 	if in := v.input; in != nil && !v.axElement {
 		if in.field == 0 {
@@ -503,8 +570,47 @@ func (v *view) activeDescendantElement() objc.ID {
 	return 0
 }
 
-// announceActiveDescendant speaks the newly active option through VoiceOver without moving keyboard focus.
+// isFirstResponder reports whether v.native is its window's first responder.
+func (v *view) isFirstResponder() bool {
+	if v == nil || v.native == 0 {
+		return false
+	}
+	w := v.native.Send(selWindow)
+	return w != 0 && w.Send(sel("firstResponder")) == v.native
+}
+
+// isActiveRowFocus reports whether v is the active descendant of its window's
+// focused row-holding container (RoleListbox, RoleTree, RoleGrid, etc.).
+func (v *view) isActiveRowFocus() bool {
+	if v == nil || v.surface == nil || !v.axElement || v.native == 0 {
+		return false
+	}
+	w := v.native.Send(selWindow)
+	if w == 0 {
+		return false
+	}
+	first := w.Send(sel("firstResponder"))
+	if first == 0 || first == v.native {
+		return false
+	}
+	holder := views[first]
+	return holder != nil && holder.axElement && holder.viewProps().Role.HoldsRows() && holder.activeDescendantView() == v
+}
+
+// announceActiveDescendant updates VoiceOver when ViewProps.ActiveDescendant changes.
+// A focused row-holding container (RoleListbox, RoleTree, etc.) delegates AXFocusedUIElement
+// to its active row and posts NSAccessibilityFocusedUIElementChangedNotification on that row;
+// other controls (such as a combobox input) keep VoiceOver focus on themselves and announce
+// the active option.
 func (v *view) announceActiveDescendant() {
+	if v.axElement && v.viewProps().Role.HoldsRows() && v.isFirstResponder() {
+		if el := v.activeDescendantElement(); el != 0 {
+			axPost()(el, apple.Global(appKitPath, "NSAccessibilityFocusedUIElementChangedNotification"), 0)
+		} else {
+			axPost()(v.native, apple.Global(appKitPath, "NSAccessibilityFocusedUIElementChangedNotification"), 0)
+		}
+		return
+	}
 	target := v.activeDescendantView()
 	if target == nil {
 		return
@@ -571,7 +677,7 @@ func (v *view) setProps(p *driver.ViewProps) {
 	if v.propsSet && p.Label != old.Label {
 		v.announceLive(p.Label)
 	}
-	if p.ActiveDescendant != old.ActiveDescendant && p.ActiveDescendant != 0 && (v.surface == nil || !v.surface.inBatch) {
+	if p.ActiveDescendant != old.ActiveDescendant && (p.ActiveDescendant != 0 || old.ActiveDescendant != 0 && v.axElement && p.Role.HoldsRows()) && (v.surface == nil || !v.surface.inBatch) {
 		v.announceActiveDescendant()
 	}
 	v.propsSet = true
@@ -586,7 +692,7 @@ func (v *view) setLabel(label string) {
 	cp := *p
 	cp.Label = label
 	v.props = &cp
-	if switchViewOf(v.component) != 0 {
+	if controlViewOf(v.component) != 0 {
 		v.updateAccessibility()
 	}
 	v.announceLive(label)
@@ -753,6 +859,22 @@ func viewAccessibilityChildren(self objc.ID) objc.ID {
 		return kids.Send(sel("arrayByAddingObject:"), v.axScrollBar())
 	}
 	return kids
+}
+
+// windowAccessibilityFocusedUIElement delegates AXFocusedUIElement on an owner
+// window to its focused overlay panel when one holds the surface's focus
+// (such as before the panel becomes key or while the app is not active).
+func windowAccessibilityFocusedUIElement(self objc.ID, cmd objc.SEL) objc.ID {
+	return accessOnMainID(func() objc.ID {
+		if s := keyWindowSurface(self); s != nil {
+			if w := s.focusWindow(); w != 0 && w != self {
+				if el := w.Send(cmd); el != 0 && el != w {
+					return el
+				}
+			}
+		}
+		return apple.SendSuper[objc.ID](self, cmd)
+	})
 }
 
 // windowNavigationChildren keeps a window's or panel's chrome where AppKit
@@ -1156,7 +1278,7 @@ var axOrientations = [...]uintptr{driver.AccessibilityHorizontal: 2, driver.Acce
 // sending AppKit only those that changed since the last call (axSet).
 func (v *view) updateAccessibility() {
 	native, p := v.native, v.viewProps()
-	if sw := switchViewOf(v.component); sw != 0 {
+	if ctl := controlViewOf(v.component); ctl != 0 {
 		hidden := p.ElementsHidden || v.axCovered
 		if !v.axSet || v.axElement {
 			apple.Msg(native, selSetAccessibilityElement, 0)
@@ -1164,10 +1286,12 @@ func (v *view) updateAccessibility() {
 			v.axSet = true
 		}
 		v.axHidden, v.axGrouped = hidden, hidden
-		apple.Msg(sw, selSetAccessibilityHidden, boolArg(hidden))
-		setSwitchInvalid(v.component, p.Invalid)
-		apple.Msg(sw, sel("setAccessibilityLabel:"), uintptr(nsOrNil(p.Label)))
-		apple.Msg(sw, sel("setAccessibilityTitleUIElement:"), uintptr(v.titleUIElement()))
+		apple.Msg(ctl, selSetAccessibilityHidden, boolArg(hidden))
+		setControlInvalid(v.component, p.Invalid)
+		apple.Msg(ctl, sel("setAccessibilityLabel:"), uintptr(nsOrNil(p.Label)))
+		apple.Msg(ctl, selSetAccessibilityHelp, uintptr(nsOrNil(p.HelpText())))
+		apple.Msg(ctl, selSetAccessibilityIdentifier, uintptr(nsOrNil(p.TestID)))
+		apple.Msg(ctl, sel("setAccessibilityTitleUIElement:"), uintptr(v.titleUIElement()))
 		return
 	}
 	role := v.axRole()
@@ -1180,6 +1304,9 @@ func (v *view) updateAccessibility() {
 	if !v.axSet || hidden != v.axHidden {
 		apple.Msg(native, selSetAccessibilityHidden, boolArg(hidden))
 		v.axHidden = hidden
+	}
+	if op := overlayPanelOf(v); op != nil {
+		op.syncAccessibility()
 	}
 	v.axGrouped = hidden || (p.Accessible == driver.AccessibleYes && v.kind != driver.KindText)
 	if !element {
