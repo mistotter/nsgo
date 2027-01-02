@@ -624,3 +624,67 @@ func TestSystemDatePickerAndTimeField(t *testing.T) {
 		t.Fatalf("time = %+v, want 19:05", got)
 	}
 }
+
+// TestSystemControlsOnMacOS checks that macOS uses native components with SystemAuto,
+// leaves ui's own look intact with SystemOff, and keeps desktop FormSection measures.
+func TestSystemControlsOnMacOS(t *testing.T) {
+	headless(t)
+	var chosen *core.Signal[string]
+	var tab *core.Signal[string]
+	presses := 0
+	build := func(mode SystemMode) func(*core.Scope) core.Node {
+		return func(cx *core.Scope) core.Node {
+			SetAdapt(cx, Adapt{System: mode})
+			chosen = core.NewSignal(cx, "en")
+			tab = core.NewSignal(cx, "day")
+			return core.View{Style: core.Style{Width: core.Pt(320), AlignItems: core.AlignStart}, Children: []core.Node{
+				Button{TestID: "save", Text: "Save", OnPress: func() { presses++ }},
+				Select[string]{TestID: "lang", Label: "Language", Value: chosen.Get, OnChange: chosen.Set,
+					Options: []Option[string]{{Value: "en", Label: "English"}, {Value: "zh", Label: "中文"}}},
+				Tabs[string]{TestID: "range", Label: "Range", Value: tab.Get, OnChange: tab.Set,
+					Options: []Option[string]{{Value: "day", Label: "Day"}, {Value: "week", Label: "Week"}}},
+				Progress{TestID: "prog", Label: "Sync", Value: func() float32 { return 60 }},
+				Meter{Value: func() float64 { return 0.4 }, Variant: MeterDanger},
+				FormSection{Children: []core.Node{FormRow{TestID: "row", Title: "Storage", Value: func() string { return "5 GB" }}}},
+			}}
+		}
+	}
+
+	// With SystemOff, nothing becomes a system native component.
+	off := nsgotest.Start(t, build(SystemOff), nsgotest.Environment(desktopEnv))
+	for _, id := range []string{"save", "lang", "range", "prog"} {
+		if c := off.FindMounted("id:" + id).Component; c != "" {
+			t.Errorf("SystemOff: %s mounted %q, want ui's look", id, c)
+		}
+	}
+
+	// With SystemAuto on macOS, each control uses its native component and works end-to-end.
+	on := nsgotest.Start(t, build(SystemAuto), nsgotest.Environment(desktopEnv))
+	for id, want := range map[string]string{
+		"save":  driver.ButtonComponent,
+		"lang":  driver.ButtonComponent,
+		"range": driver.SegmentedComponent,
+		"prog":  driver.ProgressComponent,
+	} {
+		if got := on.FindMounted("id:" + id).Component; got != want {
+			t.Errorf("SystemAuto on macOS: %s mounted %q, want %q", id, got, want)
+		}
+	}
+	on.Press("id:save")
+	if presses != 1 {
+		t.Fatalf("presses = %d, want 1", presses)
+	}
+	on.Press("id:lang")
+	on.ChoosePopup("中文")
+	if got := chosen.GetUntracked(); got != "zh" {
+		t.Fatalf("select chose %q, want zh", got)
+	}
+	on.SelectTab("id:range", 1)
+	if got := tab.GetUntracked(); got != "week" {
+		t.Fatalf("tabs chose %q, want week", got)
+	}
+	// macOS FormSection keeps desktop row measures rather than iOS inset grouped measures.
+	if row, title := on.Find("id:row"), on.Find("text:Storage"); row.Frame.Size.Height != formRowHeight || title.TextStyle.Font.Size != TypeBody.FontSize {
+		t.Errorf("macOS FormSection row height=%v title=%v, want %v and %v", row.Frame.Size.Height, title.TextStyle.Font.Size, formRowHeight, TypeBody.FontSize)
+	}
+}

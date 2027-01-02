@@ -196,6 +196,7 @@ type view struct {
 
 	component     driver.NativeComponent // a native view's
 	componentView objc.ID
+	menuEntries   []driver.MenuEntry // a SystemButton's ItemViewMenu
 
 	// props are the view's last props; the rest what access.go last
 	// gave AppKit.
@@ -4122,6 +4123,13 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemVideoSeek:
 			if vh := videos.Load(); vh != nil {
 				vh.seek(v, it.Time)
+			}
+		case driver.ItemViewMenu:
+			if !it.On {
+				v.menuEntries = it.Menu()
+				if nh := natives.Load(); nh != nil && nh.setMenu != nil {
+					nh.setMenu(v, v.menuEntries)
+				}
 			}
 		case driver.ItemNative:
 			if nh := natives.Load(); nh != nil {

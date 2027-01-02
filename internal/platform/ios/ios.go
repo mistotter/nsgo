@@ -555,8 +555,9 @@ func loadUIKit() {
 	// plain classes: a view changes between them with object_setClass, so
 	// neither is a subclass of the other and a send to super reaches UIKit.
 	viewMethods := slices.Concat(common, pressMethods(), keyboardResponderMethods())
-	classView = register("NsgoView", uiView, nil, viewMethods)
-	classRuleView = register("NsgoRuleView", uiView, nil, slices.Concat(viewMethods, hitTestMethod()))
+	viewProtocols := accessProtocols()
+	classView = register("NsgoView", uiView, viewProtocols, viewMethods)
+	classRuleView = register("NsgoRuleView", uiView, viewProtocols, slices.Concat(viewMethods, hitTestMethod()))
 	classContainer = register("NsgoContainer", uiView, nil, slices.Concat(viewMethods, []objc.MethodDef{{Cmd: sel("hitTest:withEvent:"), Fn: containerHitTest}}))
 	registerTextInput(slices.Concat(common, pressMethods()))
 	surfaceMethods = append(common,
@@ -3534,6 +3535,10 @@ func pressesBegan(self objc.ID, cmd objc.SEL, presses, event objc.ID) {
 				name = remoteArrowName(objc.Send[int](press, sel("type")))
 			}
 			if name != "" {
+				if app.composing() {
+					app.keyMatcher.Reset()
+					return
+				}
 				app.keyLayout.Saw(name)
 				id, consumed = app.keyMatcher.Match(app.keyLayout.ShortcutNames(name, code, apple.Modifiers(flags), true),
 					focus, false, time.Now())
