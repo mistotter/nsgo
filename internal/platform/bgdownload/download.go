@@ -679,12 +679,9 @@ func (m *Manager) transferOnce(ctx context.Context, att attempt, offset int64, v
 }
 
 func (m *Manager) streamBody(ctx context.Context, partialPath string, body io.Reader, offset, total int64, validator string, onProgress func(loaded, total int64, validator string)) error {
-	loaded := offset
-	onProgress(loaded, total, validator)
-	if ctx.Err() != nil {
-		return nil
-	}
-
+	// Open the partial file before publishing validator: a fresh 200 response must
+	// empty what an older version left, even when a pause has already canceled ctx,
+	// or the next resume would append the new version to the old bytes.
 	var (
 		file *os.File
 		err  error
@@ -704,6 +701,12 @@ func (m *Manager) streamBody(ctx context.Context, partialPath string, body io.Re
 	}
 	if err != nil {
 		return SafeError("cannot open the partial download file")
+	}
+	loaded := offset
+	onProgress(loaded, total, validator)
+	if ctx.Err() != nil {
+		_ = file.Close()
+		return nil
 	}
 
 	buf := make([]byte, copyBufferSize)

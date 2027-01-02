@@ -484,6 +484,62 @@ func TestDownloadPauseAndRangeResumeWithLastModified(t *testing.T) {
 	}
 }
 
+// A pause that lands as the server answers a resume with a new version must not
+// leave the old bytes paired with the new version's validator.
+func TestDownloadPauseDuringReplacedResponseRestarts(t *testing.T) {
+	oldBody := bytes.Repeat([]byte("old!"), 8<<10)
+	newBody := bytes.Repeat([]byte("NEW?"), 16<<10)
+	root := t.TempDir()
+	dest := filepath.Join(root, "file.bin")
+	updates := make(chan driver.DownloadProgress, 128)
+	var mgr *Manager
+	var attempt atomic.Int32
+	transport := func(ctx context.Context, req Request, consume func(Response, io.Reader) error) error {
+		response := func(etag string, length int) Response {
+			return Response{Status: 200, Headers: map[string][]string{driver.CanonicalHeaderKey("ETag"): {etag}}, ContentLength: int64(length)}
+		}
+		switch attempt.Add(1) {
+		case 1:
+			body, w := io.Pipe()
+			defer context.AfterFunc(ctx, func() { w.CloseWithError(ctx.Err()) })()
+			go func() { _, _ = w.Write(oldBody) }()
+			return consume(response(`"old"`, 2*len(oldBody)), body)
+		case 2:
+			mgr.Command(driver.DownloadCommand{Op: "pause", ID: "swap01"})
+			return consume(response(`"new"`, len(newBody)), bytes.NewReader(newBody))
+		}
+		if req.Headers["Range"] != "" {
+			start, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(req.Headers["Range"], "bytes="), "-"))
+			if err != nil {
+				return err
+			}
+			r := response(`"new"`, len(newBody)-start)
+			r.Status = 206
+			r.Headers[driver.CanonicalHeaderKey("Content-Range")] = []string{fmt.Sprintf("bytes %d-%d/%d", start, len(newBody)-1, len(newBody))}
+			return consume(r, bytes.NewReader(newBody[start:]))
+		}
+		return consume(response(`"new"`, len(newBody)), bytes.NewReader(newBody))
+	}
+	mgr, err := NewManager(filepath.Join(root, "journal"), transport, func(p driver.DownloadProgress) { updates <- p })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	paused := func(p driver.DownloadProgress) bool { return p.State == "paused" }
+	mgr.Command(driver.DownloadCommand{Op: "start", ID: "swap01", URL: "https://example.com/file", Path: dest})
+	waitProgress(t, updates, "swap01", func(p driver.DownloadProgress) bool { return p.State == "running" && p.Loaded > 0 })
+	mgr.Command(driver.DownloadCommand{Op: "pause", ID: "swap01"})
+	waitProgress(t, updates, "swap01", paused)
+	mgr.Command(driver.DownloadCommand{Op: "resume", ID: "swap01"})
+	waitProgress(t, updates, "swap01", paused)
+	mgr.Command(driver.DownloadCommand{Op: "resume", ID: "swap01"})
+	waitProgress(t, updates, "swap01", func(p driver.DownloadProgress) bool { return p.State == "completed" || p.State == "failed" })
+	if got, err := os.ReadFile(dest); err != nil || !bytes.Equal(got, newBody) {
+		t.Fatalf("resumed file mixes versions: len=%d want=%d err=%v", len(got), len(newBody), err)
+	}
+}
+
 func TestDownloadRangeResumeFallbacks(t *testing.T) {
 	t.Run("server ignores Range returns 200", func(t *testing.T) {
 		v1 := bytes.Repeat([]byte("A"), 128<<10)
