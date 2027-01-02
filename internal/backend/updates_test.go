@@ -226,6 +226,24 @@ func TestRuntimeConfigurationFindsTheRunningTargetsPackage(t *testing.T) {
 	}
 }
 
+func TestRuntimeWindowsSetupKeepsTheBuildAndCopiesArguments(t *testing.T) {
+	setup := &updater.WindowsSetup{
+		UninstallKey: "dev.nsgo.hello_is1",
+		SilentArgs:   []string{"/VERYSILENT"},
+		RelaunchArgs: []string{"/STARTAPP=1"},
+	}
+	configureUpdates(t, updater.Config{WindowsSetup: setup})
+	setup.UninstallKey, setup.SilentArgs[0], setup.RelaunchArgs[0] = "other", "changed", "changed"
+	c := configured(updates.Config{ID: "dev.nsgo.hello", Channel: "none"}, mustConfigured(t), false)
+	if c.Checks(false) || c.Channel != "none" {
+		t.Errorf("a Windows setup enabled updates: %+v", c)
+	}
+	got := c.WindowsSetup
+	if got == nil || got.UninstallKey != "dev.nsgo.hello_is1" || !slices.Equal(got.SilentArgs, []string{"/VERYSILENT"}) || !slices.Equal(got.RelaunchArgs, []string{"/STARTAPP=1"}) {
+		t.Errorf("configured setup %+v", got)
+	}
+}
+
 func TestRuntimeConfigurationDeferConfirmation(t *testing.T) {
 	configureUpdates(t, updater.Config{DeferConfirmation: true})
 	if c := updateConfig(); !c.DeferConfirmation {
