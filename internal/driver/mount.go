@@ -500,7 +500,7 @@ const (
 	ItemEditCommand
 	// ItemAppIcon shows the PNG Data ([]byte) as the running app's icon, or the packaged icon again when it is empty, without changing the app's files. Core sends it only where Environment.CanSetAppIcon is set, with an image it decoded.
 	ItemAppIcon
-	// ItemViewMenu gives view ID the system's menu of Menu, which a tap or hardware-keyboard activation on the view opens natively, or takes it away when Menu is empty. iOS covers the view with a button whose primary action is a UIMenu of the entries in their order, forwarding press state, reporting a chosen item with EventMenu and dismissal with EventMenuClosed (carrying ID with Count == 0). On tvOS 17.4 and later the select button of the remote opens it on the focused view; a view has no context menu there, and watchOS shows neither. Core sends it only where OS is OSIOS, those two included.
+	// ItemViewMenu gives view ID the system's menu of Menu, which a tap or hardware-keyboard activation on the view opens natively, or takes it away when Menu is empty. iOS covers the view with a button whose primary action is a UIMenu of the entries in their order, forwarding press state, reporting a chosen item with EventMenu and dismissal with EventMenuClosed (carrying ID with Count == 0). On tvOS 17.4 and later the select button of the remote opens it on the focused view; a view has no context menu there, and watchOS shows neither. On macOS it attaches the menu to a core.SystemButton's NSButton or NSPopUpButton. Core sends it only where OS is OSIOS (for any view) or OSMacOS (for a native SystemButton).
 	ItemViewMenu
 	// ItemCommitComposition ends the input method's composition in text field ID as the user's commit would: what it composed stays in the text, then a value set during the composition applies, as at any composition's end. Nothing happens without a composition.
 	ItemCommitComposition
@@ -1677,7 +1677,7 @@ type ViewProps struct {
 	// DragFiles are the absolute paths of the local files a drag on the view carries out of the app (core.DesktopViewProps.DragFiles), URLs on the web, nil for none; the view's events then hold EventDragFilesEnd. The list is shared and never changed, as Actions is; read it with DragFileList. DragFilesMove lets the destination move them rather than copy them.
 	DragFiles     *[]string
 	DragFilesMove bool
-	// LoadDragFile writes one of DragFiles once the destination asks for it (core.DesktopViewProps.LoadDragFile), nil for files that are there. iOS and Android call it on a goroutine of its own.
+	// LoadDragFile writes one of DragFiles once the destination asks for it (core.DesktopViewProps.LoadDragFile), nil for files that are there. macOS, Windows, Linux, iOS and Android call it on a goroutine of its own.
 	LoadDragFile *func(ctx context.Context, path string) error
 	// AcceptsValueDrop reports whether the view accepts desktop value drops (core.DesktopViewProps.OnValueDrop != nil). DropValueTypes, when non-nil and non-empty, restricts accepted payload Type names; read it with DropValueTypeList. DropValueActions, when non-zero, restricts accepted DragActions.
 	AcceptsValueDrop bool
@@ -1937,9 +1937,10 @@ type SharedTextLayout interface {
 
 // PreparedText is text a TextEngine shaped.
 type PreparedText interface {
-	// Measure returns the size of the text wrapped at maxWidth (Auto: no
-	// wrapping).
-	Measure(maxWidth Points) Size
+	// Measure returns the size of the text wrapped at maxExtent (Auto: no
+	// wrapping). For horizontal text maxExtent is the wrapping width; for
+	// vertical text it is the wrapping height.
+	Measure(maxExtent Points) Size
 	// Layout returns the text laid out in size, for the main thread to
 	// draw.
 	Layout(size Size) TextLayout

@@ -3,6 +3,7 @@
 package ios
 
 import (
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -546,6 +547,9 @@ func (in *input) applyText(text string) {
 	}
 	in.styleLines()
 	in.applying = false
+	if r, ok := in.selection(); ok {
+		in.fs.SetSelection(r)
+	}
 	in.updatePlaceholder()
 }
 
@@ -806,6 +810,9 @@ func (in *input) shouldChange(r apple.NSRange, repl string) bool {
 			}
 		}
 	}
+	if sel, ok := in.selection(); ok {
+		in.fs.SetSelection(sel)
+	}
 	kept, ok, whole := in.fs.Insert(in.text(), int(r.Length), repl)
 	in.holdReplacement(r, kept)
 	if whole && !undone {
@@ -978,8 +985,8 @@ func (in *input) insertText(text string) {
 	in.selectRange(caret)
 	in.applying = false
 	in.updatePlaceholder()
-	in.fs.SetSelection(caret)
 	in.fs.Edited(edit.Value)
+	in.fs.SetSelection(caret)
 }
 
 // setBar makes bar the view above the editor's keyboard.
@@ -1226,9 +1233,14 @@ func (v *view) configure(c *driver.InputConfig) {
 		f.Send(sel("setEditable:"), !c.Readonly && !c.Disabled)
 		f.Send(sel("setSelectable:"), !c.Disabled)
 		in.lift = 0
-		if c.Style.LineHeight > 0 {
-			natural := objc.Send[float64](objc.ID(font), sel("ascender")) - objc.Send[float64](objc.ID(font), sel("descender"))
-			in.lift = (float64(c.Style.LineHeight) - natural) / 2
+		if lh := float64(c.Style.LineHeight); lh > 0 {
+			// Match CoreText's half-leading baseline (apple/strut.go): TextKit
+			// places a fixed-height line's baseline at lineHeight - |descender|,
+			// whereas CoreText places it at round(ascent) + ceil((lh - h)/2 - 0.5).
+			rawA := objc.Send[float64](objc.ID(font), sel("ascender"))
+			rawD := -objc.Send[float64](objc.ID(font), sel("descender"))
+			rA, rD := math.Round(rawA), math.Round(rawD)
+			in.lift = (lh - rawD) - (rA + math.Ceil((lh-(rA+rD))/2-0.5))
 		}
 		// The lift comes off the top padding and goes below the text, so the text scrolls as far; UIKit takes no negative inset, so inputLayout raises the text view by what the top padding lacks.
 		p := c.Padding

@@ -1001,26 +1001,27 @@ type viewMenu struct {
 	onClose func()
 }
 
-// bindViewMenu sends the items menu returns as n's own primary-tap menu (ItemViewMenu) on iOS and tvOS, the only platforms that open one from a view, and stores onClose for its dismissal. A confined owner's view has none, as Scope.Confine keeps a PopupMenu from it.
+// bindViewMenu sends the items menu returns as n's own primary-tap menu (ItemViewMenu) on iOS and tvOS, and for a SystemButton on macOS, and stores onClose for its dismissal. A confined owner's view has none, as Scope.Confine keeps a PopupMenu from it.
 func (t *Tree) bindViewMenu(cx *Scope, n *node, menu func() []MenuItem, onClose func()) {
 	t.bindViewMenuSlot(cx, n, false, menu, onClose)
 }
 
 // SystemContextMenuAvailable reports whether IOSViewProps.ContextMenu gives the views cx makes the system's menu: on iOS, not a watch or a TV, and not in a scope Scope.Confine confined.
 func SystemContextMenuAvailable(cx *Scope) bool {
-	return systemControlsOn(cx) && confinement(cx.current()) == nil
+	return iosControlsOn(cx) && confinement(cx.current()) == nil
 }
 
 // bindViewContextMenu sends the items menu returns as n's own context menu (ItemViewMenu with On == true, UIContextMenuInteraction) on iOS. A confined owner's view has none, nor one on a watch or a TV, whose systems have no such menu.
 func (t *Tree) bindViewContextMenu(cx *Scope, n *node, menu func() []MenuItem) {
-	if !Untracked(cx, func() bool { return systemControlsOn(cx) }) {
+	if !Untracked(cx, func() bool { return iosControlsOn(cx) }) {
 		return
 	}
 	t.bindViewMenuSlot(cx, n, true, menu, nil)
 }
 
 func (t *Tree) bindViewMenuSlot(cx *Scope, n *node, context bool, menu func() []MenuItem, onClose func()) {
-	if cx.Env().hostUntracked() != OSIOS || confinement(n.owner) != nil {
+	host := cx.Env().hostUntracked()
+	if confinement(n.owner) != nil || (host != OSIOS && (context || host != OSMacOS || n.kind != driver.KindNative)) {
 		return
 	}
 	m := &viewMenu{onClose: onClose}

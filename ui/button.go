@@ -35,7 +35,7 @@ const (
 
 // Button is ui's button, as tall as its Size: Text with an optional
 // leading Icon, or the Icon alone in a square. base.Button gives the
-// behavior; the look is ui's. As Adapt.System says, on iOS it is the
+// behavior; the look is ui's. As Adapt.System says, on macOS and iOS it is the
 // system's (core.SystemButton), unless it sets a TextStyle or Style gives it a
 // background: ButtonPrimary glass filled with the accent, its text semibold
 // at SizeLarge, the ghosts no glass, and the others glass with their text's

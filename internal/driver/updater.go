@@ -32,6 +32,8 @@ type UpdaterState struct {
 	Legacy *UpdatePreference
 	// Mirrors are the https URL prefixes nsgo.yaml's updates.mirrors lists, which a check reads the manifest and its packages through before their origin unless the app replaced them (updater.SetMirrors).
 	Mirrors []string
+	// FailedVersion and FailedBuild name a release that crashed on launch and was rolled back (macOS), which package updater remembers so automatic background checks do not offer that build again.
+	FailedVersion, FailedBuild string
 }
 
 // UpdateOrigin is what a backend found out, as the app started, about where the running copy came from (updater.Origin). Linux, Windows and macOS report one.

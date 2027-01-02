@@ -104,6 +104,10 @@ func (s *nsSwitch) measure() {
 
 func (s *nsSwitch) View() any { return s.view }
 
+func (s *nsSwitch) control() objc.ID { return s.view }
+
+func (s *nsSwitch) setInvalid(invalid bool) { s.invalid = invalid }
+
 func (s *nsSwitch) SetProp(name string, value any) {
 	switch name {
 	case "checked":

@@ -77,5 +77,10 @@ func appBundle(exe string) string {
 	return bundle
 }
 
-// Await only marks a restarted process (Looping): Start's shell waits instead.
-func Await() { markRestarted() }
+// Await marks a restarted process (Looping) and, on macOS, coordinates a newly launched update's rollback state: Start's shell waits instead.
+func Await() {
+	markRestarted()
+	if awaitUpdate != nil {
+		awaitUpdate()
+	}
+}
