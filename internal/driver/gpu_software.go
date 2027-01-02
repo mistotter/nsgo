@@ -4035,18 +4035,20 @@ func (c *softDrawCtx) rasterSetupTriangle(t *rasterTri, r0, r1, r2 []softVarying
 						if !anyLive {
 							continue
 						}
+						// A lane is interpolated by whether the triangle covers it, not by whether the early depth test dropped it: what that test drops depends on the fragments still waiting, so on the thread count, and must not reach the neighbours' derivatives.
 						for i := range lanes {
 							lane := &lanes[i]
 							px, py := qx+(i&1), qy+(i>>1)
 							var fx, fy, w0, w1, w2, depth float32
-							if !lane.helper {
+							covered := coveredCount[i] > 0
+							if covered {
 								fx, fy, w0, w1, w2, depth = shadeAt(px, py, coveredCount[i], centX[i], centY[i])
 							} else {
 								fx, fy = float32(px)+0.5, float32(py)+0.5
 								w0, w1, w2 = baryAt(fx, fy)
 								depth = clampRange(z0+w1*(z1-z0)+w2*(z2-z0), minD, maxD)
 							}
-							w := weigh(w0, w1, w2, lane.helper)
+							w := weigh(w0, w1, w2, !covered)
 							lane.front = frontFacing
 							b.load(b.n+i, [4]float32{fx, fy, depth, w.invSum}, frontFacing, &w, r0, r0, r1, r2)
 						}
@@ -4116,7 +4118,7 @@ func (c *softDrawCtx) rasterSetupTriangle(t *rasterTri, r0, r1, r2 []softVarying
 					anyLive := false
 					for i := range live {
 						px, py := qx+(i&1), qy+(i>>1)
-						live[i] = false
+						live[i], coveredCount[i] = false, 0
 						if px < minX || px > maxX || py < minY || py > maxY {
 							continue
 						}
@@ -4134,14 +4136,15 @@ func (c *softDrawCtx) rasterSetupTriangle(t *rasterTri, r0, r1, r2 []softVarying
 						l := &q.lanes[i]
 						px, py := qx+(i&1), qy+(i>>1)
 						var fx, fy, w0, w1, w2, depth float32
-						if live[i] {
+						covered := coveredCount[i] > 0
+						if covered {
 							fx, fy, w0, w1, w2, depth = shadeAt(px, py, coveredCount[i], centX[i], centY[i])
 						} else {
 							fx, fy = float32(px)+0.5, float32(py)+0.5
 							w0, w1, w2 = baryAt(fx, fy)
 							depth = clampRange(z0+w1*(z1-z0)+w2*(z2-z0), minD, maxD)
 						}
-						w := weigh(w0, w1, w2, !live[i])
+						w := weigh(w0, w1, w2, !covered)
 						interpolate(l.ctx.interpVaryings, &w)
 						l.fragCoord = [4]float32{fx, fy, depth, w.invSum}
 						l.frontFacing = frontFacing

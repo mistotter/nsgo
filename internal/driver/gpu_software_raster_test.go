@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"reflect"
 	"runtime"
 	"strings"
@@ -506,6 +507,75 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
 			}
 		}
 	})
+}
+
+// The early depth test drops a fragment only once the one in front of it has left its worker's batch, which the thread count decides. Whether it is dropped must not change the derivatives of the other fragments of its quad, so small multisampled triangles drawn over each other look the same with any number of workers.
+func TestGPUSoftwareRasterWorkersMatchSerialWithDerivativesOfHiddenFragments(t *testing.T) {
+	prog, err := wgsl.CompilePipeline(`
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32> };
+@vertex fn vs_main(@location(0) pos: vec4<f32>, @location(1) color: vec4<f32>) -> VOut {
+	var o: VOut;
+	o.pos = pos;
+	o.color = color;
+	return o;
+}
+@fragment fn fs_main(in: VOut) -> @location(0) vec4<f32> {
+	return vec4<f32>(abs(dpdxFine(in.color.xyz)) + abs(dpdyFine(in.color.xyz)), 1.0);
+}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const w, h, tris = 64, 48, 3000
+	rng := rand.New(rand.NewPCG(3, 4))
+	var verts []float32
+	for range tris {
+		cx, cy, z := rng.Float32()*2-1, rng.Float32()*2-1, rng.Float32()
+		for range 3 {
+			verts = append(verts, cx+(rng.Float32()-0.5)*0.4, cy+(rng.Float32()-0.5)*0.4, z, 1, rng.Float32(), rng.Float32(), rng.Float32(), 1)
+		}
+	}
+	data := packF32s(verts...)
+	render := func(workers int) []byte {
+		dev := NewGPUSoftwareDevice(w, h, GPUViewConfig{ColorFormat: GPUFormatRGBA8Unorm, DepthFormat: GPUFormatDepth32Float, SampleCount: 4})
+		defer dev.Close()
+		dev.rasterWorkers = workers
+		_, err := dev.Submit(GPUFrame{
+			Ops: []GPUResourceOp{
+				{Kind: GPUOpCreateBuffer, ID: 1, Buffer: &GPUBufferDesc{Size: uint64(len(data)), Usage: GPUBufferVertex, Data: data}},
+				{Kind: GPUOpCreatePipeline, ID: 2, Pipeline: &GPUPipelineDesc{
+					Vertex:   GPUShaderStage{IR: prog.IR, EntryPoint: "vs_main"},
+					Fragment: GPUShaderStage{IR: prog.IR, EntryPoint: "fs_main"},
+					VertexBuffers: []GPUVertexBufferLayout{{Stride: 32, Attributes: []GPUVertexAttribute{
+						{Format: GPUVertexFloat32x4, Offset: 0, Location: 0},
+						{Format: GPUVertexFloat32x4, Offset: 16, Location: 1},
+					}}},
+					DepthStencil: &GPUDepthStencilState{Format: GPUFormatDepth32Float, DepthWrite: true, DepthCompare: GPUCompareLess},
+					Targets:      []GPUColorTargetState{{Format: GPUFormatRGBA8Unorm, WriteMask: GPUColorWriteAll}},
+					SampleCount:  4,
+				}},
+			},
+			Passes: []GPUPass{{
+				ColorAttachments: []GPUColorAttachment{{LoadOp: GPULoadClear, StoreOp: GPUStoreStore}},
+				DepthStencil:     &GPUDepthStencilAttachment{DepthLoadOp: GPULoadClear, DepthStoreOp: GPUStoreStore, ClearDepth: 1},
+				Commands: []GPUCommand{
+					{Kind: GPUCmdSetPipeline, ID: 2},
+					{Kind: GPUCmdSetVertexBuffer, Slot: 0, ID: 1},
+					{Kind: GPUCmdDraw, U0: 3 * tris},
+				},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dev.SurfaceImage().Pix
+	}
+	serial := render(1)
+	for _, workers := range []int{2, 3, 7, 12} {
+		if got := render(workers); !bytes.Equal(got, serial) {
+			t.Errorf("%d workers differ from the serial render", workers)
+		}
+	}
 }
 
 // A goroutine locked to its thread, as the engine's is, may draw in parallel with derivatives: each worker ends its quad's coroutines on its own goroutine, as the runtime throws when a locked goroutine switches to a coroutine another goroutine made.
