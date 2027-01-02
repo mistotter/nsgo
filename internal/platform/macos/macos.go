@@ -438,6 +438,7 @@ type surface struct {
 	axCovers              []*view // the outermost views the newest modal covers (coverAccessibility)
 	focusRequest          bool    // an explicit focus command may run during a click
 	suppressImplicitFocus bool    // suppresses AppKit's automatic key-view focus when the window becomes key or orders on screen
+	keyingPanel           bool    // handing key window to an overlay panel; suppresses owner resign-key teardown
 	fieldEditor           objc.ID // NSGo's field editor of the window, made as a field first edits
 	// content tracks live content layers, viewport-clipped text slices, and
 	// views deferred until visible.
@@ -760,6 +761,8 @@ func loadAppKit() {
 	}, {
 		Cmd: selAccessibilityChildrenInNavigationOrder, Fn: windowNavigationChildren,
 	}, {
+		Cmd: sel("accessibilityFocusedUIElement"), Fn: windowAccessibilityFocusedUIElement,
+	}, {
 		Cmd: sel("layoutIfNeeded"),
 		Fn: func(self objc.ID, cmd objc.SEL) {
 			apple.Super(self, cmd)
@@ -807,9 +810,10 @@ func loadAppKit() {
 		// takes them, as a text view would, rather than beep.
 		objc.MethodDef{Cmd: sel("keyDown:"), Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
 			// The content view is outside AppKit's key view loop; enter through the app's root instead.
-			const tab, shift = 48, 1 << 17
-			if v := views[self]; v != nil && objc.Send[uint16](event, sel("keyCode")) == tab {
-				v.surface.tabFromSurface(objc.Send[uint](event, sel("modifierFlags"))&shift != 0)
+			const tab = 48
+			flags := apple.Modifiers(objc.Send[uint](event, sel("modifierFlags")))
+			if v := views[self]; v != nil && objc.Send[uint16](event, sel("keyCode")) == tab && !flags.Platform && !flags.Control && !flags.Alt {
+				v.surface.tabFromSurface(flags.Shift)
 			}
 		}},
 		objc.MethodDef{Cmd: sel("nsgoSelectionAction:"), Fn: surfaceSelectionAction},
@@ -2452,8 +2456,8 @@ func (s *surface) filterEvent(event objc.ID) objc.ID {
 	case typeKeyDown:
 		s.keyRepeats = objc.Send[bool](event, sel("isARepeat"))
 		if !s.hasKeys() {
-			// A panel whose focused view left keeps the keys, with nothing in it focused.
-			if s.focusWindow() != s.window && s.tabFromFocusStart(event) {
+			// A panel whose focused view left (or blurred on Return) keeps the keys, with nothing in it focused.
+			if s.focusWindow() != s.window && s.tabWhenUnfocused(event) {
 				return 0
 			}
 			break
@@ -2498,10 +2502,11 @@ func (s *surface) filterEvent(event objc.ID) objc.ID {
 		if s.keyScroll(event) {
 			return 0
 		}
-		if s.tabFromFocusStart(event) {
+		if s.tabWhenUnfocused(event) {
 			return 0
 		}
 	case typeLeftDown:
+		s.focusStart, s.focusStartIn = 0, 0
 		s.panelDrag = nil
 		s.pressedHit = 0
 		s.pressedViews = nil
@@ -4145,7 +4150,7 @@ func (s *surface) apply(b *driver.MountBatch) {
 			wasActive := v.viewProps().ActiveDescendant
 			v.setProps(it.ViewProps)
 			p := it.ViewProps
-			if p != nil && p.ActiveDescendant != wasActive && p.ActiveDescendant != 0 {
+			if p != nil && p.ActiveDescendant != wasActive && (p.ActiveDescendant != 0 || wasActive != 0 && v.axElement && p.Role.HoldsRows()) {
 				activeChanged = append(activeChanged, v)
 			}
 			if p.BeyondWindow != wasBeyond {
@@ -4649,6 +4654,9 @@ func trackingArea(view objc.ID, moves bool) objc.ID {
 }
 
 func (v *view) dispatch(kind driver.EventKind) {
+	if kind == driver.EventFocus && v.surface != nil {
+		v.surface.focusStart, v.surface.focusStartIn = 0, 0
+	}
 	v.report(driver.Event{Kind: kind})
 }
 

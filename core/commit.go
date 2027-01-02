@@ -141,8 +141,8 @@ func (t *Tree) commit(shared bool) *driver.MountBatch {
 	t.commitStart = t.rt.clock.Now()
 	t.layoutWas = t.layoutUntil
 	t.appDeleted = false
-	if devtools.Available && t.devSource == nil {
-		if devtools.Enabled && t.devDrawn == nil {
+	if t.devSource == nil {
+		if ((devtools.Available && devtools.Enabled) || len(t.layoutCalls) > 0 || len(t.anim.ops) > 0) && t.devDrawn == nil {
 			t.ensureDevDrawn()
 		}
 		if t.devDrawn != nil {
@@ -285,7 +285,7 @@ func (t *Tree) commit(shared bool) *driver.MountBatch {
 		t.streakOpened = false
 		t.streak.Hold(t.rt.clock.Now())
 	}
-	if len(t.items) == 0 && (!devtools.Available || t.devNative == nil || !t.devNative.pending) {
+	if len(t.items) == 0 && (t.devNative == nil || !t.devNative.pending) {
 		return nil
 	}
 	if len(t.items) > 0 {
@@ -300,17 +300,16 @@ func (t *Tree) commit(shared bool) *driver.MountBatch {
 		wk := t.WorkCounts().Since(workBefore)
 		causes.Work = &wk
 	}
-	if devtools.Available && t.syncDevDrawnFn != nil {
+	if t.syncDevDrawnFn != nil {
 		t.syncDevDrawnFn(t.commitStart)
+		t.ensurePresentationTick()
 	}
 	devOnly := false
 	if devtools.Available && t.highlights != nil {
 		t.noteChanges(t.items)
 		devOnly = t.onlyDevItems(t.items)
 	}
-	if devtools.Available {
-		t.noteGeometryVersion(t.items)
-	}
+	t.noteGeometryVersion(t.items)
 	t.lastItems, t.lastShared = len(t.items), shared
 	items := t.items
 	if !shared {
@@ -330,7 +329,7 @@ func (t *Tree) commit(shared bool) *driver.MountBatch {
 	if devtools.Available && devtools.HasCommitListeners() {
 		devtools.RecordCommit(t.Graph(), int(t.id), b, t.rt.clock.Now().Sub(t.commitStart))
 	}
-	if devtools.Available && t.devNative != nil && t.devNative.requested {
+	if t.devNative != nil && t.devNative.requested {
 		b.GeometryVersion = uint64(t.commits)
 		t.devNative.pending = false
 	}
@@ -349,10 +348,16 @@ func (t *Tree) commit(shared bool) *driver.MountBatch {
 func (t *Tree) timeLayout() {
 	if !driver.TraceCauses {
 		t.layout()
+		if len(t.growingInputs) > 0 {
+			t.refitInputs()
+		}
 		return
 	}
 	began := time.Now()
 	t.layout()
+	if len(t.growingInputs) > 0 {
+		t.refitInputs()
+	}
 	t.rt.causes.layout += time.Since(began)
 }
 
@@ -626,16 +631,25 @@ func (t *Tree) flushCommands() {
 	t.commands = t.commands[:0]
 }
 
-// flushNonScrollCommands flushes commands except scroll moves when placeholder
-// reflow is scheduling another commit round, so ItemScrollTo/ItemScrollBy run
-// after the reflowed ItemScrollContent instead of being clamped to the
-// pre-reflow content size.
+// flushNonScrollCommands flushes commands except scroll moves, focus commands,
+// and commands targeting not-yet-created views when placeholder reflow is
+// scheduling another commit round, so ItemScrollTo/ItemScrollBy run after the
+// reflowed ItemScrollContent, focused views stay pinned across reflow rounds,
+// and commands queued during syncCulled run after ItemCreate.
 func (t *Tree) flushNonScrollCommands() {
 	kept := t.commands[:0]
 	for _, c := range t.commands {
-		if c.Kind == driver.ItemScrollTo || c.Kind == driver.ItemScrollBy {
+		if c.Kind == driver.ItemScrollTo || c.Kind == driver.ItemScrollBy ||
+			c.Kind == driver.ItemFocus || c.Kind == driver.ItemAccessibilityFocus {
 			kept = append(kept, c)
 			continue
+		}
+		if c.ID != 0 {
+			if n := t.nodes[c.ID]; n != nil && !n.deleted && !n.created {
+				kept = append(kept, c)
+				t.changed = true
+				continue
+			}
 		}
 		if a, ok := c.Payload.(*driver.AlertConfig); ok && c.Kind == driver.ItemAlert {
 			a.FontScale = t.fontScale
@@ -702,7 +716,7 @@ func (t *Tree) commitRound(last bool) {
 		len(t.peerParents) == 0 && len(t.anchoredScrolls) == 0 &&
 		len(t.edgePinned) == 0 && len(t.pendingOverflow) == 0 &&
 		len(t.scrollAnchors) == 0 && len(t.labels) == 0 && len(t.tooltips) == 0 &&
-		len(t.scrollTargets) == 0 && len(t.reveals) == 0 &&
+		len(t.scrollTargets) == 0 && len(t.reveals) == 0 && len(t.keyFocuses) == 0 &&
 		len(t.view.hosted) == 0 && len(t.frames) == 0 && !t.keysChanged &&
 		!t.topBgDirty && !t.hasAttachments && !t.hasGroups && t.updateListsFn == nil && len(t.viewportReaders) == 0 &&
 		t.nav == nil && len(t.backs) == 0 && !t.historyAgain &&
@@ -748,7 +762,11 @@ func (t *Tree) commitRound(last bool) {
 	t.updateContainerReaders()
 	t.resolve(t.view, textFields{Language: lang}, false)
 	for range 4 {
-		if !t.materializeIncompatiblePlaceholders() {
+		changed := t.materializeIncompatiblePlaceholders()
+		if t.materializeKeyTargets() {
+			changed = true
+		}
+		if !changed {
 			break
 		}
 		t.updatePeerStyles()
@@ -856,6 +874,7 @@ func (t *Tree) commitRound(last bool) {
 		t.nav.emitHeaderViews(t)
 	}
 	t.checkPointerLock()
+	t.focusKeyViews()
 	var pendingNoReveal *node
 	if n := t.focusNoReveal; n != nil {
 		for _, it := range t.commands {
@@ -898,7 +917,7 @@ func (t *Tree) commitRound(last bool) {
 	t.emitMoves()
 	t.lap(phaseMount)
 	t.cull.reflow = false
-	t.syncCulled()
+	t.syncCulled(t.focusNoReveal)
 	t.syncRowOrders()
 	for _, id := range t.released {
 		if n := t.nodes[id]; n != nil {
@@ -980,7 +999,7 @@ func (t *Tree) commitRound(last bool) {
 		len(t.attachRefit) == 0 && len(t.placeholderAsks) == 0 &&
 		len(t.classParents) == 0 && len(t.peerParents) == 0 &&
 		len(t.containerReaders) == 0 && len(t.relationRoots) == 0 &&
-		len(t.fastTexts) == 0 && len(t.reveals) == 0 && len(t.waiting) == 0 &&
+		len(t.fastTexts) == 0 && len(t.reveals) == 0 && len(t.keyFocuses) == 0 && len(t.waiting) == 0 &&
 		len(t.listContentChanged) == 0 && len(t.pagesTurned) == 0 &&
 		len(t.pips) == 0 && len(t.accessories) == 0 &&
 		len(t.headerViews) == 0 && len(t.inputBars) == 0 &&
@@ -1004,11 +1023,11 @@ func (t *Tree) commitRound(last bool) {
 			}
 		}
 	}
-	if devtools.Available && t.syncDevDrawnFn != nil {
-		t.resolveLayoutMotion()
-		t.syncDevDrawnFn(t.commitStart)
-	}
 	if devtools.Available && t.bumpAudit != nil {
+		if t.syncDevDrawnFn != nil {
+			t.resolveLayoutMotion()
+			t.syncDevDrawnFn(t.commitStart)
+		}
 		t.bumpAudit()
 	}
 	t.insetBars()
@@ -1061,7 +1080,7 @@ func (t *Tree) commitFastTexts() bool {
 		}
 		tn.engine, tn.measures = t.text, &t.measures
 		tn.setFlag(tfColorAtDraw, t.textColorAtDraw)
-		fontChanged := tn.fonts != t.fonts || tn.fontStale
+		fontChanged := tn.fonts != t.fonts || tn.hasCacheFlag(tfFontStale)
 		var ts driver.TextStyle
 		var shadow driver.TextShadow
 		styleChanged := false
@@ -1091,6 +1110,7 @@ func (t *Tree) commitFastTexts() bool {
 			scale := tn.fontMultiplier(t.fontScale)
 			pal := n.palette()
 			ts = scaleText(inherited.textStyleWithPalette(pal), scale)
+			ts.WritingMode = tn.writingMode
 			ts.RTL = n.textRTL(inherited, tn.content)
 			ts.Align = sidedAlign(ts.Align, ts.RTL)
 			shadow = inherited.textShadowWithPalette(pal)
@@ -1139,7 +1159,8 @@ func (t *Tree) commitFastTexts() bool {
 				}
 				h := t.measures.HashWithStyle(&tn.text, tn.styleHash)
 				same := hadPrev && h == oldHash && !fontChanged
-				tn.hash, tn.fonts, tn.fontStale, tn.resolved = h, t.fonts, false, true
+				tn.hash, tn.fonts, tn.resolved = h, t.fonts, true
+				tn.setFlag(tfFontStale, false)
 				if !hadPrev || fontChanged || styleChanged {
 					t.setTextFontDeps(n)
 				}
@@ -1455,11 +1476,12 @@ func (t *Tree) resolveNode(n *node, inherited textFields, inheritedPS *Scope, in
 		}
 		scale := tn.fontMultiplier(t.fontScale)
 		ts := scaleText(inherited.textStyleWithPalette(pal), scale)
+		ts.WritingMode = tn.writingMode
 		ts.RTL = n.textRTL(inherited, tn.content)
 		ts.Align = sidedAlign(ts.Align, ts.RTL)
 		sized := tn.attachments > 0 && t.sizeAttachments(n, inherited, scale, kids)
 		shadow := inherited.textShadowWithPalette(pal)
-		fontChanged := tn.fonts != t.fonts || tn.fontStale
+		fontChanged := tn.fonts != t.fonts || tn.hasCacheFlag(tfFontStale)
 		styleEq := tn.resolved && !fontChanged && ts.Equal(tn.text.Style)
 		if tn.stale || sized || !styleEq || shadow != tn.text.Shadow {
 			lines, ellipsize := n.textLimits()
@@ -1527,7 +1549,7 @@ func (t *Tree) resolveNode(n *node, inherited textFields, inheritedPS *Scope, in
 					}
 					spanStyle := scaleText(own.textStyleWithPalette(pal), scale)
 					spanStyle.BaselineShift = spanBaselineShift(*spStyle, ts.Font.Size, spanStyle)
-					spanStyle.RTL, spanStyle.LineBreak = ts.RTL, ts.LineBreak
+					spanStyle.RTL, spanStyle.LineBreak, spanStyle.WritingMode = ts.RTL, ts.LineBreak, ts.WritingMode
 					spanStyle.Align = sidedAlign(spanStyle.Align, ts.RTL)
 					tn.spans[k].end = b.Len()
 					span := driver.TextSpan{
@@ -1575,7 +1597,8 @@ func (t *Tree) resolveNode(n *node, inherited textFields, inheritedPS *Scope, in
 				}
 				h := t.measures.HashWithStyle(&tn.text, tn.styleHash)
 				same := hadPrev && h == oldHash && !fontChanged
-				tn.hash, tn.fonts, tn.fontStale, tn.resolved = h, t.fonts, false, true
+				tn.hash, tn.fonts, tn.resolved = h, t.fonts, true
+				tn.setFlag(tfFontStale, false)
 				if !styleEq || len(at.Spans) > 0 || oldHadSpans {
 					t.setTextFontDeps(n)
 				}
@@ -2128,7 +2151,7 @@ func (t *Tree) emitParts(n *node) bool {
 				}
 			case driver.KindScroll:
 				if sc := n.scroll; sc != nil && t.nav == nil && n.table == nil && sc.on.onLoadMore == nil &&
-					!(devtools.Available && t.devDrawn != nil && n.bound != nil) &&
+					!(t.devDrawn != nil && n.bound != nil) &&
 					!sc.resend && !sc.flexContent && sc.sent.HeaderInset == 0 &&
 					sc.by == (Point{}) && sc.asked == (Point{}) && sc.to == nil &&
 					sc.content == sc.sentContent && sc.sentFitted == n.fittedContent(&sc.sent) {
@@ -2200,6 +2223,9 @@ func (t *Tree) emitParts(n *node) bool {
 				vs = n.viewStyle()
 			}
 			if vs != *n.sent.viewStyle {
+				if t.devSource == nil && t.devDrawn == nil && (vs.Transition.Duration > 0 || vs.Animation.Active()) {
+					t.ensureDevDrawnMidCommit()
+				}
 				var sent *driver.ViewStyle
 				switch {
 				case vs == defaultViewStyle:
@@ -2279,8 +2305,11 @@ func (t *Tree) emitParts(n *node) bool {
 		// Its parent's hit tests look for it anywhere from now on.
 		n.transformed, styled = true, true
 	}
+	if t.devSource == nil && t.devDrawn == nil && n.scroll != nil && n.bound != nil && n.bound.scroll != (AnimatedXY{}) {
+		t.ensureDevDrawnMidCommit()
+	}
 	ev := n.events()
-	if devtools.Available && t.devDrawn != nil && n.scroll != nil && n.bound != nil && n.bound.scroll != (AnimatedXY{}) {
+	if t.devDrawn != nil && n.scroll != nil && n.bound != nil && n.bound.scroll != (AnimatedXY{}) {
 		ev |= 1 << driver.EventScrollEnd
 	}
 	if ev != n.sent.events {
@@ -2317,8 +2346,9 @@ func (t *Tree) emitParts(n *node) bool {
 			in.sent = c
 			t.items = append(t.items, driver.MountItem{Kind: driver.ItemInput, ID: n.id, Payload: &c})
 		}
-		if first || in.value != in.shown && !in.composesRebased() {
+		if first || in.value != in.shown && !in.composesEdit() {
 			in.shown = in.value
+			in.composed = nil
 			t.items = append(t.items, driver.MountItem{Kind: driver.ItemInputValue, ID: n.id, Value: in.value, Count: in.count, On: in.config.Masked})
 		}
 		if first && in.deferredSelection != nil {
@@ -2510,7 +2540,7 @@ func (t *Tree) emitParts(n *node) bool {
 func (t *Tree) layoutText(n *node) *driver.TextContent {
 	tn := n.text
 	box := tn.box
-	if f := tn.alignV.fraction(); f > 0 {
+	if f := tn.alignV.fraction(); f > 0 && !tn.writingMode.IsVertical() {
 		if h := tn.size(box.Size.Width).Height; h < box.Size.Height {
 			box.Origin.Y += f * (box.Size.Height - h)
 			box.Size.Height = h
@@ -2535,14 +2565,22 @@ func (t *Tree) layoutText(n *node) *driver.TextContent {
 			prepared := fs.fitted
 			text = &fitted
 			if tn.noWrap {
-				box.Size.Width = max(box.Size.Width, ceil(prepared.Measure(Auto).Width, t.ratio))
+				if tn.writingMode.IsVertical() {
+					box.Size.Height = max(box.Size.Height, ceil(prepared.Measure(Auto).Height, t.ratio))
+				} else {
+					box.Size.Width = max(box.Size.Width, ceil(prepared.Measure(Auto).Width, t.ratio))
+				}
 			}
 			return t.makeTimedTextContent(text, prepared, box)
 		}
 	}
 	if tn.noWrap {
 		// Unwrapped lines overflow the box.
-		box.Size.Width = max(box.Size.Width, ceil(tn.size(Auto).Width, t.ratio))
+		if tn.writingMode.IsVertical() {
+			box.Size.Height = max(box.Size.Height, ceil(tn.size(Auto).Height, t.ratio))
+		} else {
+			box.Size.Width = max(box.Size.Width, ceil(tn.size(Auto).Width, t.ratio))
+		}
 	}
 	shareable := t.canShareLayout(tn)
 	if shareable {
@@ -2679,9 +2717,22 @@ func fitText(engine driver.TextEngine, text *driver.AttributedText, size Size, l
 	measure := func(t *driver.AttributedText) Size {
 		p := engine.Prepare(t)
 		defer p.Release()
+		if t.Style.WritingMode.IsVertical() {
+			return p.Measure(size.Height)
+		}
 		return p.Measure(size.Width)
 	}
 	fits := func(t driver.AttributedText) bool {
+		if t.Style.WritingMode.IsVertical() {
+			limit := size.Width
+			if t.MaxLines > 0 {
+				limit = min(limit, measure(&t).Width)
+			}
+			all := t
+			all.MaxLines = 0
+			full := measure(&all)
+			return full.Width <= limit+0.5 && full.Height <= size.Height+0.5
+		}
 		// Untruncated, the text must be no taller than its truncated self
 		// (nothing cut) and than the box.
 		limit := size.Height

@@ -156,6 +156,7 @@ type Tree struct {
 	// fitted to their width in this commit (fitAttachments).
 	attachRefit       []*node
 	attachFitted      map[*node]struct{}
+	growingInputs     []*node
 	hasStacked        bool
 	hasGroups         bool
 	fastTexts         []*node
@@ -383,10 +384,11 @@ type Tree struct {
 	blurredHidden *node
 	focusChain    []*node
 	focusMoved    bool
-	// focusStart is where the focus was as its view left the tree, until something takes it, and focusStartSent the views last sent for it (ItemFocusStart).
+	// focusStart is where the focus was as its view left the tree (or after Return blurred a field), until something takes it, and focusStartSent the views last sent for it (ItemFocusStart).
 	focusStart     focusStart
 	focusStartSent [2]NodeID
-	focusStarted   bool // TakeFocusStarted
+	focusStarted   bool  // TakeFocusStarted
+	submittedBlur  *node // field that just submitted with SubmitBehaviorBlurAndSubmit, awaiting its EventBlur
 	// modality is what the user last gave the surface input with
 	// (driver.EventInputModality), 0 before any. focusVisible is whether
 	// the focus shows (focusShows), decided as it moves and again as a key
@@ -408,6 +410,9 @@ type Tree struct {
 	focusByKeyboard bool
 	focusHint       *node
 	focusNoReveal   *node
+	// focusSeq counts ItemFocus commands queued via command so a later
+	// explicit focus supersedes an earlier deferred FocusKey in the same turn.
+	focusSeq uint64
 	// focusAsked is the view the app last asked to focus, by a Ref's Focus or an input's AutoFocus, and modalFocus the one what opened gave the focus until the platform reports a focus or the user gives input (focusFirst).
 	focusAsked, modalFocus *node
 	// modalBacks are the views the open modals give the focus to as they close (focusUnderModal).
@@ -420,6 +425,8 @@ type Tree struct {
 	frames []*node
 	// reveals are the Reveals asked for, done at the commit's layout.
 	reveals []reveal
+	// keyFocuses are the FocusKey requests waiting for their commit's rows.
+	keyFocuses []focusKey
 	// anchoredScrolls are the Scrolls with AnchorContent, and scrollAnchors what each keeps in place through a round's layout (scrollanchor.go).
 	anchoredScrolls []*node
 	scrollAnchors   []scrollAnchor
@@ -1157,6 +1164,7 @@ const (
 	tfColorAtDraw uint8 = 1 << iota
 	tfHasStyleHash
 	tfSingleFast
+	tfFontStale
 )
 
 type textNode struct {
@@ -1202,8 +1210,9 @@ type textNode struct {
 	sentBox  Bounds
 	shownBox Bounds // where the layout went: box, moved by its vertical alignment
 
-	ellipsize EllipsizeMode
-	alignV    TextAlignVertical
+	ellipsize   EllipsizeMode
+	writingMode WritingMode
+	alignV      TextAlignVertical
 	// selectable is the text's own Selectable, over the UserSelect it
 	// inherits.
 	selectable Selectable
@@ -1212,14 +1221,13 @@ type textNode struct {
 	// noScale and maxScale limit the user's text size setting.
 	noScale bool
 	// fit shrinks the text into its box, down to minScale.
-	fit       bool
-	stale     bool // content or style changed since prepared
-	fontStale bool // a font family this text depends on changed
-	resent    bool // a new prepared text needs a new layout
+	fit    bool
+	stale  bool // content or style changed since prepared
+	resent bool // a new prepared text needs a new layout
 	// noWrap keeps the lines unwrapped (WhiteSpaceNoWrap).
 	noWrap     bool
 	resolved   bool  // tn.text has been resolved at least once (prepared may be lazy)
-	cacheFlags uint8 // tfColorAtDraw | tfHasStyleHash | tfSingleFast
+	cacheFlags uint8 // tfColorAtDraw | tfHasStyleHash | tfSingleFast | tfFontStale
 }
 
 func (tn *textNode) ensureAttachState() *textAttachState {
@@ -1305,7 +1313,7 @@ func (tn *textNode) shares() bool {
 
 // firstBaseline returns how far the first baseline is below the top of a content box of size, placed and fitted in it as Tree.layoutText does. It is the laid-out text's own, as only that knows the fonts its first line fell back to, and costs that layout, which the text then shows where layouts are shared.
 func (tn *textNode) firstBaseline(size Size) (Points, bool) {
-	if !tn.resolved || tn.text.Text == "" {
+	if !tn.resolved || tn.text.Text == "" || tn.writingMode.IsVertical() {
 		return 0, false
 	}
 	var top Points
@@ -1382,7 +1390,15 @@ func (tn *textNode) attachmentAvailable() layout.Size[layout.AvailableSpace] {
 // narrower still, and it breaks its words in that. A text that fits in
 // room unbroken has its words left unmeasured.
 func (tn *textNode) fitContent(room Points, limit layout.Opt) Points {
-	if !tn.resolved || tn.size(Auto).Width <= room {
+	if !tn.resolved {
+		return room
+	}
+	autoSize := tn.size(Auto)
+	extent := autoSize.Width
+	if tn.writingMode.IsVertical() {
+		extent = autoSize.Height
+	}
+	if extent <= room {
 		return room
 	}
 	// Rounded up as a measured width is: in exactly its natural width, a
@@ -1513,7 +1529,12 @@ func (tn *textNode) minContent() Points {
 			widen(tn.measures.Word(tn.engine, &at), first)
 		default:
 			p := tn.engine.Prepare(&at)
-			widen(p.Measure(Auto).Width, first)
+			s := p.Measure(Auto)
+			if tn.writingMode.IsVertical() {
+				widen(s.Height, first)
+			} else {
+				widen(s.Width, first)
+			}
 			p.Release()
 		}
 	}
@@ -1791,18 +1812,32 @@ type inputNode struct {
 	// OnContentSizeChange.
 	measured, sized preparedInput
 	measuredDirty   bool // measured is deferred while layout is independent of the value
-	reported        Size // the content size last reported
-	reportedOK      bool
-	composing       bool // an input method composition is active
-	staleRange      bool
-	composedSize    bool // reported was measured while composing
+	inGrowing       bool // registered in Tree.growingInputs
+	// measureWidth is the unrounded content width measure last saw, measuredAt
+	// the rounded width it measured at, measuredH the height it returned, and
+	// measuredOK whether measure ran with the current prepared text.
+	measureWidth Points
+	measuredAt   Points
+	measuredH    Points
+	measuredOK   bool
+	// fitWidth is the rounded content width refitInputs pinned for unrounded
+	// width fitFor at fitRatio (when fitValid is true).
+	fitFor       Points
+	fitWidth     Points
+	fitRatio     float32
+	fitValid     bool
+	reported     Size // the content size last reported
+	reportedOK   bool
+	composing    bool // an input method composition is active
+	staleRange   bool
+	composedSize bool // reported was measured while composing
 	// continueLists is Input's, and at the selection as far as the engine knows.
 	continueLists bool
 	at            TextRange
 	// typedCaret is where the platform reports the caret after a line break that a list went on from, and listCaret where the value sent for it puts it. They are equal when no report is due.
 	typedCaret, listCaret int
-	// rebased is the value an edit of a text older than the app's value made of it, nil once the app set another (rebase.go).
-	rebased *string
+	// composed holds the pre-composition baseline and last OnChange value while composing, nil once the app sets another value externally or composition ends (rebase.go).
+	composed *composedEdit
 	// Multiline scrolling and app-drawn scroll bar (scrollbars.go).
 	ownBar            ScrollbarMaker
 	hideIndicator     bool
@@ -2638,6 +2673,9 @@ func (t *Tree) discard(n *node) {
 	if (t.focus != nil || t.focusStart.parent != nil) && (n.parent == nil || !n.parent.deleted) {
 		t.leaves(n)
 	}
+	if t.submittedBlur == n {
+		t.submittedBlur = nil
+	}
 	t.invalidatePageOrigins()
 	t.invalidateBackPlacesFor(n)
 	if n.hasFlag(flagElement) {
@@ -3324,6 +3362,7 @@ func (t *Tree) focusReported(n *node, focused bool) {
 				t.focusByKeyboard = false
 			}
 			t.modalFocus = nil
+			t.submittedBlur = nil
 			t.dropFocusStart()
 		}
 		t.focus, t.blurredHidden, t.focusMoved = n, nil, true
@@ -3354,6 +3393,7 @@ func (t *Tree) focusReported(n *node, focused bool) {
 func (t *Tree) inputModality(m uint32) {
 	t.modality, t.modalFocus = m, nil
 	if m == driver.ModalityPointer {
+		t.submittedBlur = nil
 		t.dropFocusStart()
 	}
 	if m == driver.ModalityKeyboard && t.focus != nil && !t.focusVisible {
@@ -3949,7 +3989,8 @@ func (t *Tree) mountText(cx *Scope, parent *node, v *Text) {
 	setSelectionBlock(n, v.SelectionBlock, v.SelectionBlockFunc)
 	t.setRef(n, v.Ref)
 	n.text = &textNode{content: v.Content, maxLines: int32(v.MaxLines), ellipsize: v.EllipsizeMode,
-		noScale: v.NoFontScaling, maxScale: v.MaxFontSizeMultiplier,
+		writingMode: v.WritingMode,
+		noScale:     v.NoFontScaling, maxScale: v.MaxFontSizeMultiplier,
 		fit: v.AdjustsFontSizeToFit, minScale: max(v.MinimumFontScale, 0.1), lines: v.OnTextLayout, stale: true,
 		selectable: v.Selectable, ownPress: v.OnPress != nil, minWidth: -1}
 	hasSpanMenus := false
@@ -4347,6 +4388,9 @@ func (t *Tree) mountInput(cx *Scope, parent *node, v Input) {
 	if v.Value != nil {
 		cx.renderEffect(func() {
 			in.value = v.Value()
+			if in.composed != nil && in.value != in.composed.value {
+				in.composed = nil
+			}
 			if s := in.suggest; s != nil {
 				value := in.value
 				cx.Untrack(func() { s.sync(value) })
@@ -4453,6 +4497,8 @@ func (t *Tree) mountDynamic(cx *Scope, parent *node, d Dynamic) {
 	var b *Scope
 	var old []*node
 	cx.renderEffect(func() {
+		var focusPlace focusStart
+		var hasFocusPlace, focusStarted bool
 		if b != nil {
 			// What ran before goes once what replaces it took its views,
 			// or with nothing replacing it if this run fails.
@@ -4463,6 +4509,12 @@ func (t *Tree) mountDynamic(cx *Scope, parent *node, d Dynamic) {
 			defer func() {
 				for _, c := range old {
 					t.discard(c)
+				}
+				if hasFocusPlace {
+					t.focusStart = focusPlace
+					if focusStarted {
+						t.focusStarted = true
+					}
 				}
 				clear(old)
 				old = old[:0]
@@ -4478,7 +4530,7 @@ func (t *Tree) mountDynamic(cx *Scope, parent *node, d Dynamic) {
 		rt.guard(b, func() { el = d(b) })
 		rt.owner = prevOwner
 		t.within(b, func() { t.mount(b, region, el) })
-		t.handOn(region, old)
+		focusPlace, hasFocusPlace, focusStarted = t.handOn(region, old)
 	})
 }
 
@@ -4908,7 +4960,14 @@ func (t *Tree) Dispatch(ev driver.Event) {
 		call(h.focus)
 	case driver.EventBlur:
 		t.setState(n, stateFocused, false)
+		submitBlur := t.submittedBlur == n
+		if submitBlur {
+			t.submittedBlur = nil
+		}
 		t.focusReported(n, false)
+		if submitBlur && t.focus == nil {
+			t.blurredAt(n)
+		}
 		if in := n.input; in != nil && in.suggest != nil {
 			s := in.suggest
 			t.within(n.owner, func() { s.focus(false) })
@@ -4920,6 +4979,7 @@ func (t *Tree) Dispatch(ev driver.Event) {
 			return
 		}
 		text, rebased := in.rebase(ev)
+		comp := in.composed
 		if devtools.Available && t.record != nil && text != in.value {
 			t.devFlushScrolls()
 			t.devRecordEdit(n, in.value, text)
@@ -4950,8 +5010,15 @@ func (t *Tree) Dispatch(ev driver.Event) {
 				}
 			}
 		}
+		if in.composing && comp != nil {
+			comp.value = in.value
+			in.composed = comp
+		}
 		t.markResolve(n)
 	case driver.EventSubmitEditing:
+		if in := n.input; in != nil && in.config.Submit() == driver.SubmitBehaviorBlurAndSubmit && t.focus == n {
+			t.submittedBlur = n
+		}
 		if h.submit != nil {
 			text := ev.Text
 			if in := n.input; in != nil && in.valueFn != nil {
@@ -5023,9 +5090,12 @@ func (t *Tree) Dispatch(ev driver.Event) {
 		if in := n.input; in != nil {
 			wasComposing := in.composing
 			in.composing = !ev.Finished
-			if ev.Finished && in.rebased != nil {
-				// The value composesRebased kept back goes now.
-				t.markResolve(n)
+			if ev.Finished && in.composed != nil {
+				// The value composesEdit kept back goes now.
+				in.composed = nil
+				if in.value != in.shown {
+					t.markResolve(n)
+				}
 			}
 			if ev.Finished && wasComposing && in.composedSize {
 				// Re-report the settled content size once a composition ends,
@@ -5115,7 +5185,7 @@ func (t *Tree) Dispatch(ev driver.Event) {
 			t.within(n.owner, func() { fn(d) })
 		}
 	case driver.EventPan:
-		if devtools.Available && t.devDrawn != nil {
+		if t.devDrawn != nil {
 			t.devDrawnGesture(ev)
 		}
 		if ev.Phase == GestureBegan {
@@ -5133,7 +5203,7 @@ func (t *Tree) Dispatch(ev driver.Event) {
 			t.panFinished(n, ev.Phase)
 		}
 	case driver.EventPinch, driver.EventRotation:
-		if devtools.Available && t.devDrawn != nil {
+		if t.devDrawn != nil {
 			t.devDrawnGesture(ev)
 		}
 		fn := h.pinch
@@ -5236,8 +5306,9 @@ func (t *Tree) Dispatch(ev driver.Event) {
 			t.flushPendingScrollForPhase(n, ev.Kind)
 			t.invalidatePageOrigins()
 			t.scrolled(n, ev)
-			if devtools.Available && t.devDrawn != nil && ev.Kind == driver.EventScrollEnd {
+			if t.devDrawn != nil && ev.Kind == driver.EventScrollEnd {
 				t.devDrawnScrollEnd(n)
+				t.ensurePresentationTick()
 			}
 			t.dispatchScroll(n, ev)
 		}
@@ -5263,7 +5334,7 @@ func (t *Tree) Dispatch(ev driver.Event) {
 				n.scroll.zoom = ev.Value
 			}
 			t.scrolled(n, ev)
-			if devtools.Available && t.devDrawn != nil {
+			if t.devDrawn != nil {
 				t.devDrawnScroll(n, ev.Point)
 			}
 			if t.overlayOps != nil {
@@ -5819,6 +5890,7 @@ func hitWith(n *node, p Point, ok func(*node) bool) (NodeID, Point) {
 func (t *Tree) command(kind driver.ItemKind, n *node) {
 	if kind == driver.ItemFocus {
 		t.focusAsked = n
+		t.focusSeq++
 	}
 	t.commands = append(t.commands, driver.MountItem{Kind: kind, ID: n.id})
 	t.changed = true
@@ -6118,7 +6190,7 @@ func (n *node) events() driver.EventMask {
 	bit(driver.EventBlur, h.blur != nil || focusStyled || focusable)
 	// One bit says the view hears keys, going down and up: EventKeyUp has none.
 	bit(driver.EventKeyDown, h.keyDown != nil || h.keyUp != nil)
-	bit(driver.EventSubmitEditing, h.submit != nil)
+	bit(driver.EventSubmitEditing, h.submit != nil || (n.input != nil && n.input.config.Submit() == driver.SubmitBehaviorBlurAndSubmit))
 	bit(driver.EventScroll, h.scroll != nil)
 	bit(driver.EventPressOutside, h.pressOutside != nil && (n.hoist == nil || !n.hoist.closing))
 	bit(driver.EventContextMenu, h.contextMenu != nil || n.text.hasSpanContextMenu())

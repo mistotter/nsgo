@@ -303,12 +303,16 @@ func newMounter(h host) *mounter {
 }
 
 // answerAlert dispatches an alert's answer once, forgetting the alert so a later native dismissal or duplicate call cannot answer it twice.
-func (m *mounter) answerAlert(id uint32, index int) bool {
-	if _, ok := m.alerts[id]; !ok {
+func (m *mounter) answerAlert(id uint32, index int, text string, shown bool) bool {
+	c, ok := m.alerts[id]
+	if !ok {
 		return false
 	}
 	delete(m.alerts, id)
-	m.h.dispatch(driver.Event{Kind: driver.EventAlert, Count: id, Index: index})
+	if !shown || c.Input == nil {
+		text, shown = "", false
+	}
+	m.h.dispatch(driver.Event{Kind: driver.EventAlert, Count: id, Index: index, Text: text, Finished: shown})
 	return true
 }
 
@@ -1799,6 +1803,10 @@ func (m *mounter) tick(now time.Duration) {
 	m.now, m.hasNow = now, true
 	m.animator.Step(now)
 	m.applyAnimated()
+	if m.selecting != nil {
+		m.listSelection(m.selecting)
+		m.sendHandles()
+	}
 	m.flush()
 	for id, p := range m.presenting {
 		if !p.started {
@@ -1831,12 +1839,12 @@ func (m *mounter) origin(v *view) driver.Point {
 	for c := v; c != nil; c = c.parent {
 		p.X += c.frame.Origin.X + c.shift.X
 		p.Y += c.frame.Origin.Y + c.shift.Y
+		if c.kind == driver.KindModal {
+			break
+		}
 		if c.parent != nil && c.parent.kind == driver.KindScroll {
 			p.X -= c.parent.offset.X
 			p.Y -= c.parent.offset.Y
-		}
-		if c.kind == driver.KindModal {
-			break
 		}
 	}
 	return p
@@ -1961,6 +1969,10 @@ func (m *mounter) scrolled(id driver.NodeID, offset driver.Point) {
 		}
 	}
 	m.stick(v)
+	if m.selecting != nil {
+		m.listSelection(m.selecting)
+		m.sendHandles()
+	}
 	m.flush()
 	m.send(v, driver.Event{Kind: driver.EventScroll, Point: offset, Count: v.applied})
 }
@@ -1979,6 +1991,13 @@ func (m *mounter) scrollPhase(id driver.NodeID, kind driver.EventKind) {
 // edited reports the user changing text field id's text.
 func (m *mounter) edited(id driver.NodeID, text string) {
 	if v := m.view(id); v != nil {
+		if v.inputDisabled || v.inputReadonly {
+			if m.emitOps {
+				m.o.op("iv", v.id).str(v.value)
+				m.flush()
+			}
+			return
+		}
 		v.edits++
 		v.value = text
 		m.send(v, driver.Event{Kind: driver.EventChangeText, Text: text, Count: v.edits})
@@ -2007,6 +2026,13 @@ func (m *mounter) field(id driver.NodeID, kind driver.EventKind, text string) {
 				v.sentFocus = false
 				m.o.op("fo", v.id).boolean(false)
 				m.flush()
+			}
+		case driver.EventSubmitEditing:
+			if v.inputDisabled {
+				return
+			}
+			if v.inputReadonly {
+				text = v.value
 			}
 		}
 		m.send(v, driver.Event{Kind: kind, Text: text})

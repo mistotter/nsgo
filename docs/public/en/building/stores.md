@@ -698,8 +698,12 @@ Once App Store Connect finishes processing the build and `nsgo publish -store ap
 nsgo publish review -dry-run          # check readiness and show what would be attached, set and submitted
 nsgo publish review                   # attach the processed build, write review details and release type, and submit
 nsgo publish review -build 42         # pick a specific build number
+nsgo publish release -store appstore -apple-file app.ipa -prepare-review -plan # preview the version and build attachment without syncing a listing
+nsgo publish review -whats-new en-US=notes.txt -dry-run # preview only the update notes and submission, preserving other listing fields
 nsgo publish review -cancel           # withdraw a submission that is still waiting for review
 ```
+
+Use `nsgo publish review -build 42 -resubmit` only after addressing the review feedback on the existing submission. It requires an explicit `-build`, refuses multiple items or a different attached binary and preserves existing attachments. Once the item is ready, a retry submits it without rewriting the review details. Use `-dry-run` to check the correction first. This does not send a message to App Review.
 
 Keep App Review details in `store/review.yaml` and set `app_store.release_type` (`manual`, `after_approval`, or `scheduled` with an RFC 3339 `earliest_release_date`) in `store/listing.yaml`:
 

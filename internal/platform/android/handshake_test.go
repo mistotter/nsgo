@@ -106,6 +106,7 @@ func TestJavaHandshakeConstantsMatchGo(t *testing.T) {
 	checkBit("FEAT_MENU_ICONS", featMenuIcons)
 	checkBit("FEAT_SELECTION_DETAIL", featSelectionDetail)
 	checkBit("FEAT_SELECTION_ACTIONS", featSelectionActions)
+	checkInt("EVENT_TEXT_COMMAND", uint32(driver.EventTextCommand))
 	checkInt("EVENT_SELECTION_ACTION", uint32(driver.EventSelectionAction))
 	checkBit("FEAT_REMOVABLE_STORAGE", featRemovableStorage)
 	checkInt("REMOVABLE_STORAGE_STOP", removableStorageStop)
@@ -118,6 +119,10 @@ func TestJavaHandshakeConstantsMatchGo(t *testing.T) {
 	checkBit("FEAT_VIEW_DRAG_REPLY", featViewDragReply)
 	checkBit("FEAT_DRAG_FILES", featDragFiles)
 	checkBit("FEAT_PROCESS_SERVICES", featProcessServices)
+	checkBit("FEAT_PROCESS_REQUESTS", featProcessRequests)
+	checkInt("EXT_SERVICE_ITEM", 38)
+	checkBit("FEAT_VERTICAL_TEXT", featVerticalText)
+	checkInt("WRITING_MODE_VERTICAL_RL", uint32(driver.WritingModeVerticalRL))
 	checkInt("NOTIFICATION_PERMISSION", uint32(notificationPermission))
 	checkInt("NOTIFICATION_ASK", uint32(notificationAsk))
 	checkInt("NOTIFICATION_CLOSE", uint32(notificationClose))
@@ -432,12 +437,14 @@ func TestAndroidHandshakeAndMultiSurfaceLifecycle(t *testing.T) {
 		"-d", classes,
 		"java/dev/oneo/nsgo/Protocol.java",
 		"java/dev/oneo/nsgo/NsgoBillingBridge.java",
+		"java/dev/oneo/nsgo/NsgoGoogleSignInBridge.java",
 		"java/dev/oneo/nsgo/NsgoEngine.java",
 		"java/dev/oneo/nsgo/TextCache.java",
 		"java/dev/oneo/nsgo/WordBreak.java",
 		"java/dev/oneo/nsgo/ViewAttachment.java",
 		"java/dev/oneo/nsgo/NativeStateStore.java",
 		"java/dev/oneo/nsgo/PermissionPrompts.java",
+		"java/dev/oneo/nsgo/Permissions.java",
 		"java/dev/oneo/nsgo/ProcessServices.java",
 	}
 	if err := filepath.WalkDir("testdata/pipe", func(path string, entry fs.DirEntry, err error) error {

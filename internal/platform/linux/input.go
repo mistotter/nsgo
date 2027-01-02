@@ -1086,10 +1086,14 @@ func keyPressedCallback(controller uintptr, keyval, keycode, state uint32, data 
 	composing := w.isComposing()
 	if composing {
 		w.keyMatcher.Reset()
+		if w.focus != nil && w.focus.preedit.ending && controller != 0 && mayStartComposition(keyval, state, keyvalRune) {
+			w.keyPressedForField(w.focus)
+		}
 		if w.forwardKey(controller) {
 			w.chrome.altAlone = false
 			return 1
 		}
+		w.endKeyWait(w.focus)
 	}
 	if !composing && w.fullScreenKey(keyval, state, repeat) {
 		w.chrome.altAlone = false
@@ -1113,10 +1117,17 @@ func keyPressedCallback(controller uintptr, keyval, keycode, state uint32, data 
 	if w.menuBarKey(keyval, state, true, repeat) {
 		return 1
 	}
+	if w.focus != nil && w.focus.textView == 0 && shouldReportTextCommand(*w.focus.inputConfig(), w.focus.setting, composing) && gtkEntrySelectAllKey(keyval, state) {
+		w.engine.Dispatch(driver.Event{Kind: driver.EventTextCommand, ID: w.focus.id, Text: "selectAll:"})
+		return 1
+	}
 	if (keyval == gdkTab || keyval == gdkISOLeftTab) && state&(gdkControl|gdkAlt|gdkSuper|gdkMeta) == 0 && w.focusedWeb() == nil && w.tab(state&gdkShift != 0 || keyval == gdkISOLeftTab) {
 		return 1
 	}
 	if state&(gdkControl|gdkAlt|gdkSuper|gdkMeta) == 0 && (w.focusedWeb() != nil || w.focus != nil && keyval != gdkEscape) {
+		if w.focus != nil && controller != 0 && mayStartComposition(keyval, state, keyvalRune) {
+			w.keyPressedForField(w.focus)
+		}
 		return 0 // the page's keys, Escape among them, and the field's
 	}
 	if keyval == gdkEscape && composing {
@@ -1136,9 +1147,13 @@ func keyPressedCallback(controller uintptr, keyval, keycode, state uint32, data 
 	}
 	if !repeat && w.focusOnTyping(keycode, keyval, state) {
 		// GTK chose the widget the key goes to before it came here, so the field gets it by hand, its input method first.
+		if controller != 0 && mayStartComposition(keyval, state, keyvalRune) {
+			w.keyPressedForField(w.focus)
+		}
 		if w.forwardKey(controller) {
 			return 1
 		}
+		w.endKeyWait(w.focus)
 		return 0
 	}
 	if w.focusedWeb() == nil && w.focus == nil {
@@ -1155,6 +1170,9 @@ func keyPressedCallback(controller uintptr, keyval, keycode, state uint32, data 
 		if w.keyScroll(keyval, state) {
 			return 1
 		}
+	}
+	if w.focus != nil && controller != 0 && mayStartComposition(keyval, state, keyvalRune) {
+		w.keyPressedForField(w.focus)
 	}
 	return 0
 }
@@ -2361,7 +2379,7 @@ func (w *window) menuEdit(role driver.MenuRole, fallback bool) bool {
 	}
 	if !fallback {
 		if id, ok := w.editBinding(role); ok {
-			if id != 0 {
+			if id != 0 && w.engine != nil {
 				w.engine.Dispatch(driver.Event{Kind: driver.EventKey, Count: id})
 			}
 			return true

@@ -38,6 +38,8 @@ jobs:
       run: ${{ needs.changes.outputs.apple_own != 'false' }}
       # On main as well nothing else vets iOS, tvOS and watchOS.
       all-jobs: ${{ github.event_name == 'workflow_dispatch' }}
+      # renew-caches.yml starts main's runs, which took 22 minutes there rather than 16 (2027-01-02). A run by hand on a branch has someone waiting for it.
+      free-runner: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
   report:
     name: Report

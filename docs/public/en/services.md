@@ -24,7 +24,7 @@ cx.ShowAlert(core.AlertConfig{
 })
 ```
 
-`Input` adds a text field to an alert, never an action sheet: it shows focused on macOS, iOS, tvOS, Android, Windows, Linux, the web and in the terminal, and elsewhere the alert shows without it. Before `done` runs, `Input.Value` holds the text the user left there, or the text it started with where no field showed. `SelectAll` selects the starting text, and `Required` disables every action but the cancel ones while the field is empty. Set `Secure` to ask for a password: the field shows bullets, its text cannot be copied or cut, and screen readers do not read it. An app whose Android runtime cannot hide the text shows the alert without the field. A test types into it with `App.AnswerInput`:
+`Input` adds a text field to an alert, never an action sheet: it shows on macOS, iOS, tvOS, watchOS, Android, Windows, Linux, the web, the terminal and mini programs, and elsewhere (HarmonyOS) the alert shows without it. Before `done` runs, `Input.Value` holds the text the user left there, or the text it started with where no field showed. `SelectAll` selects the starting text where supported, and `Required` disables every action but the cancel ones while the field is empty (re-prompting on mini programs). Set `Secure` to ask for a password: the field shows bullets, its text cannot be copied or cut, and screen readers do not read it. Mini programs (whose modals have no password masking, and whose alerts of more than two actions open an action sheet) and an Android runtime that cannot hide the text show the alert without the field. A test types into it with `App.AnswerInput`:
 
 ```go
 name := &core.AlertInput{Value: "Trip", SelectAll: true, Required: true}
@@ -262,7 +262,7 @@ if cx.Env().CanIndexItems() {
 }
 ```
 
-Opening an indexed item from Spotlight on macOS or iOS delivers its `Link` through `cx.OnOpenLinks` (and updates `mobile.OpenedURL` on iOS). Targets without system search indexing report `Env.CanIndexItems()` false and return `core.ErrSearchIndexUnavailable` (wrapping `errors.ErrUnsupported`).
+Opening an indexed item from Spotlight on macOS or iOS delivers its `Link` through `cx.OnOpenLinks` (and updates `mobile.OpenedURL` on iOS). Targets without system search indexing report `Env.CanIndexItems()` false and return `core.ErrSearchIndexUnavailable` (wrapping `errors.ErrUnsupported`). Android is one of them: its AppSearch can store an app's items, but the system does not promise to show them in any search screen or to open them.
 
 Declare static home-screen and desktop launcher shortcuts in `nsgo.yaml` under `shortcuts:` (`id`, `title`, `subtitle`, `icon`, `link`) — emitted into iOS `UIApplicationShortcutItems`, Android `res/xml/shortcuts.xml`, macOS Dock menus, Windows Jump Lists, and Linux `.desktop` `Actions=` — and update dynamic shortcuts at runtime with `core.SetShortcuts` where `cx.Env().CanSetShortcuts()` is true (iOS home-screen quick actions, Android `ShortcutManager`, macOS Dock menus, Windows Jump Lists, and Linux Unity launcher quicklists when an app ID and session D-Bus are present):
 
