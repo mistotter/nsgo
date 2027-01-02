@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` は macOS と Windows で画像の透明なピクセルにポインタを通します。ポインタを受け取らないウィンドウには、ショートカットやトレイアイコンなど戻る手段を用意してください。
+`Image` とコントロールのない `Video` の `HitTestAlpha` は、macOS、Windows、Linux で透明なピクセルと、収めた画像の周りの余白にポインタを通します。ポインタを受け取らないウィンドウには、ショートカットやトレイアイコンなど戻る手段を用意してください。
 
 ## 画面収録から外す
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` はアプリの外でもポインタの位置を読みます。
 - `desktop.IdleTime` はユーザーが最後にキーボードやマウスに触れてからの時間を返し、`desktop.WatchIdle` はチャットアプリの離席状態のように、離れたときと戻ったときに呼ばれます。
 
-ほとんどの Wayland コンポジタ、スマートフォン、Web では使えません。
+スマートフォンと Web では使えません。ほとんどの Wayland コンポジタでは `desktop.WatchIdle` だけが使えるので、`desktop.CanWatchIdle` と `desktop.CanReadIdleTime` を確かめてください。
 
 ## フルスクリーン
 

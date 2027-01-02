@@ -80,6 +80,7 @@ nsgo
 │   │   ├── webpcm                       Shared Web Audio PCM output state of the web and mini games
 │   │   ├── webstorage                   Shared Web Storage (localStorage) backend of the web and HarmonyOS fallback
 │   │   ├── imagedecode, imageload, svgdecode  Shared images and SVG rasterizer
+│   │   ├── customcursor                 Shared cache and frame timing of custom cursors
 │   │   ├── canvasdither                 Shadows, gradients and shader code that hide the steps of soft canvas ramps
 │   │   ├── canvasmesh                   Shared triangle-mesh rasterizer of canvases without textured vertices
 │   │   ├── menutext, menuspeech         Shared menu labels and the Speech menu's read of a focused page
@@ -96,7 +97,7 @@ nsgo
 │   │   ├── glgpu, vkgpu, webgl, cuda    Shared OpenGL, Vulkan compute, WebGL 2 and CUDA texture-interop GPU backends
 │   │   ├── videoplay                    App and platform ownership of video playback
 │   │   ├── queue, perfhud               Shared batches and readings
-│   │   └── canvastest, gputest, imageloadtest    Shared test drawings, GPU scenes and HTTP client checks
+│   │   └── canvastest, gputest, imageloadtest, cursortest, terminaltest    Shared test drawings, GPU scenes, HTTP client checks, animated cursors and terminal mouse checks
 │   └── internal/audiosession            iOS's one audio session, shared with microphone and audio
 │
 ├── Engine
@@ -130,6 +131,7 @@ nsgo
 │   ├── internal/syswait                 Bounded waits for system services that can hang, and when the process's apps end
 │   ├── internal/webload                 Web loader startup timing marks, with no backend dependency
 │   ├── internal/mimeinfo                Fixed extension/MIME table shared by the tool and runtime
+│   ├── internal/prebuilt                Manifests of pinned release assets, and the download cache's place, shared by the tool and base/terminal
 │   ├── internal/brotli                  Decoder-only Brotli subset for WOFF2 fonts, with no net/http dependency
 │   ├── internal/keystroke               Shortcut stroke splitting shared by the tool, base/terminal and runtime
 │   ├── internal/tailwind                Static Tailwind class validation shared by the tool without linking core

@@ -154,7 +154,9 @@ type softProgram struct {
 	fragCost float64
 	// sampled reports, for each binding, whether the program may read it through a sampler.
 	sampled []bool
-	stages  softStages
+	// stages are the compiled stages, by softStageKind, and ahead reports that compileAhead has started them, under the device's lock.
+	stages [3]softShared
+	ahead  bool
 }
 
 func newSoftProgram(p *shaderir.Program) *softProgram {
@@ -377,6 +379,8 @@ type GPUSoftwareDevice struct {
 	shadeEveryCorner bool
 	// walkTree has the tree walker run every shader, which defines what compiled ones compute. Tests set it to compare the two.
 	walkTree bool
+	// compiling counts the goroutines of compileAhead.
+	compiling sync.WaitGroup
 	// vertexInvocations counts the vertex shader runs of the device's draws, for tests to check vertex reuse.
 	vertexInvocations uint64
 }
@@ -843,6 +847,7 @@ func (d *GPUSoftwareDevice) execFrame(frame GPUFrame, pipelined bool) ([]GPUSoft
 		}
 	}
 	if err == nil {
+		d.compileAhead(frame.Passes)
 		for passIdx, pass := range frame.Passes {
 			d.applyEncoderDebugOps(frame.DebugOps, &debugCursor, passIdx)
 			if err = runPendingBeforePass(passIdx); err != nil {
@@ -879,6 +884,7 @@ func (d *GPUSoftwareDevice) execFrame(frame GPUFrame, pipelined bool) ([]GPUSoft
 			d.applyEncoderDebugOps(frame.DebugOps, &debugCursor, len(frame.Passes)+1)
 		}
 	}
+	d.compiling.Wait()
 	publishTimings := frame.Present || frame.FenceID != 0 || len(frame.Passes) > 0 || len(frame.Copies) > 0 || len(frame.AccelOps) > 0
 	var onPassTimings func([]GPUPassTiming)
 	if publishTimings {
@@ -1160,6 +1166,7 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 		}
 		var attrMaps []softAttrBinding
 		if comb != nil {
+			comb = comb.WithoutDeadCode()
 			for slotIdx, layout := range op.Pipeline.VertexBuffers {
 				sr := layout.StepRate
 				if layout.StepMode == GPUStepInstance && sr == 0 {
@@ -1209,7 +1216,9 @@ func (d *GPUSoftwareDevice) execOp(op GPUResourceOp) (*GPUSoftReadback, error) {
 		if b := unsupportedSoftBuiltin(op.ComputePipeline.Compute.IR); b != "" {
 			return nil, fmt.Errorf("gpu: the software device does not implement the %q builtin", b)
 		}
-		d.computePipelines[op.ID] = &softComputePipeline{desc: *op.ComputePipeline, prog: newSoftProgram(op.ComputePipeline.Compute.IR)}
+		desc := *op.ComputePipeline
+		desc.Compute.IR = desc.Compute.IR.WithoutDeadCode()
+		d.computePipelines[op.ID] = &softComputePipeline{desc: desc, prog: newSoftProgram(desc.Compute.IR)}
 	case GPUOpDestroyComputePipeline:
 		delete(d.computePipelines, op.ID)
 	case GPUOpCreateBLAS:
@@ -2724,7 +2733,7 @@ func (d *GPUSoftwareDevice) execComputePass(pass GPUPass) error {
 		var atomicMu sync.Mutex
 		var comp *softStage
 		if !d.walkTree {
-			comp = pipe.prog.stages.compute(prog, pipe.prog)
+			comp, _ = pipe.prog.stage(prog, softCompute)
 		}
 		var exec *softExec
 		if comp != nil && !concurrent {
@@ -6688,7 +6697,7 @@ func (vm *irVM) lookupTexture(bindIdx int) *softTexture {
 	if bindIdx < 0 || bindIdx >= len(vm.ctx.prog.Bindings) {
 		return nil
 	}
-	b := vm.ctx.prog.Bindings[bindIdx]
+	b := &vm.ctx.prog.Bindings[bindIdx]
 	bound := vm.ctx.bindGroups[b.Group]
 	if bound.bg == nil {
 		return nil
@@ -6709,7 +6718,7 @@ func (vm *irVM) lookupSampler(bindIdx int) *softSampler {
 	if bindIdx < 0 || bindIdx >= len(vm.ctx.prog.Bindings) {
 		return nil
 	}
-	b := vm.ctx.prog.Bindings[bindIdx]
+	b := &vm.ctx.prog.Bindings[bindIdx]
 	bound := vm.ctx.bindGroups[b.Group]
 	if bound.bg == nil {
 		return nil

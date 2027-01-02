@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` пропускает указатель сквозь прозрачные пиксели изображения на macOS и Windows. Окну, не принимающему указатель, нужен другой путь назад, например сочетание клавиш или значок в трее.
+`HitTestAlpha` у `Image` или `Video` без элементов управления пропускает указатель сквозь прозрачные пиксели и пустое место вокруг вписанного изображения на macOS, Windows и Linux. Окну, не принимающему указатель, нужен другой путь назад, например сочетание клавиш или значок в трее.
 
 ## Скрытие от снимков экрана
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` читает положение указателя, даже вне приложения.
 - `desktop.IdleTime` сообщает, сколько времени пользователь не трогал клавиатуру и мышь; `desktop.WatchIdle` сообщает, когда он стал неактивен и вернулся, как статус «отошёл» в чате.
 
-Ни то ни другое не работает в большинстве композиторов Wayland, на телефонах и в вебе.
+Ни то ни другое не работает на телефонах и в вебе. В большинстве композиторов Wayland работает только `desktop.WatchIdle`: проверяйте `desktop.CanWatchIdle` и `desktop.CanReadIdleTime`.
 
 ## Полноэкранный режим
 

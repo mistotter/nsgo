@@ -104,8 +104,8 @@ type Config struct {
 	Cloud CloudConfig `yaml:"cloud"`
 	// ICloud is a top-level alias for Cloud for Apple iCloud entitlements.
 	ICloud CloudConfig `yaml:"icloud"`
-	// FileTypes are the kinds of documents the app opens, which desktop and full
-	// iOS packages register.
+	// FileTypes are the kinds of documents the app opens, which desktop, Android,
+	// HarmonyOS and full iOS packages register.
 	FileTypes []FileType `yaml:"file_types"`
 	// URLSchemes are the schemes of the app's own links, which its desktop, iOS
 	// and Android packages register.
@@ -575,8 +575,8 @@ type CloudConfig struct {
 	Containers []string `yaml:"containers"`
 }
 
-// FileType is a kind of document the app opens, registered by desktop and iOS
-// packages.
+// FileType is a kind of document the app opens, registered by desktop, iOS,
+// Android and HarmonyOS packages.
 type FileType struct {
 	// Name is what the Finder, Explorer and Linux file managers call such a file.
 	Name       string   `yaml:"name"`
@@ -596,12 +596,12 @@ type FileType struct {
 	// A folder entry needs no extensions.
 	Folders bool `yaml:"folders"`
 	// Platforms are the platforms whose packages register it, of macos, ios,
-	// windows and linux: all of them by default.
+	// windows, linux, android and harmonyos: all of them by default.
 	Platforms []string `yaml:"platforms"`
 }
 
 // FileTypePlatforms are the platforms whose packages register file types.
-var FileTypePlatforms = []string{"macos", "ios", "windows", "linux"}
+var FileTypePlatforms = []string{"macos", "ios", "windows", "linux", "android", "harmonyos"}
 
 // On reports whether platform's packages register f: platform is one of
 // FileTypePlatforms.
@@ -807,6 +807,8 @@ func (k *Keyboard) IsASCIICapable() bool {
 // AndroidConfig is nsgo.yaml's android section.
 type AndroidConfig struct {
 	Permissions []string `yaml:"permissions"`
+	// DirectPermissions are asked for by every build but a store's (updates.channel or -channel store), for what the store restricts, such as REQUEST_INSTALL_PACKAGES on Google Play.
+	DirectPermissions []string `yaml:"direct_permissions"`
 	// MinSDK raises the app's minSdkVersion above the runtime's floor (28): the oldest API level its APKs, App Bundles and development host install on.
 	MinSDK    int `yaml:"min_sdk"`
 	TargetSDK int `yaml:"target_sdk"`
@@ -1318,9 +1320,11 @@ func (c *Config) Validate() error {
 		c.Build.Output = "dist"
 	}
 	c.Build.Output = c.Resolve(c.Build.Output)
-	for i, perm := range c.Android.Permissions {
-		if !strings.Contains(perm, ".") {
-			c.Android.Permissions[i] = "android.permission." + perm
+	for _, perms := range [][]string{c.Android.Permissions, c.Android.DirectPermissions} {
+		for i, perm := range perms {
+			if !strings.Contains(perm, ".") {
+				perms[i] = "android.permission." + perm
+			}
 		}
 	}
 	for i, perm := range c.Harmonyos.Permissions {

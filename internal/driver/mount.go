@@ -523,6 +523,10 @@ const (
 	ItemFocusStart
 	// ItemSaveVideo is ItemSaveFile targeting the video library on Android's pipe.
 	ItemSaveVideo
+	// ItemWatchIdle has the platform say with EventIdleWatch Count when the user has made no input in any app for Time and when they make one again (On), or ends watch Count. Sent only where Environment.CanWatchIdle is set.
+	ItemWatchIdle
+	// ItemSignInWithGoogle requests a Google ID token via Credential Manager (GoogleSignIn); the platform answers with EventSignInWithGoogle carrying Count and Data a *GoogleSignInAnswer. Sent only where the environment says SignInWithGoogle.
+	ItemSignInWithGoogle
 )
 
 // EditAction is an editing action of an input's edit menus (ItemEditMenu, EventEditAction, ItemEditCommand), and a bitmask of them, such as the actions an input's EventContextMenu reports it can take.
@@ -743,7 +747,7 @@ type MountItem struct {
 	Point       Point         // ItemScrollTo
 	Selection   TextRange     // ItemSelection
 	Events      EventMask     // ItemEvents
-	Time        time.Duration // ItemVideoSeek
+	Time        time.Duration // ItemVideoSeek, ItemWatchIdle
 	OffscreenID uint64        // ItemReleaseOffscreen
 	Bytes       int64         // ItemImageCacheLimit
 	ID          NodeID
@@ -841,6 +845,10 @@ func (m MountItem) Auth() *AuthRequest            { v, _ := m.Payload.(*AuthRequ
 func (m MountItem) Cookies() *WebCookiesRequest   { v, _ := m.Payload.(*WebCookiesRequest); return v }
 func (m MountItem) AppleSignIn() *AppleSignInRequest {
 	v, _ := m.Payload.(*AppleSignInRequest)
+	return v
+}
+func (m MountItem) GoogleSignIn() *GoogleSignInRequest {
+	v, _ := m.Payload.(*GoogleSignInRequest)
 	return v
 }
 func (m MountItem) Speak() *SpeakRequest           { v, _ := m.Payload.(*SpeakRequest); return v }
@@ -1668,10 +1676,10 @@ type ViewProps struct {
 	// Ripple is Android's press ripple, nil for none. It is shared and
 	// never changed, as Actions is.
 	Ripple *Ripple
-	// DragFiles are the absolute paths of the local files a drag on the view carries out of the app, on the desktops and iOS (core.DesktopViewProps.DragFiles), nil for none; the view's events then hold EventDragFilesEnd. The list is shared and never changed, as Actions is; read it with DragFileList. DragFilesMove lets the destination move them rather than copy them.
+	// DragFiles are the absolute paths of the local files a drag on the view carries out of the app (core.DesktopViewProps.DragFiles), URLs on the web, nil for none; the view's events then hold EventDragFilesEnd. The list is shared and never changed, as Actions is; read it with DragFileList. DragFilesMove lets the destination move them rather than copy them.
 	DragFiles     *[]string
 	DragFilesMove bool
-	// LoadDragFile writes one of DragFiles once the destination asks for it (core.IOSViewProps.LoadDragFile), nil for files that are there. iOS calls it on a goroutine of its own.
+	// LoadDragFile writes one of DragFiles once the destination asks for it (core.DesktopViewProps.LoadDragFile), nil for files that are there. iOS and Android call it on a goroutine of its own.
 	LoadDragFile *func(ctx context.Context, path string) error
 	// AcceptsValueDrop reports whether the view accepts desktop value drops (core.DesktopViewProps.OnValueDrop != nil). DropValueTypes, when non-nil and non-empty, restricts accepted payload Type names; read it with DropValueTypeList. DropValueActions, when non-zero, restricts accepted DragActions.
 	AcceptsValueDrop bool
@@ -1856,6 +1864,12 @@ type TextEngine interface {
 	// Prepare shapes text once; the result measures it at any number of
 	// widths and lays it out at its final size.
 	Prepare(text *AttributedText) PreparedText
+}
+
+// SurfaceTextEngine is an optional TextEngine interface for backends whose surfaces each keep the text prepared for them, as Android's Java runtime does: a layout another surface's engine made does not show in it. The tree of an opened surface prepares its text with its own from when the engine attaches it. Backends that share text across the process leave it out.
+type SurfaceTextEngine interface {
+	TextEngine
+	PreparesForSurface()
 }
 
 // FontRegistrar is a TextEngine that registers fonts as the app runs, as a TSX module's imports do: RegisterFont makes the families of the font file data (TrueType, OpenType, a collection, WOFF 1.0 or WOFF2) available to the text it prepares from then on. A platform that loads a font later tells the engine (FontsChanged), which prepares its text and records its canvases again.

@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` lascia passare il puntatore attraverso i pixel trasparenti di un'immagine su macOS e Windows. Una finestra che non riceve il puntatore ha bisogno di un'altra via di ritorno, come una scorciatoia o un'icona nella barra di sistema.
+`HitTestAlpha` di una `Image` o di un `Video` senza controlli lascia passare il puntatore attraverso i pixel trasparenti e lo spazio attorno all'immagine adattata su macOS, Windows e Linux. Una finestra che non riceve il puntatore ha bisogno di un'altra via di ritorno, come una scorciatoia o un'icona nella barra di sistema.
 
 ## Restare fuori dalle catture dello schermo
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` legge la posizione del puntatore, anche fuori dall'app.
 - `desktop.IdleTime` dice da quanto l'utente non tocca tastiera o mouse; `desktop.WatchIdle` avvisa quando diventa inattivo e quando torna, come lo stato "assente" di un'app di chat.
 
-Nessuno dei due funziona nella maggior parte dei compositor Wayland, sui telefoni o sul web.
+Nessuno dei due funziona sui telefoni o sul web. Nella maggior parte dei compositor Wayland funziona solo `desktop.WatchIdle`: verifica `desktop.CanWatchIdle` e `desktop.CanReadIdleTime`.
 
 ## Schermo intero
 

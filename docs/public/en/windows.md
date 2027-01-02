@@ -80,7 +80,7 @@ On iPadOS 26 and later, a window that does not fill the screen has its close, mi
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` lets the pointer through transparent pixels of an image on macOS and Windows. A window that takes no pointer needs another way back, such as a shortcut or tray icon.
+`HitTestAlpha` of an `Image` or a `Video` without controls lets the pointer through its transparent pixels and the space around its fitted picture on macOS, Windows and Linux. A window that takes no pointer needs another way back, such as a shortcut or tray icon.
 
 ## Keeping out of screen captures
 
@@ -172,7 +172,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.WatchPointer` observes pointer moves, drags, clicks and scrolls across other apps with monotonic event timestamps and desktop coordinates; check `desktop.CanWatchPointer`, and call the returned `stop` function to remove the hook.
 - `desktop.IdleTime` says how long since the user last touched the keyboard or mouse; `desktop.WatchIdle` calls back when they go idle and return, as a chat app's away status does.
 
-None of these work on most Wayland compositors, phones or the web.
+None of these work on phones or the web. On most Wayland compositors only `desktop.WatchIdle` does: check `desktop.CanWatchIdle` and `desktop.CanReadIdleTime`.
 
 ## Full screen
 

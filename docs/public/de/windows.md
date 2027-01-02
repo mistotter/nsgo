@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` lässt den Zeiger auf macOS und Windows durch transparente Pixel eines Bildes. Ein Fenster, das keinen Zeiger annimmt, braucht einen anderen Rückweg, etwa ein Kürzel oder ein Tray-Icon.
+`HitTestAlpha` eines `Image` oder eines `Video` ohne Bedienelemente lässt den Zeiger auf macOS, Windows und Linux durch transparente Pixel und den Raum um das eingepasste Bild. Ein Fenster, das keinen Zeiger annimmt, braucht einen anderen Rückweg, etwa ein Kürzel oder ein Tray-Icon.
 
 ## Aus Bildschirmaufnahmen heraushalten
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` liest die Position des Zeigers, auch außerhalb der App.
 - `desktop.IdleTime` sagt, wie lange der Nutzer Tastatur oder Maus nicht berührt hat; `desktop.WatchIdle` meldet sich, wenn er untätig wird und zurückkehrt, wie der Abwesenheitsstatus einer Chat-App.
 
-Beides funktioniert auf den meisten Wayland-Compositors, Telefonen und im Web nicht.
+Beides funktioniert auf Telefonen und im Web nicht. Auf den meisten Wayland-Compositors funktioniert nur `desktop.WatchIdle`: prüfe `desktop.CanWatchIdle` und `desktop.CanReadIdleTime`.
 
 ## Vollbild
 

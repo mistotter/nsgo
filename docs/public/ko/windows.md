@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha`는 macOS와 Windows에서 이미지의 투명한 픽셀로 포인터를 통과시킵니다. 포인터를 받지 않는 창에는 단축키나 트레이 아이콘 같은 돌아갈 방법을 두세요.
+`Image`와 컨트롤 없는 `Video`의 `HitTestAlpha`는 macOS, Windows, Linux에서 투명한 픽셀과 맞춰진 그림 주변의 빈 공간으로 포인터를 통과시킵니다. 포인터를 받지 않는 창에는 단축키나 트레이 아이콘 같은 돌아갈 방법을 두세요.
 
 ## 화면 녹화에서 제외
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint`는 앱 밖에서도 포인터 위치를 읽습니다.
 - `desktop.IdleTime`은 사용자가 마지막으로 키보드나 마우스를 만진 뒤의 시간을 알려 주고, `desktop.WatchIdle`은 채팅 앱의 자리 비움처럼 떠날 때와 돌아올 때 호출됩니다.
 
-대부분의 Wayland 컴포지터, 휴대폰, 웹에서는 동작하지 않습니다.
+휴대폰과 웹에서는 동작하지 않습니다. 대부분의 Wayland 컴포지터에서는 `desktop.WatchIdle`만 동작하므로 `desktop.CanWatchIdle`과 `desktop.CanReadIdleTime`을 확인하세요.
 
 ## 전체 화면
 

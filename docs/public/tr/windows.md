@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha`, macOS ve Windows'ta bir görselin saydam piksellerinden işaretçiyi geçirir. İşaretçi almayan bir pencere, kısayol veya tepsi simgesi gibi başka bir geri dönüş yoluna ihtiyaç duyar.
+Bir `Image` veya denetimsiz `Video` için `HitTestAlpha`, macOS, Windows ve Linux'ta işaretçiyi saydam piksellerden ve sığdırılan görüntünün çevresindeki boşluktan geçirir. İşaretçi almayan bir pencere, kısayol veya tepsi simgesi gibi başka bir geri dönüş yoluna ihtiyaç duyar.
 
 ## Ekran yakalamalarının dışında kalmak
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint`, uygulamanın dışında bile işaretçinin konumunu okur.
 - `desktop.IdleTime`, kullanıcının klavyeye veya fareye en son ne zaman dokunduğunu söyler; `desktop.WatchIdle`, bir sohbet uygulamasının uzakta durumu gibi, boşta kaldıklarında ve döndüklerinde haber verir.
 
-İkisi de çoğu Wayland bileşimcisinde, telefonlarda ve web'de çalışmaz.
+İkisi de telefonlarda ve web'de çalışmaz. Çoğu Wayland bileşimcisinde yalnızca `desktop.WatchIdle` çalışır: `desktop.CanWatchIdle` ve `desktop.CanReadIdleTime` değerlerini kontrol edin.
 
 ## Tam ekran
 

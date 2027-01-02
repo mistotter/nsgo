@@ -71,7 +71,7 @@ nsgo.Run(App, nsgo.WindowTitleBar(core.TitleBarHidden, 40))
 desktop.OpenPanel(cx, desktop.PanelOptions{Width: 600, Height: 400, PointerEvents: desktop.WindowPointerPainted}, Pet)
 ```
 
-`Image.HitTestAlpha` cho con trỏ đi xuyên pixel trong suốt của ảnh trên macOS và Windows. Cửa sổ không nhận con trỏ cần một lối quay lại khác, như phím tắt hoặc icon khay.
+`HitTestAlpha` của `Image` hoặc `Video` không có điều khiển cho con trỏ đi xuyên pixel trong suốt và khoảng trống quanh hình đã căn vừa trên macOS, Windows và Linux. Cửa sổ không nhận con trỏ cần một lối quay lại khác, như phím tắt hoặc icon khay.
 
 ## Tránh khỏi ảnh chụp màn hình
 
@@ -149,7 +149,7 @@ warning := core.Text{ContentFunc: func() string {
 - `desktop.CursorPoint` đọc vị trí con trỏ, kể cả ngoài ứng dụng.
 - `desktop.IdleTime` cho biết người dùng đã không chạm bàn phím hay chuột bao lâu; `desktop.WatchIdle` báo khi họ rảnh và khi quay lại, như trạng thái vắng mặt của ứng dụng chat.
 
-Cả hai đều không hoạt động trên hầu hết compositor Wayland, điện thoại hay web.
+Cả hai đều không hoạt động trên điện thoại hay web. Trên hầu hết compositor Wayland chỉ `desktop.WatchIdle` hoạt động: hãy kiểm tra `desktop.CanWatchIdle` và `desktop.CanReadIdleTime`.
 
 ## Toàn màn hình
 

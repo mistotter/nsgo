@@ -1208,7 +1208,7 @@ func TestSystem(t *testing.T) {
 	os.WriteFile(report, []byte("%PDF-1.7 report"), 0o644)
 	app.PickFiles = func(r nsgotest.FilePick) []core.File { return []core.File{{Path: report}} }
 	app.Press("role:button PDFs and images")
-	if r := app.FilePicks[0]; r.Limit != core.MaxPicked || !slices.Equal(r.Types, []string{"application/pdf", "image/*"}) {
+	if r := app.FilePicks[0]; r.Limit != 0 || !slices.Equal(r.Types, []string{"application/pdf", "image/*"}) {
 		t.Fatalf("pick = %+v", r)
 	}
 	if got := app.Find("id:picked-file-0").Text; got != "report.pdf · application/pdf · 0 KB" {
@@ -2459,13 +2459,14 @@ func TestAppleGalleryPermissions(t *testing.T) {
 		app = startDesktop(t)
 		open(app, "System")
 	}
-	app.ScrollIntoView("id:permission-location")
+	// Every Apple device has contacts, while location is missing where its services are off, as on CI's Macs.
+	app.ScrollIntoView("id:permission-contacts")
 	app.Settle()
 	app.Screenshot("GalleryPermissions")
 	if app.Exists("id:request-tracking") || app.Exists("id:permission-tracking") {
 		t.Error("Gallery must not offer tracking authorization")
 	}
-	app.Find("id:request-location")
+	app.Find("id:request-contacts")
 }
 
 func TestSystemPermissions(t *testing.T) {

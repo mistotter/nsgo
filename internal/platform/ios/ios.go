@@ -249,6 +249,7 @@ type surface struct {
 	applying       bool
 	reapply        bool
 	batchAnnounced map[string]bool
+	batchFocused   map[driver.NodeID]bool
 	devGeometry    driver.GeometryObserver
 	// hinge is the latest a UIHingeInteraction reported (watchHinge).
 	hinge hingeReading
@@ -2041,9 +2042,11 @@ func (s *surface) apply(b *driver.MountBatch) {
 	defer func() { s.devGeometry.End(); s.reportGeometry() }()
 	s.inBatch = true
 	clear(s.batchAnnounced)
+	clear(s.batchFocused)
 	defer func() {
 		s.inBatch = false
 		clear(s.batchAnnounced)
+		clear(s.batchFocused)
 	}()
 	defer func() {
 		// The splits this batch makes too.
@@ -2784,6 +2787,12 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemAccessibilityLabel:
 			v.setLabel(it.Value)
 		case driver.ItemAccessibilityFocus:
+			if it.Value == "" {
+				if s.batchFocused == nil {
+					s.batchFocused = make(map[driver.NodeID]bool)
+				}
+				s.batchFocused[it.ID] = true
+			}
 			v.focusAccessibilityNode(it.Value)
 		case driver.ItemText:
 			v.layout.Release()
@@ -3355,6 +3364,10 @@ func ignoreHandledTaps(event objc.ID) {
 // ancestor.
 func touchesBegan(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
+	if v != nil && v.container == self {
+		apple.Super(self, cmd, touches, event)
+		return
+	}
 	if v != nil && !iosInputAllowed(v.surface.window, event) {
 		return
 	}
@@ -3405,7 +3418,7 @@ const longPressSlop = 10
 // drag is no long press of the view under where it began.
 func touchesMoved(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
-	if v == nil || !v.pressable() {
+	if v == nil || v.container == self || !v.pressable() {
 		apple.Super(self, cmd, touches, event)
 		return
 	}
@@ -3420,6 +3433,10 @@ func touchesMoved(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 
 func touchesCancelled(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
+	if v != nil && v.container == self {
+		apple.Super(self, cmd, touches, event)
+		return
+	}
 	if v != nil && !iosInputAllowed(v.surface.window, event) {
 		return
 	}
@@ -3434,6 +3451,10 @@ func touchesCancelled(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 
 func touchesEnded(self objc.ID, cmd objc.SEL, touches, event objc.ID) {
 	v := views[self]
+	if v != nil && v.container == self {
+		apple.Super(self, cmd, touches, event)
+		return
+	}
 	if v != nil && !iosInputAllowed(v.surface.window, event) {
 		return
 	}
