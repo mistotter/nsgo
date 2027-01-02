@@ -1591,7 +1591,12 @@ func (p *AudioPlayer) event(e *driver.AudioEvent) {
 				reason = AudioPauseApp
 			}
 		}
-		p.state, p.wanted, p.playing, p.pauseReason = AudioPlayerPaused, false, false, reason
+		// Pause already cleared wanted. A later Play may have set it again
+		// while the platform was acknowledging the app's pause.
+		if reason != AudioPauseApp {
+			p.wanted = false
+		}
+		p.state, p.playing, p.pauseReason = AudioPlayerPaused, false, reason
 		p.take(e)
 		p.progressed()
 		if f := p.opts.OnPause; f != nil {

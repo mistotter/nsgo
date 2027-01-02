@@ -619,10 +619,18 @@ func TestPlayerPlaysAfterPause(t *testing.T) {
 	if got := audioCommands(h.commit()); !slices.Equal(got, []string{fmt.Sprint(id, " resume")}) {
 		t.Fatalf("toggle: %v", got)
 	}
-	reportAudio(h, id, driver.AudioEvent{Phase: driver.AudioPaused, Seeks: 1})
+	reportAudio(h, id, driver.AudioEvent{Phase: driver.AudioPaused, PauseReason: driver.AudioPauseApp, Seeks: 1})
 	reportAudio(h, id, driver.AudioEvent{Phase: driver.AudioPlaying})
 	if p.State() != AudioPlayerPlaying || len(played) != 2 || played[1] != nil {
 		t.Fatalf("toggled: %v, played %v", p.State(), played)
+	}
+
+	// A backend already playing need not report AudioPlaying again.
+	p.Play(func(err error) { played = append(played, err) })
+	got := audioCommands(h.commit())
+	h.drain()
+	if len(got) != 0 || len(played) != 3 || played[2] != nil {
+		t.Fatalf("Play after the restart: commands %v, callbacks %v", got, played)
 	}
 }
 
