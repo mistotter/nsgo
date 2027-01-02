@@ -31,6 +31,16 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 		if factory == nil && c.Component == driver.SplitViewComponent {
 			factory = func(cx *driver.NativeContext) driver.NativeComponent { return newSplitView(s, cx) }
 		}
+		if factory == nil && c.Component == driver.ButtonComponent {
+			popUp, _ := c.Props["popUp"].(bool)
+			factory = func(cx *driver.NativeContext) driver.NativeComponent { return newNSButton(s, v, cx, popUp) }
+		}
+		if factory == nil && c.Component == driver.SegmentedComponent {
+			factory = newNSSegmented
+		}
+		if factory == nil && c.Component == driver.ProgressComponent {
+			factory = newNSProgress
+		}
 		if factory == nil && c.Component == driver.CameraPreviewComponent {
 			factory = newCameraPreview
 		}
@@ -83,7 +93,10 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 	for name, value := range c.Props {
 		v.component.SetProp(name, value)
 	}
-	if _, ok := v.component.(*nsSwitch); ok {
+	if a, ok := v.component.(propsApplier); ok {
+		a.applyProps()
+	}
+	if controlViewOf(v.component) != 0 {
 		v.updateAccessibility()
 	}
 }
