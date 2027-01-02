@@ -578,3 +578,15 @@ check(window.goEnv && window.goEnv.SERVER_URL === 'http://192.168.1.42:8080/api'
 check(window.goEnv.MODE === 'dev' && window.goEnv.NSGO_WASM === 'nsgoWasm', 'env = ' + JSON.stringify(window.goEnv))`)
 	})
 }
+
+func TestMiniGameDeviceReportsDisplayAndRefreshRate(t *testing.T) {
+	vm := runRandomModule(t)
+	loadMiniGameRuntime(t, vm)
+	runJS(t, vm, `var info = { windowWidth: 812, windowHeight: 375, screenWidth: 844, screenHeight: 390, pixelRatio: 3, refreshRate: 120, maxRefreshRate: 120 }
+var d = minigame.gameDevice({ getWindowInfo: () => info, getAppBaseInfo: () => info, getDeviceInfo: () => info })
+check(d.screenWidth === 844 && d.screenHeight === 390, 'screen size ' + d.screenWidth + 'x' + d.screenHeight)
+check(d.refreshRate === 120 && d.maxRefreshRate === 120, 'rates ' + d.refreshRate + '/' + d.maxRefreshRate)
+var plain = minigame.gameDevice({ getSystemInfoSync: () => ({ windowWidth: 667, windowHeight: 375, pixelRatio: 2 }) })
+check(plain.screenWidth === 667 && plain.screenHeight === 375, 'fallback screen ' + plain.screenWidth + 'x' + plain.screenHeight)
+check(!('refreshRate' in plain) && !('maxRefreshRate' in plain), 'unexpected rates ' + JSON.stringify(plain))`)
+}
