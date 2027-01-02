@@ -291,7 +291,8 @@ var iosLinked = []string{"UIKit", "Foundation", "CoreFoundation", "Security"}
 // buildAppleFramework writes <dir>/<module>.xcframework for sys (iOS: devices,
 // simulator and Mac Catalyst; tvOS: devices and simulator) with NSGo.h, and
 // <dir>/<name>Resources, the app's resources, which the host adds to its bundle
-// as a folder; for iOS also the app's widgets (addEmbeddedWidgets). Each platform is a static library, or with -dynamic a dynamic
+// as a folder; for iOS also the app's widgets (addEmbeddedWidgets) and App
+// Intents package (addEmbeddedIntents). Each platform is a static library, or with -dynamic a dynamic
 // framework the host embeds: Apple mobile platforms forbid Go's c-shared, so
 // the static library is linked into one, which exports only NSGoStart.
 func buildAppleFramework(ctx context.Context, p *project, sys *appleOS, dir string) error {
@@ -317,6 +318,10 @@ func buildAppleFramework(ctx context.Context, p *project, sys *appleOS, dir stri
 	args := []string{"-create-xcframework"}
 	selected, err := selectEmbedSlices(appleEmbedSlices(sys), p.buildSlices)
 	if err != nil {
+		return err
+	}
+	embedIntents, err := selectEmbedIntents(p.Intents, p.buildIntents)
+	if sys == iOS && err != nil {
 		return err
 	}
 	for _, sl := range selected {
@@ -425,6 +430,9 @@ func buildAppleFramework(ctx context.Context, p *project, sys *appleOS, dir stri
 	}
 	if sys == iOS {
 		if err := addEmbeddedWidgets(ctx, p, selected, dir, tmp); err != nil {
+			return err
+		}
+		if err := addEmbeddedIntents(p, embedIntents, dir); err != nil {
 			return err
 		}
 	}
