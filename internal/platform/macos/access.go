@@ -479,8 +479,8 @@ func axAddAttr(names objc.ID, name string) objc.ID {
 
 // accessElement is the control's exposed element, an input's cell or text editor rather than its container.
 func (v *view) accessElement() objc.ID {
-	if sw := switchViewOf(v.component); sw != 0 {
-		return sw
+	if ctl := controlViewOf(v.component); ctl != 0 {
+		return ctl
 	}
 	if in := v.input; in != nil {
 		if in.multiline {
@@ -496,8 +496,8 @@ func (v *view) invalidElement() objc.ID {
 	if v.viewProps().ElementsHidden {
 		return 0
 	}
-	if s, ok := v.component.(*nsSwitch); ok {
-		return s.view
+	if ctl := invalidControlViewOf(v.component); ctl != 0 {
+		return ctl
 	}
 	if in := v.input; in != nil && !v.axElement {
 		if in.field == 0 {
@@ -692,7 +692,7 @@ func (v *view) setLabel(label string) {
 	cp := *p
 	cp.Label = label
 	v.props = &cp
-	if switchViewOf(v.component) != 0 {
+	if controlViewOf(v.component) != 0 {
 		v.updateAccessibility()
 	}
 	v.announceLive(label)
@@ -1278,7 +1278,7 @@ var axOrientations = [...]uintptr{driver.AccessibilityHorizontal: 2, driver.Acce
 // sending AppKit only those that changed since the last call (axSet).
 func (v *view) updateAccessibility() {
 	native, p := v.native, v.viewProps()
-	if sw := switchViewOf(v.component); sw != 0 {
+	if ctl := controlViewOf(v.component); ctl != 0 {
 		hidden := p.ElementsHidden || v.axCovered
 		if !v.axSet || v.axElement {
 			apple.Msg(native, selSetAccessibilityElement, 0)
@@ -1286,10 +1286,12 @@ func (v *view) updateAccessibility() {
 			v.axSet = true
 		}
 		v.axHidden, v.axGrouped = hidden, hidden
-		apple.Msg(sw, selSetAccessibilityHidden, boolArg(hidden))
-		setSwitchInvalid(v.component, p.Invalid)
-		apple.Msg(sw, sel("setAccessibilityLabel:"), uintptr(nsOrNil(p.Label)))
-		apple.Msg(sw, sel("setAccessibilityTitleUIElement:"), uintptr(v.titleUIElement()))
+		apple.Msg(ctl, selSetAccessibilityHidden, boolArg(hidden))
+		setControlInvalid(v.component, p.Invalid)
+		apple.Msg(ctl, sel("setAccessibilityLabel:"), uintptr(nsOrNil(p.Label)))
+		apple.Msg(ctl, selSetAccessibilityHelp, uintptr(nsOrNil(p.HelpText())))
+		apple.Msg(ctl, selSetAccessibilityIdentifier, uintptr(nsOrNil(p.TestID)))
+		apple.Msg(ctl, sel("setAccessibilityTitleUIElement:"), uintptr(v.titleUIElement()))
 		return
 	}
 	role := v.axRole()

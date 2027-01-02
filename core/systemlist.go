@@ -99,11 +99,11 @@ type SystemListRow struct {
 }
 
 // SystemListAvailable reports whether the platform has a SystemList: iOS, not a watch or a TV.
-func SystemListAvailable(cx *Scope) bool { return systemControlsOn(cx) }
+func SystemListAvailable(cx *Scope) bool { return iosControlsOn(cx) }
 
 // Render implements Node.
 func (l SystemList) Render(cx *Scope) Node {
-	return systemOrNothing(cx, l.TestID, func(cx *Scope) Node {
+	return iosOrNothing(cx, l.TestID, func(cx *Scope) Node {
 		// The platform makes cells of the rows that show, from what every row says.
 		ProvideEagerRows(cx, func() bool { return true })
 		margin := NewSignal(cx, Points(0))

@@ -2107,6 +2107,24 @@ func (t *testSurface) ChoosePopup(id uint32) error {
 	}
 }
 
+// SelectTab implements testhost.TabBarSurface for core.SystemSegmented.
+func (t *testSurface) SelectTab(id driver.NodeID, index int) error {
+	t.follow()
+	var err error
+	onMainSync(func() {
+		t.s.commitPending()
+		if int(id) >= len(t.s.views) || t.s.views[id] == nil {
+			err = fmt.Errorf("no view has ID %d", id)
+			return
+		}
+		nh := natives.Load()
+		if nh == nil || nh.selectSegment == nil || !nh.selectSegment(t.s.views[id], index) {
+			err = fmt.Errorf("view %d has no segment at index %d", id, index)
+		}
+	})
+	return err
+}
+
 // EndWebProcess ends WebKit's content process showing the page of the web view id, as the system does to reclaim memory.
 func (t *testSurface) EndWebProcess(id driver.NodeID) error {
 	t.follow()
