@@ -197,8 +197,9 @@ The protocol is defined in `mount.go`, `protocol.go` and `events.go`. Backends a
   - **Linux**: `WaitApplied` completes after GTK main-thread `applyBatches`; `WaitPresented` completes on `GdkFrameClock` `after-paint` (immediately when unmapped or without a frame clock); opened windows report lost GTK windows as `FaultDomainSurface`.
   - **Web**: `WaitApplied` completes synchronously via `SharedMounter`; `WaitPresented` completes on the next `requestAnimationFrame` callback after mount.
   - **TUI** and **Mini Games**: `WaitApplied` completes after batch apply; `WaitPresented` completes after terminal flush (`tcell.Screen.Show`) or `paintScreen`.
+  - **Page-based Mini Programs**: `WaitApplied` completes synchronously via `SharedMounter`; `WaitPresented` completes once `runtime.js` receives the render layer's `page.setData` completion callback for the commit (or immediately when a commit emits no pending render-layer diff).
   - **Android**: `WaitApplied` completes once `msgBatch` is written to the Java runtime pipe (opened overlay pipe errors isolate as `FaultDomainSurface`); `WaitPresented` returns `ErrBarrierUnsupported` until a rebuilt Java runtime adds a UI-thread/Choreographer presentation acknowledgment.
-  - **HarmonyOS** and **page-based Mini Programs**: `WaitApplied` completes synchronously via `SharedMounter`; `WaitPresented` returns `ErrBarrierUnsupported` because their render bridges do not report post-present frame completion.
+  - **HarmonyOS**: `WaitApplied` completes synchronously via `SharedMounter`; `WaitPresented` returns `ErrBarrierUnsupported` because its render bridge does not report post-present frame completion.
   - **watchOS**: returns `ErrBarrierUnsupported` for both `WaitApplied` and `WaitPresented` until its backend wires `SequencedMounter`.
 
 ## Where Go departs from NSH

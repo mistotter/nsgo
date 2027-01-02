@@ -448,8 +448,8 @@ func (e *Engine) WaitApplied(ctx context.Context, surfaceID uint32) error {
 //
 // Returns nil once satisfied (including when surfaceID is live and no commit
 // has been issued for it), ErrBarrierUnsupported if surfaceID's platform cannot
-// observe on-screen presentation (such as Android, HarmonyOS, page-based mini
-// programs, or watchOS), ctx.Err() if ctx ends first, ErrSurfaceClosed if
+// observe on-screen presentation (such as Android, HarmonyOS, or watchOS),
+// ctx.Err() if ctx ends first, ErrSurfaceClosed if
 // surfaceID is not attached or closed, detached, or fault-isolated before
 // reaching that sequence, or ErrEngineStopped if the engine exited first. It
 // must not be called from the engine goroutine.

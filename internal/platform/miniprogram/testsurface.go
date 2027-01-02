@@ -4,6 +4,7 @@ package miniprogram
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -20,15 +21,18 @@ import (
 
 // liveSurface drives a mini program's mounter as a user does for nsgo dev -automation. Mini programs give the logic layer no API to post synthetic touches into the render layer, so input enters the mounter directly: hit testing, presses, long presses, touches, scrolls, field focus and edits dispatch through the same handlers the render layer's events call, and update the render layer's ops (fo, iv, sel, so) so the simulator stays in sync.
 type liveSurface struct {
-	m          *mounter
-	run        func(func())
-	syncFn     func()
-	screenshot func() ([]byte, error)
-	seq        int
+	m               *mounter
+	run             func(func())
+	syncFn          func()
+	waitAppliedFn   func(context.Context) error
+	waitPresentedFn func(context.Context) error
+	screenshot      func() ([]byte, error)
+	seq             int
 }
 
 var (
 	_ testhost.Surface           = (*liveSurface)(nil)
+	_ testhost.BarrierSurface    = (*liveSurface)(nil)
 	_ testhost.AlertInputSurface = (*liveSurface)(nil)
 )
 
@@ -448,6 +452,20 @@ func (t *liveSurface) Sync() {
 	if t.syncFn != nil {
 		t.syncFn()
 	}
+}
+
+func (t *liveSurface) WaitApplied(ctx context.Context) error {
+	if t.waitAppliedFn != nil {
+		return t.waitAppliedFn(ctx)
+	}
+	return errors.ErrUnsupported
+}
+
+func (t *liveSurface) WaitPresented(ctx context.Context) error {
+	if t.waitPresentedFn != nil {
+		return t.waitPresentedFn(ctx)
+	}
+	return errors.ErrUnsupported
 }
 
 // rasterizePNG renders a fallback software PNG of the mounted view tree (backgrounds, borders, clipping, scroll offsets and modals) when an offscreen 2D canvas is unavailable, such as in host unit tests.

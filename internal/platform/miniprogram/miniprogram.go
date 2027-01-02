@@ -90,12 +90,16 @@ type surface struct {
 	// onImageLoad, when set, is called as an image finishes loading: a mini game paints its screen again.
 	onImageLoad func()
 	// appearance is the one the app forces, AppearanceSystem for none.
-	appearance    driver.Appearance
-	language      string
-	updates       *miniUpdater
-	updateUnsub   js.Value
-	updateChanged js.Func
-	updateClose   js.Func
+	appearance      driver.Appearance
+	language        string
+	updates         *miniUpdater
+	updateUnsub     js.Value
+	updateChanged   js.Func
+	updateClose     js.Func
+	commitSeq       uint64
+	commitSubmitted bool
+	closed          atomic.Bool
+	stopFn          js.Func
 }
 
 // measurer measures text on the runtime's offscreen canvas.
@@ -137,10 +141,10 @@ func (s *surface) BindEngine(e *engine.Engine) {
 }
 
 // BarrierCapabilities implements engine.BarrierReporter: Mount applies
-// synchronously via SharedMounter, while page-based mini programs receive no
-// post-present frame acknowledgment from the render layer.
+// synchronously via SharedMounter, and WaitPresented completes once the
+// mini program's render layer acknowledges the commit's setData patch.
 func (s *surface) BarrierCapabilities() engine.BarrierCapabilities {
-	return engine.BarrierCapabilities{Applied: true, Presented: false}
+	return engine.BarrierCapabilities{Applied: true, Presented: true}
 }
 
 // MountsAtOnce implements engine.SharedMounter: Mount applies a batch
@@ -153,10 +157,60 @@ func (s *surface) Mount(b *driver.MountBatch) {
 }
 
 // MountCommit implements engine.SequencedMounter.
-func (s *surface) MountCommit(_ uint64, b *driver.MountBatch) {
+func (s *surface) MountCommit(seq uint64, b *driver.MountBatch) {
+	if s.closed.Load() {
+		return
+	}
 	s.mu.Lock()
 	defer s.unlock()
+	if s.closed.Load() {
+		return
+	}
+	s.commitSeq = seq
+	s.commitSubmitted = false
 	driver.Apply(b, s.m.mount)
+	submitted := s.commitSubmitted
+	s.commitSeq = 0
+	s.commitSubmitted = false
+	if seq > 0 && !submitted {
+		s.submitCommit(nil, seq)
+	}
+}
+
+func (s *surface) markPresented(seq uint64) {
+	if seq == 0 || s.closed.Load() {
+		return
+	}
+	if eng := s.surfaceEngine(); eng != nil {
+		eng.MarkPresented(eng.SurfaceID(), seq)
+	}
+}
+
+func (s *surface) bindStop() {
+	if !s.bridge.Truthy() {
+		return
+	}
+	s.stopFn = js.FuncOf(func(js.Value, []js.Value) any {
+		s.stop()
+		return nil
+	})
+	s.bridge.Set("stop", s.stopFn)
+}
+
+func (s *surface) stop() {
+	if !s.closed.CompareAndSwap(false, true) {
+		return
+	}
+	if s.bridge.Truthy() {
+		s.bridge.Set("stop", js.Undefined())
+	}
+	if s.stopFn.Value.Type() == js.TypeFunction {
+		s.stopFn.Release()
+		s.stopFn = js.Func{}
+	}
+	if eng := s.surfaceEngine(); eng != nil {
+		go eng.Close()
+	}
 }
 
 // afterUnlock has unlock make fn, a bridge call made with mu held whose host may call back into Go synchronously, once mu is released: a callback that takes mu would otherwise wait on the caller, which waits on the callback.
@@ -180,9 +234,34 @@ func (s *surface) SubmitGPU(frame driver.GPUFrame) {
 	}
 }
 
-func (s *surface) submit(ops []byte) { s.bridge.Call("submit", string(ops)) }
+func (s *surface) submit(ops []byte) {
+	seq := s.commitSeq
+	if seq > 0 {
+		s.commitSubmitted = true
+	}
+	s.submitCommit(ops, seq)
+}
 
-func (s *surface) dispatch(ev driver.Event) { s.engine.Dispatch(ev) }
+func (s *surface) submitCommit(ops []byte, seq uint64) {
+	if !s.bridge.Truthy() || s.bridge.Get("submit").Type() != js.TypeFunction {
+		return
+	}
+	payload := "[]"
+	if len(ops) > 0 {
+		payload = string(ops)
+	}
+	if seq > 0 {
+		s.bridge.Call("submit", payload, seq)
+		return
+	}
+	s.bridge.Call("submit", payload)
+}
+
+func (s *surface) dispatch(ev driver.Event) {
+	if eng := s.surfaceEngine(); eng != nil {
+		eng.Dispatch(ev)
+	}
+}
 
 func (s *surface) tick() { s.bridge.Call("tick") }
 
@@ -294,9 +373,20 @@ func (s *surface) changed() {
 // event handles what the runtime reports: its name, the view's ID, then
 // what the event carries.
 func (s *surface) event(args []js.Value) {
+	if len(args) == 0 {
+		return
+	}
+	name := args[0].String()
+	if name == "presented" {
+		if len(args) > 2 {
+			if seq := args[2].Float(); seq > 0 {
+				s.markPresented(uint64(seq))
+			}
+		}
+		return
+	}
 	s.mu.Lock()
 	defer s.unlock()
-	name := args[0].String()
 	arg := func(i int) js.Value {
 		if i < len(args) {
 			return args[i]

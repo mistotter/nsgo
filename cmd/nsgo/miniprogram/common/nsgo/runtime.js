@@ -605,17 +605,32 @@ function start(page, host = mpHost()) {
   let inFlight = false
   let dirty = false
   let pendingChunks = []
+  let latestSeq = 0
+  let flushingSeq = 0
+  let presentedSeq = 0
+  let ackedSeq = 0
   let stopped = false
   let frameTimer = null
   let framePending = false
   const dispatchFrame = () => {
     if (!stopped && bridge.event) bridge.event('frame', 0)
   }
+  const deliverPresented = () => {
+    if (stopped || !(presentedSeq > ackedSeq) || !bridge.event) return
+    ackedSeq = presentedSeq
+    bridge.event('presented', 0, ackedSeq)
+  }
+  const markPresented = (seq) => {
+    if (stopped || !(seq > presentedSeq)) return
+    presentedSeq = seq
+    deliverPresented()
+  }
   const flush = () => {
     flushQueued = false
     if (stopped || inFlight) return
     if (pendingChunks.length === 0) {
       if (!dirty) {
+        if (latestSeq > presentedSeq) markPresented(latestSeq)
         if (framePending) {
           framePending = false
           dispatchFrame()
@@ -623,35 +638,51 @@ function start(page, host = mpHost()) {
         return
       }
       dirty = false
+      const seq = latestSeq
       const data = tree.take()
       pendingChunks = chunkSetData(data, setDataBudget)
       if (pendingChunks.length === 0) {
+        markPresented(seq)
+        if (latestSeq > presentedSeq) markPresented(latestSeq)
         if (framePending) {
           framePending = false
           dispatchFrame()
         }
         return
       }
+      flushingSeq = seq
     }
     const chunk = pendingChunks.shift()
     inFlight = true
     let settled = false
-    const done = () => {
+    const finish = (failed) => {
       if (settled) return
       settled = true
       inFlight = false
       if (stopped) return
-      if (pendingChunks.length > 0 || dirty) {
+      if (failed) flushingSeq = 0
+      if (pendingChunks.length > 0) {
+        queueFlush()
+        return
+      }
+      const ackSeq = flushingSeq
+      flushingSeq = 0
+      if (!failed) {
+        const seq = !dirty && latestSeq > ackSeq ? latestSeq : ackSeq
+        markPresented(seq)
+      }
+      if (dirty || (!failed && latestSeq > presentedSeq)) {
         queueFlush()
       } else if (framePending) {
         framePending = false
         dispatchFrame()
       }
     }
+    const done = () => finish(false)
     try {
       page.setData(chunk, done)
     } catch (err) {
-      done()
+      finish(true)
       throw err
     }
   }
@@ -714,14 +745,25 @@ function start(page, host = mpHost()) {
         (err) => done(errorText(err)),
       )
     },
-    ready: () => ready(),
+    ready: () => {
+      deliverPresented()
+      ready()
+    },
     device: () => host.device(),
     measure: (font, text, lang) => host.measure(font, text, lang),
     measureMetrics: (font, lang) => (typeof host.measureMetrics === 'function' ? host.measureMetrics(font, lang) : null),
-    submit(json) {
-      tree.add(JSON.parse(json))
-      dirty = true
-      queueFlush()
+    submit(json, seq) {
+      if (stopped) return
+      if (json) {
+        const ops = JSON.parse(json)
+        if (ops.length > 0) {
+          tree.add(ops)
+          dirty = true
+        }
+      }
+      const n = Number(seq)
+      if (n > latestSeq) latestSeq = n
+      if (dirty || latestSeq > presentedSeq) queueFlush()
     },
     tick() {
       if (frameTimer != null || framePending || stopped) return
@@ -827,15 +869,21 @@ function start(page, host = mpHost()) {
         /** The card the page's onShareAppMessage answers. */
         shareMessage: () => bridge.host.shareMessage(),
         stop() {
+          if (stopped) return
+          stopped = true
           detachCrashHost()
           speaker.close()
           if (typeof bridge.closeUpdates === 'function') bridge.closeUpdates()
+          if (typeof bridge.stop === 'function') bridge.stop()
           for (const unsub of unsubs.splice(0)) unsub()
-          stopped = true
           inFlight = false
           dirty = false
           framePending = false
           pendingChunks = []
+          latestSeq = 0
+          flushingSeq = 0
+          presentedSeq = 0
+          ackedSeq = 0
           if (seeding) seeding.stop()
           pixels.clear()
           canvases.clear()

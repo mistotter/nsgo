@@ -52,7 +52,6 @@ func TestCommitBarriersWaitAppliedAndPresented(t *testing.T) {
 	presentedErr := bs.WaitPresented(ctx)
 	expectPresentedUnsupported := strings.HasPrefix(target, "android") ||
 		strings.HasPrefix(target, "harmonyos") ||
-		strings.HasPrefix(target, "miniprogram") ||
 		strings.HasPrefix(target, "watchos")
 	if expectPresentedUnsupported {
 		if !errors.Is(presentedErr, errors.ErrUnsupported) {

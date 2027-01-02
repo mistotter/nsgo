@@ -3,6 +3,7 @@
 package miniprogram
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"math"
@@ -46,7 +47,15 @@ func liveSurfaceFor(graph int, id uint32) testhost.Surface {
 			defer s.unlock()
 			fn()
 		},
-		syncFn:     func() { s.engine.Sync() },
+		syncFn: func() { s.surfaceEngine().Sync() },
+		waitAppliedFn: func(ctx context.Context) error {
+			eng := s.surfaceEngine()
+			return eng.WaitApplied(ctx, eng.SurfaceID())
+		},
+		waitPresentedFn: func(ctx context.Context) error {
+			eng := s.surfaceEngine()
+			return eng.WaitPresented(ctx, eng.SurfaceID())
+		},
 		screenshot: s.capturePNG,
 	}
 }

@@ -544,3 +544,280 @@ func TestMiniProgramAlipayUnlinkSync(t *testing.T) {
 		t.Fatalf("unlinked = %q, want https://usr/nsgo-image-1.png", got)
 	}
 }
+
+func TestMiniProgramRuntimeCommitPresentationAcks(t *testing.T) {
+	for _, platform := range []string{"wechat", "alipay", "qq", "douyin"} {
+		t.Run(platform, func(t *testing.T) {
+			vm := loadMiniProgramRuntimeVM(t, platform)
+			const setup = `
+function assert(cond, msg) { if (!cond) throw new Error(msg) }
+const rt = module.exports
+const sent = []
+const pending = []
+let failNext = false
+let stopCalled = 0
+const page = {
+  data: { root: null, ov: [], back: false },
+  setData(patch, cb) {
+    if (failNext) {
+      failNext = false
+      throw new Error('setData failed')
+    }
+    sent.push(patch)
+    pending.push(cb)
+  },
+}
+const host = {
+  api: {},
+  setDataBudget: 512,
+  random: (n) => Promise.resolve(new Uint8Array(n).fill(1)),
+  loadSubpackage: () => Promise.resolve(),
+  instantiate: () => Promise.resolve({ instance: {} }),
+  device: () => ({ width: 375, height: 812 }),
+  measure: () => 0,
+  setTimeout: () => 1,
+  clearTimeout: () => {},
+  on() {},
+  off() {},
+}
+var app = null, startErr = null
+rt.start(page, host).then((a) => (app = a), (e) => (startErr = e))
+`
+			if _, err := vm.RunString(setup); err != nil {
+				t.Fatal(err)
+			}
+			// 1. Multi-chunk commit 1 does not ack until the FINAL chunk's setData callback runs.
+			if _, err := vm.RunString(`
+if (startErr) throw startErr
+assert(app, 'runtime did not start')
+const mp = globalThis.__goGlobal.nsgoMP
+const events = globalThis.__goGlobal.__events
+mp.stop = () => { stopCalled++ }
+
+const initOps = [['c', 1, 'view'], ['root', 1]]
+for (let i = 0; i < 4; i++) {
+  initOps.push(['c', i + 2, 'view'], ['i', 1, i + 2, null], ['s', i + 2, 'z'.repeat(220)])
+}
+mp.submit(JSON.stringify(initOps), 1)
+`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := vm.RunString(`
+assert(sent.length === 1, 'chunk 0 should be in-flight, sent=' + sent.length)
+assert(events.length === 0, 'presented fired before setData callback: ' + JSON.stringify(events))
+
+// Queue commits 2 and 3 while commit 1 is still in-flight; they must wait and coalesce.
+mp.submit(JSON.stringify([['s', 2, 'second']]), 2)
+mp.submit(JSON.stringify([['s', 2, 'third']]), 3)
+`); err != nil {
+				t.Fatal(err)
+			}
+			// Drain commit 1 chunks one VM turn at a time; presented(1) must fire only on the final chunk of commit 1.
+			sawAck1 := false
+			for range 12 {
+				v, err := vm.RunString(`(function () {
+const cb = pending.shift()
+assert(cb, 'missing pending setData callback')
+cb()
+const ev = events.filter((e) => e[0] === 'presented')
+return ev.length === 0 ? 'waiting' : JSON.stringify(ev)
+})()`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s := v.String(); s != "waiting" {
+					if s != `[["presented",0,1]]` {
+						t.Fatalf("after commit 1 final chunk, presented = %s, want [[presented,0,1]]", s)
+					}
+					sawAck1 = true
+					break
+				}
+			}
+			if !sawAck1 {
+				t.Fatal("commit 1 never acknowledged presentation")
+			}
+			// Next microtask flushed coalesced commits 2+3 in one setData; finish it to ack seq 3.
+			if _, err := vm.RunString(`{
+assert(pending.length === 1, 'expected coalesced setData for commits 2+3, pending=' + pending.length)
+pending.shift()()
+const ev = events.filter((e) => e[0] === 'presented')
+assert(JSON.stringify(ev) === '[["presented",0,1],["presented",0,3]]', 'after coalesced 2+3: ' + JSON.stringify(ev))
+
+// 2. Stale/lower seq is ignored; no-op commit while idle acks immediately without calling setData.
+globalThis.__sentBefore = sent.length
+mp.submit('[]', 2)
+mp.submit('[]', 4)
+}`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := vm.RunString(`{
+assert(sent.length === globalThis.__sentBefore, 'idle no-op commit unexpectedly called setData')
+const ev = events.filter((e) => e[0] === 'presented')
+assert(JSON.stringify(ev) === '[["presented",0,1],["presented",0,3],["presented",0,4]]', 'idle no-op ack: ' + JSON.stringify(ev))
+
+// 3. Net-zero structural edit (produces empty tree.take() patch) acks immediately without setData.
+mp.submit(JSON.stringify([['c', 99, 'view'], ['i', 1, 99, null], ['d', 99]]), 5)
+}`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := vm.RunString(`{
+assert(sent.length === globalThis.__sentBefore, 'net-zero edit unexpectedly called setData')
+const ev = events.filter((e) => e[0] === 'presented')
+assert(JSON.stringify(ev) === '[["presented",0,1],["presented",0,3],["presented",0,4],["presented",0,5]]', 'net-zero ack: ' + JSON.stringify(ev))
+
+// 4. No-op commit arriving while commit 6 is in-flight waits for commit 6's setData callback,
+//    then acknowledges through commit 7 without an extra setData call.
+mp.submit(JSON.stringify([['s', 2, 'six']]), 6)
+}`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := vm.RunString(`{
+assert(pending.length === 1, 'commit 6 should be in-flight')
+mp.submit('[]', 7)
+const evBefore = events.filter((e) => e[0] === 'presented')
+assert(evBefore.length === 4, 'commit 7 acked while commit 6 was still in-flight: ' + JSON.stringify(evBefore))
+const sentAt6 = sent.length
+pending.shift()()
+const evAfter = events.filter((e) => e[0] === 'presented')
+assert(JSON.stringify(evAfter[evAfter.length - 1]) === '["presented",0,7]', 'expected ack 7 after commit 6 settled: ' + JSON.stringify(evAfter))
+assert(sent.length === sentAt6, 'no-op commit 7 triggered extra setData')
+
+// 5. Failed setData does not falsely acknowledge presentation.
+failNext = true
+mp.submit(JSON.stringify([['s', 2, 'eight']]), 8)
+}`); err != nil {
+				// Promise rejection from thrown setData may surface in the VM; verify state either way.
+				if !strings.Contains(err.Error(), "setData failed") {
+					t.Fatal(err)
+				}
+			}
+			if _, err := vm.RunString(`{
+const evAfterFail = events.filter((e) => e[0] === 'presented')
+assert(evAfterFail[evAfterFail.length - 1][2] === 7, 'failed setData falsely acknowledged seq 8: ' + JSON.stringify(evAfterFail))
+
+// 6. Teardown via app.stop() invokes bridge.stop() once and drops late setData callbacks.
+mp.submit(JSON.stringify([['s', 2, 'nine']]), 9)
+}`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := vm.RunString(`{
+assert(pending.length === 1, 'commit 9 should be in-flight before stop')
+const lateCb = pending.shift()
+app.stop()
+app.stop()
+assert(stopCalled === 1, 'bridge.stop called ' + stopCalled + ' times, want 1')
+lateCb()
+const evAfterStop = events.filter((e) => e[0] === 'presented')
+assert(evAfterStop[evAfterStop.length - 1][2] === 7, 'late setData callback emitted presented after stop: ' + JSON.stringify(evAfterStop))
+}`); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	// Verify a commit acknowledged before bridge.ready() (when bridge.event is wired late)
+	// is delivered once bridge.ready() runs without duplicating.
+	t.Run("pre-ready-delivery", func(t *testing.T) {
+		rtSrc, err := miniprogramRuntime.ReadFile("miniprogram/common/nsgo/runtime.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		treeSrc, err := miniprogramRuntime.ReadFile("miniprogram/common/nsgo/tree.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		vm2 := jsvm.New()
+		vm2.Set("console", map[string]any{"log": func() {}, "warn": func() {}, "error": func() {}})
+		atlas, err := vm2.RunString("(function () {\n" + string(atlasJS) + "\nreturn drawAtlas;\n})()")
+		if err != nil {
+			t.Fatal(err)
+		}
+		treeMod, err := vm2.RunString("(function () {\nconst module = { exports: {} };\n" + string(treeSrc) + "\nreturn module.exports;\n})()")
+		if err != nil {
+			t.Fatal(err)
+		}
+		vm2.Set("module", vm2.NewObject())
+		vm2.Set("require", func(call jsvm.FunctionCall) jsvm.Value {
+			switch call.Argument(0).String() {
+			case "./config.js":
+				return vm2.ToValue(map[string]any{"platform": "wechat", "wasm": "/nsgo-app/app.wasm.br", "subpackage": "nsgo-app"})
+			case "./tree.js":
+				return treeMod
+			case "./pixels.js":
+				return vm2.ToValue(map[string]any{"clear": func() {}})
+			case "./canvases.js":
+				return vm2.ToValue(map[string]any{"listen": func() {}, "clear": func() {}, "node": func() any { return nil }})
+			case "./signin.js":
+				return vm2.ToValue(map[string]any{"available": func() bool { return false }, "signIn": func() {}})
+			case "./host.js":
+				return vm2.ToValue(map[string]any{"createHost": func() any { return map[string]any{"apis": 0} }})
+			case "./speak.js":
+				return vm2.ToValue(map[string]any{"createSpeaker": func() any {
+					return map[string]any{"available": false, "voices": func() []any { return nil }, "start": func() {}, "stop": func() {}, "close": func() {}}
+				}})
+			case "./updates.js":
+				return vm2.ToValue(map[string]any{"updateManager": func() any { return nil }})
+			case "./crashreport.js":
+				return vm2.ToValue(map[string]any{
+					"newLaunchID":      func() string { return "test-launch" },
+					"createCrashStore": func() any { return nil },
+					"watchGo":          func() any { return nil },
+					"attachHost":       func() any { return func() {} },
+				})
+			case "./api.js":
+				return vm2.ToValue(map[string]any{"globalOf": func() any { return nil }, "apiOf": func() any { return nil }})
+			case "./atlas.js":
+				return atlas
+			case "./random.js":
+				return randomModule(t, vm2)
+			case "./wasm_exec.js":
+				v, _ := vm2.RunString(`(function (g) {
+					g.__events = []
+					g.Go = function () {
+						this.importObject = {}
+						this.run = function () {
+							g.nsgoMP.submit(JSON.stringify([['c', 1, 'view'], ['root', 1]]), 1)
+							return new Promise(function () {})
+						}
+					}
+					globalThis.__goGlobal = g
+				})`)
+				return v
+			}
+			return jsvm.Undefined()
+		})
+		if _, err := vm2.RunString(string(rtSrc)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := vm2.RunString(`
+function assert(cond, msg) { if (!cond) throw new Error(msg) }
+const host = {
+  api: {},
+  random: (n) => Promise.resolve(new Uint8Array(n).fill(1)),
+  loadSubpackage: () => Promise.resolve(),
+  instantiate: () => Promise.resolve({ instance: {} }),
+  device: () => ({ width: 375, height: 812 }),
+  measure: () => 0,
+  setTimeout: () => 1,
+  clearTimeout: () => {},
+  on() {},
+  off() {},
+}
+var app = null
+module.exports.start({ setData(patch, cb) { cb() } }, host).then((a) => (app = a))
+`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := vm2.RunString(`
+const g = globalThis.__goGlobal
+assert(g.__events.length === 0, 'events before wiring: ' + JSON.stringify(g.__events))
+g.nsgoMP.event = function (...args) { g.__events.push(args) }
+g.nsgoMP.ready()
+assert(JSON.stringify(g.__events) === '[["presented",0,1]]', 'pre-ready presented = ' + JSON.stringify(g.__events))
+g.nsgoMP.ready()
+assert(JSON.stringify(g.__events) === '[["presented",0,1]]', 'duplicate ready presented = ' + JSON.stringify(g.__events))
+`); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

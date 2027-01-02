@@ -2165,9 +2165,9 @@ func (e *Engine) Graph() int {
 // applying the batch to native views, laid them out, or presented them on
 // screen. Callers that need confirmation of native mounting or presentation
 // should use WaitApplied or WaitPresented instead: macOS, iOS/tvOS, Windows,
-// Linux, web, TUI, and mini games support both WaitApplied and WaitPresented;
-// Android, HarmonyOS, and page-based mini programs support WaitApplied and
-// return ErrBarrierUnsupported for WaitPresented; watchOS currently returns
+// Linux, web, TUI, mini programs, and mini games support both WaitApplied and
+// WaitPresented; Android and HarmonyOS support WaitApplied and return
+// ErrBarrierUnsupported for WaitPresented; watchOS currently returns
 // ErrBarrierUnsupported for both. It must not be called from the engine
 // goroutine.
 func (e *Engine) Sync() {

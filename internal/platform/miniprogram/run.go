@@ -39,6 +39,11 @@ func Run(app engine.App, opts Options) {
 	s.assetReady = assets.ready
 	reader := &assetReader{api: s.api, locate: assets.locate}
 	updater := s.initUpdates(opts)
+	s.bindStop()
+	s.bridge.Set("event", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		s.event(args)
+		return nil
+	}))
 	s.engine = engine.Start(s, app, engine.Options{
 		Size: size, Environment: s.env, Appearance: opts.Appearance,
 		Host:              engine.HostOptions{OnError: opts.OnError},
@@ -53,10 +58,6 @@ func Run(app engine.App, opts Options) {
 		go s.registerFonts(opts.Fonts, reader.read)
 	}
 	s.registerAutomation()
-	s.bridge.Set("event", js.FuncOf(func(_ js.Value, args []js.Value) any {
-		s.event(args)
-		return nil
-	}))
 	s.bridge.Call("ready")
 	select {}
 }
