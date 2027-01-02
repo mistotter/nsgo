@@ -174,7 +174,7 @@ func checkAppStoreToken(t *testing.T, header string, key *ecdsa.PrivateKey) {
 	}
 }
 
-// A Mac's builds still make the store package with Apple's productbuild, whose default compression Go reads, and a package compressed another way goes through pkgutil.
+// A Mac's builds still make the store package with Apple's productbuild, whose default payload Go reads, and a package with another one goes through pkgutil.
 func TestReadProductbuildPackage(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("needs Apple's productbuild")
@@ -200,16 +200,16 @@ func TestReadProductbuildPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := appleUpload{bundle: "dev.nsgo.example", version: "1.2.3", build: "42", platform: "MAC_OS"}
-	for _, compression := range []string{"default", "none"} {
-		file := filepath.Join(dir, compression+".pkg")
-		if err := run(t.Context(), "productbuild", "--component-compression", compression, "--component", app, "/Applications", file); err != nil {
+	for name, options := range map[string][]string{"default": nil, "uncompressed": {"--component-compression", "none"}, "large": {"--large-payload"}} {
+		file := filepath.Join(dir, name+".pkg")
+		if err := run(t.Context(), "productbuild", append(options, "--component", app, "/Applications", file)...); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := macpkg.AppInfo(file); (compression == "none") != errors.Is(err, macpkg.ErrCompression) {
-			t.Errorf("with the compression %s Go reads %v", compression, err)
+		if _, err := macpkg.AppInfo(file); name == "default" && err != nil || name != "default" && !errors.Is(err, macpkg.ErrCompression) {
+			t.Errorf("Go reads the %s payload: %v", name, err)
 		}
 		if got, err := readApplePkg(t.Context(), file); got != want || err != nil {
-			t.Errorf("with the compression %s: %+v, %v, want %+v", compression, got, err, want)
+			t.Errorf("with the %s payload: %+v, %v, want %+v", name, got, err, want)
 		}
 	}
 }

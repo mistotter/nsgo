@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -150,6 +151,12 @@ func TestAppInfoSkipsAttributes(t *testing.T) {
 	info, err := AppInfo(packed(t, "Payload"))
 	if err != nil || !bytes.Contains(info, []byte("dev.nsgo.example")) {
 		t.Errorf("AppInfo = %q, %v", info, err)
+	}
+}
+
+func TestAppInfoLeavesLargePayloads(t *testing.T) {
+	if _, err := AppInfo(packed(t, "LargeSegmentedPayload")); !errors.Is(err, ErrCompression) {
+		t.Errorf("error = %v", err)
 	}
 }
 
