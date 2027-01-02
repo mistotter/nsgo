@@ -2107,6 +2107,24 @@ func (t *testSurface) ChoosePopup(id uint32) error {
 	}
 }
 
+// SelectTab implements testhost.TabBarSurface for core.SystemSegmented.
+func (t *testSurface) SelectTab(id driver.NodeID, index int) error {
+	t.follow()
+	var err error
+	onMainSync(func() {
+		t.s.commitPending()
+		if int(id) >= len(t.s.views) || t.s.views[id] == nil {
+			err = fmt.Errorf("no view has ID %d", id)
+			return
+		}
+		nh := natives.Load()
+		if nh == nil || nh.selectSegment == nil || !nh.selectSegment(t.s.views[id], index) {
+			err = fmt.Errorf("view %d has no segment at index %d", id, index)
+		}
+	})
+	return err
+}
+
 // EndWebProcess ends WebKit's content process showing the page of the web view id, as the system does to reclaim memory.
 func (t *testSurface) EndWebProcess(id driver.NodeID) error {
 	t.follow()
@@ -2120,4 +2138,30 @@ func (t *testSurface) EndWebProcess(id driver.NodeID) error {
 		err = t.s.views[id].web.EndProcess()
 	})
 	return err
+}
+
+// CoveredColumns implements testhost.SplitSurface: collapsed NSSplitViewItems
+// and inactive compact columns are hidden from the user.
+func (t *testSurface) CoveredColumns() []driver.NodeID {
+	t.follow()
+	var ids []driver.NodeID
+	onMainSync(func() {
+		if !t.s.closed {
+			ids = t.s.coveredSplitColumns()
+		}
+	})
+	return ids
+}
+
+// BackColumn implements testhost.SplitSurface: in compact mode, steps back to
+// the previous column.
+func (t *testSurface) BackColumn() bool {
+	t.follow()
+	went := false
+	onMainSync(func() {
+		if !t.s.closed {
+			went = t.s.backSplitColumn()
+		}
+	})
+	return went
 }

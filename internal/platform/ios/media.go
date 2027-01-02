@@ -258,16 +258,17 @@ func (s *surface) tick() {
 	defer s.reportGeometry()
 	if s.perf != nil {
 		s.perf.Vsync(time.Now(), time.Duration(apple.MsgFloat64(s.link, selDuration)*float64(time.Second)))
-		defer s.measuring(s.animatorWantsFrames() || len(s.motions) > 0 || len(s.transitions) > 0 || len(s.ghosts) > 0 || s.frameWanted.Load())()
+		defer s.measuring(s.animatorWantsFrames() || len(s.motions) > 0 || len(s.transitions) > 0 || len(s.ghosts) > 0 || s.backPreview.settling.Active || s.frameWanted.Load())()
 	}
 	now := s.clock()
-	contentAnimated := s.animatorWantsFrames() || len(s.motions) > 0 || len(s.transitions) > 0
+	contentAnimated := s.animatorWantsFrames() || len(s.motions) > 0 || len(s.transitions) > 0 || s.backPreview.settling.Active
 	if s.animator.Running() {
 		s.animator.StepFrame(now)
 	}
 	apple.WithoutAnimation(func() {
 		s.stepMotions(now, true)
 		s.stepTransitions(now, true)
+		s.stepBackPreview(now)
 		s.pullBackResizedScrolls()
 		s.applyAnimated()
 	})
@@ -304,7 +305,7 @@ func (s *surface) tick() {
 	}
 	apple.YieldFrame()
 	// A monitor closes a frame at every refresh.
-	if !s.pipFramePending && !s.animatorWantsFrames() && len(s.motions) == 0 && len(s.transitions) == 0 && len(s.ghosts) == 0 && !s.frameWanted.Load() && s.perf == nil && !s.geometryAnimating() {
+	if !s.pipFramePending && !s.animatorWantsFrames() && len(s.motions) == 0 && len(s.transitions) == 0 && len(s.ghosts) == 0 && !s.backPreview.settling.Active && !s.frameWanted.Load() && s.perf == nil && !s.geometryAnimating() {
 		s.stopTicking()
 		s.syncDeadline()
 		// The app asked for a frame as the clock stopped, seeing it still
@@ -537,6 +538,9 @@ func (v *view) styleLayer(vs *driver.ViewStyle, bound uint16) {
 	if !wasBlocked && v.transformBlocksClip() {
 		v.unclipSubtree()
 	}
+	if v.surface != nil {
+		v.surface.backPreviewViewRestyled(v)
+	}
 }
 
 // layoutHost binds the surface's views, placement and clock to the layout animations apple shares with UIKit and AppKit.
@@ -712,14 +716,13 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 		if factory == nil && c.Component == driver.SplitViewComponent {
 			factory = func(cx *driver.NativeContext) driver.NativeComponent { return newSplitView(s, cx) }
 		}
-		if factory == nil && c.Component == driver.SwitchComponent {
-			factory = newSwitch
-		}
 		if factory == nil && c.Component == driver.SymbolComponent {
 			factory = newSymbol
 		}
 		if factory == nil && !onTV() {
 			switch c.Component {
+			case driver.SwitchComponent:
+				factory = newSwitch
 			case driver.ButtonComponent:
 				factory = func(cx *driver.NativeContext) driver.NativeComponent { return newUIButton(s, v, cx) }
 			case driver.SegmentedComponent:
@@ -728,6 +731,12 @@ func (s *surface) configureNative(v *view, c *driver.NativeConfig) {
 				factory = newUIProgress
 			case driver.SpinnerComponent:
 				factory = newUISpinner
+			case driver.SliderComponent:
+				factory = newUISlider
+			case driver.StepperComponent:
+				factory = newUIStepper
+			case driver.DatePickerComponent:
+				factory = newUIDatePicker
 			}
 		}
 		if factory == nil {

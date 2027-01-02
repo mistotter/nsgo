@@ -20,6 +20,8 @@ type State struct {
 	// Inline says the control keeps what an input method composes in its
 	// text, so that Edited reports it as it changes, and not beside it.
 	Inline bool
+	// Until the first selection in the new text, selection belongs to the old text.
+	selectionPending bool
 	// Events is the field's mask (ItemEvents); Config its last ItemInput.
 	Events   driver.EventMask
 	Config   driver.InputConfig
@@ -71,6 +73,20 @@ func (s *State) send(ev driver.Event) {
 // Known is the text the engine knows the field holds.
 func (s *State) Known() string { return s.known }
 
+func (s *State) setKnown(text string) {
+	if text != s.known {
+		s.known = text
+		s.selectionPending = true
+	}
+}
+
+func (s *State) snapshot() (*string, *driver.TextRange) {
+	if s.selectionPending {
+		return new(s.known), nil
+	}
+	return new(s.known), new(s.selection)
+}
+
 // Edited reports the user's edit leaving text in the field, unless the
 // engine already knows it holds text, or a value the app set waits and the
 // edit only took what was composed out again: Compose applies the value as
@@ -89,12 +105,12 @@ func (s *State) Edited(text string) bool {
 	if s.Inline && s.composing && strings.Contains(text, s.composition) {
 		s.inText = s.composition
 	}
-	shown := s.known
-	s.known = text
+	shown, selection := s.snapshot()
+	s.setKnown(text)
 	s.Count++
 	if s.Dispatch != nil {
 		// Always reported: the engine keeps the text.
-		s.Dispatch(driver.Event{Kind: driver.EventChangeText, ID: s.ID, Text: text, Count: s.Count, Shown: &shown})
+		s.Dispatch(driver.Event{Kind: driver.EventChangeText, ID: s.ID, Text: text, Count: s.Count, Shown: shown, ShownSelection: selection})
 	}
 	return true
 }
@@ -134,7 +150,7 @@ func (s *State) Value(text string, count uint32) bool {
 		h.value, h.valueCount, h.hasValue = text, count, true
 		return false
 	}
-	s.known = text
+	s.setKnown(text)
 	return true
 }
 
@@ -167,15 +183,15 @@ func (s *State) Compose(composing bool, text string, sel *driver.TextRange, clau
 		return "", false
 	}
 	var shown *string
+	var selection *driver.TextRange
 	if !s.composing && s.CompositionReplacement.End != 0 {
-		value := s.known
-		shown = &value
+		shown, selection = s.snapshot()
 	}
 	s.composing, s.composition, s.compSel, s.hasCompSel, s.clauses = composing, text, compSel, hasSel, slices.Clone(clauses)
 	if h := s.held; !composing && h != nil {
 		known := current == s.known
 		if h.hasValue && h.valueCount >= s.Count && (known || s.uncomposed(current)) {
-			s.known = h.value
+			s.setKnown(h.value)
 			value, apply = h.value, true
 		}
 		h.hasValue = false
@@ -194,7 +210,7 @@ func (s *State) Compose(composing bool, text string, sel *driver.TextRange, clau
 		Kind:     driver.EventCompositionChange,
 		Text:     text,
 		Finished: !composing,
-		Shown:    shown, CompositionReplacement: s.CompositionReplacement,
+		Shown:    shown, CompositionReplacement: s.CompositionReplacement, ShownSelection: selection,
 		CompositionSelection:    compSel,
 		HasCompositionSelection: hasSel,
 		Clauses:                 s.clauses,
@@ -219,7 +235,7 @@ func (s *State) Replace(end func()) (value string, ok bool) {
 	s.replacing = false
 	s.Compose(false, "", nil, nil, "")
 	h.hasValue, s.held = false, h
-	s.known = h.value
+	s.setKnown(h.value)
 	return h.value, true
 }
 
@@ -229,12 +245,19 @@ func (s *State) Composing() bool { return s.composing }
 // Selected reports the selection the user left, in UTF-16 units, if it
 // moved. One a held value or selection is about to replace is not reported.
 func (s *State) Selected(r driver.TextRange) {
-	if r == s.selection || s.replacing || s.cancelled || !s.composing && s.HoldsSelection() {
+	if s.replacing || s.cancelled || !s.composing && s.HoldsSelection() {
 		return
 	}
-	s.selection = r
+	selection, pending := s.selection, s.selectionPending
+	s.SetSelection(r)
+	if r == selection {
+		return
+	}
+	if pending {
+		selection = r
+	}
 	shown := s.known
-	s.send(driver.Event{Kind: driver.EventSelectionChange, Index: r.Start, Count: uint32(r.End), Shown: &shown})
+	s.send(driver.Event{Kind: driver.EventSelectionChange, Index: r.Start, Count: uint32(r.End), Shown: &shown, ShownSelection: &selection})
 }
 
 // Selection is the selection last reported or set.
@@ -270,7 +293,9 @@ func (s *State) TakeSelection() (r driver.TextRange, ok bool) {
 }
 
 // SetSelection records a selection the app set, which is not reported.
-func (s *State) SetSelection(r driver.TextRange) { s.selection = r }
+func (s *State) SetSelection(r driver.TextRange) {
+	s.selection, s.selectionPending = r, false
+}
 
 // Key reports a key the user typed: its text, "Backspace" or "Enter".
 func (s *State) Key(key string) {

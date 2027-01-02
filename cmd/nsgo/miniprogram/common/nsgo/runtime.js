@@ -24,6 +24,7 @@ const goExec = require('./wasm_exec.js')
 const config = require('./config.js')
 const { globalOf, apiOf } = require('./api.js')
 const { updateManager } = require('./updates.js')
+const crashreport = require('./crashreport.js')
 const drawAtlas = require('./atlas.js')
 const random = require('./random.js')
 
@@ -495,9 +496,12 @@ function device(api, network) {
   }
   const os = osOf(dev.platform, dev.system)
   const deviceModel = deviceModelOf(dev)
+  const rates = refreshRatesOf(win, dev)
   const snapshot = {
     width: win.windowWidth,
     height: win.windowHeight,
+    screenWidth: win.screenWidth || win.windowWidth,
+    screenHeight: win.screenHeight || win.windowHeight,
     pixelRatio: win.pixelRatio || 2,
     dark: base.theme === 'dark',
     fontScale: base.fontSizeScaleFactor || 1,
@@ -511,9 +515,25 @@ function device(api, network) {
     safeRight: Math.max(0, win.windowWidth - (safe.right || win.windowWidth)),
     safeBottom: Math.max(0, win.windowHeight + pageTop - (safe.bottom || win.screenHeight)),
   }
+  if (rates.refreshRate > 0) snapshot.refreshRate = rates.refreshRate
+  if (rates.maxRefreshRate > 0) snapshot.maxRefreshRate = rates.maxRefreshRate
   // A host without the API leaves the state out, so Go keeps its fallback.
   if (network) snapshot.network = network
   return snapshot
+}
+
+/** Positive finite refresh rates exposed by a host's window or device info, 0 when absent. */
+function refreshRatesOf(win, dev) {
+  const pick = (...vals) => {
+    for (const v of vals) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
+    }
+    return 0
+  }
+  return {
+    refreshRate: pick(win && win.refreshRate, win && win.screenRefreshRate, dev && dev.refreshRate, dev && dev.screenRefreshRate),
+    maxRefreshRate: pick(win && win.maxRefreshRate, dev && dev.maxRefreshRate),
+  }
 }
 
 /** The device's model from getDeviceInfo(), with its brand once: some hosts already include the brand in their model, and a platform that supplies only a brand gives no model. */
@@ -730,7 +750,21 @@ function start(page, host = mpHost()) {
   const g = goGlobal(host, bridge, generator)
   goExec(g, TextEncoder, TextDecoder, g.performance, g.crypto, { Instance: Object })
   const go = new g.Go()
-  go.env = Object.assign({}, config.env, { NSGO_WASM: 'nsgoWasm' })
+  const crashLaunch = crashreport.newLaunchID()
+  const crashStore =
+    config.release || config.crashReports === true
+      ? crashreport.createCrashStore(host.api, {
+          id: config.id,
+          version: config.version,
+          build: config.build,
+          platform: config.platform,
+          game: false,
+          launch: crashLaunch,
+        })
+      : null
+  const crashWatch = crashreport.watchGo(go, g, crashStore, TextDecoder)
+  const detachCrashHost = crashreport.attachHost(host, crashStore)
+  go.env = Object.assign({}, config.env, { NSGO_WASM: 'nsgoWasm', NSGO_CRASH_LAUNCH: crashLaunch })
   const preload = [config.subpackage].concat((config.subpackages || []).filter((s) => s.preload).map((s) => s.name))
   return random
     .seed(generator, host.random, host)
@@ -744,7 +778,16 @@ function start(page, host = mpHost()) {
       const instance = result.instance || result
       return initSplitChunks(config.wasmChunks, host, packages, go.importObject, instance).then((loader) => {
         chunkLoader = loader
-        go.run(instance).catch((err) => console.error('nsgo: the app stopped', err))
+        Promise.resolve()
+          .then(() => go.run(instance))
+          .catch((err) => {
+            if (!stopped && crashWatch) crashWatch.fail(err)
+            console.error('nsgo: the app stopped', err)
+          })
+          .finally(() => {
+            detachCrashHost()
+            if (!stopped && crashWatch) crashWatch.finish()
+          })
         return started
       })
     })
@@ -784,6 +827,7 @@ function start(page, host = mpHost()) {
         /** The card the page's onShareAppMessage answers. */
         shareMessage: () => bridge.host.shareMessage(),
         stop() {
+          detachCrashHost()
           speaker.close()
           if (typeof bridge.closeUpdates === 'function') bridge.closeUpdates()
           for (const unsub of unsubs.splice(0)) unsub()
@@ -809,4 +853,4 @@ function pageShares() {
   return hostAPIs.pageShares(config.platform)
 }
 
-module.exports = { start, pageShares, device, deviceModelOf, networkOf, followNetwork, osOf, instantiate, errorText, resourcePackages, primarySplitImports, splitImports, applyDataBlob, initSplitChunks, utf8Encode, utf8Decode, utf8ByteLength, chunkSetData, DEFAULT_SETDATA_BUDGET, goGlobal, TextEncoder, TextDecoder }
+module.exports = { start, pageShares, device, deviceModelOf, refreshRatesOf, networkOf, followNetwork, osOf, instantiate, errorText, resourcePackages, primarySplitImports, splitImports, applyDataBlob, initSplitChunks, utf8Encode, utf8Decode, utf8ByteLength, chunkSetData, DEFAULT_SETDATA_BUDGET, goGlobal, TextEncoder, TextDecoder }

@@ -69,7 +69,7 @@ var unsupportedEvents = map[string]string{
 		EventCaretMove EventAccessibilityAction EventTextCommand
 		EventSelectionAction EventCaretDrag`,
 	"loading, media and animation": `EventLoadEnd EventFirstFrame
-		EventAnimation EventBuffer EventVideoPause EventVideoPlay`,
+		EventAnimation EventBuffer EventBuffered EventVideoPause EventVideoPlay`,
 	"overlays, navigation and windows": `EventRequestClose EventModalSize
 		EventScreenHeader EventScreenSearch EventOverlayArea EventOverlayPlaced
 		EventBackStarted EventBackProgress EventBackCancelled EventForward EventSwipeNav EventWindowClose

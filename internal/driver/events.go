@@ -175,6 +175,12 @@ const (
 	EventAuxClick
 	// EventWebFullScreen reports that web view ID's page put an element in full screen (Finished true) or left it (false).
 	EventWebFullScreen
+	// EventBuffered reports how far video ID has buffered along its timeline:
+	// HasValue is true when the player has an estimate (distinguishing unknown
+	// from 0% buffered), Time is the buffered position when known, Duration is
+	// the total duration (0 when unknown), and Value is the buffered fraction
+	// in [0, 1].
+	EventBuffered
 
 	// eventMaskEnd is one past the last view-subscribable EventKind; it
 	// must stay <= 64 so every maskable kind has its own bit in EventMask.
@@ -632,6 +638,11 @@ type Event struct {
 
 	// Shown is the text a text field showed as the user edited it (EventChangeText), moved its selection (EventSelectionChange) or started composing (EventCompositionChange), nil on a platform that does not say. It is not the app's value while one the app set is on its way.
 	Shown *string
+	// ShownSelection is a UTF-16 range in Shown. It precedes the edit or
+	// independent move. A selection reported with an edit is already in
+	// the new text, so it supplies its own range. Until a selection in
+	// Shown is known, ShownSelection is nil.
+	ShownSelection *TextRange
 	// Repeat is whether EventKeyDown's key is a held key's auto-repeat.
 	Repeat bool
 	// Keyboard is whether a key or assistive technology, on ID's element, asked for EventContextMenu.

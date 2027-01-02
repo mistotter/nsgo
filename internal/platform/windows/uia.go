@@ -25,13 +25,17 @@ import (
 // UseComThreading they are called on the window's thread.
 //
 // Which views are elements: texts, labelled images, fields, views that
-// take presses, labelled views and every view with a Role; other views
-// are flattened, their elements becoming children of the nearest element
-// above. ElementsHidden and hidden views hide a subtree, Accessible No
-// only the view. Buttons, links, checkboxes and other controls, and
-// Accessible Yes views, group their content as iOS and Android do: texts
-// and images inside them name them and are no elements of their own. A
-// canvas's named parts are its children.
+// take presses, labelled views, every view with a Role and live web views;
+// other views are flattened, their elements becoming children of the
+// nearest element above. ElementsHidden and hidden views hide a subtree,
+// Accessible No only the view. Buttons, links, checkboxes and other
+// controls, and Accessible Yes views, group their content as iOS and
+// Android do: texts and images inside them name them and are no elements
+// of their own. A canvas's named parts are its children. A web view's
+// WebView2 host window (found through ICoreWebView2CompositionController2's
+// AutomationProvider) is reparented at its view through
+// IRawElementProviderHwndOverride so assistive technology traverses into
+// and out of the page in tree order.
 //
 // While an alert or the camera's card shows, which the window draws rather than a view, the root holds only that: a dialog with its message, an alert's text field and its buttons (uiadialog.go).
 //
@@ -55,12 +59,15 @@ var (
 	iidRawElementProviderSimple2           = parseGUID("a0a839a9-8da1-4a82-806a-8e0d44e79f56")
 	iidRawElementProviderFragment          = parseGUID("f7063da8-8359-439c-9297-bbc5299a7d87")
 	iidRawElementProviderFragRoot          = parseGUID("620ce2a5-ab8f-40a9-86cb-de3c75599b58")
+	iidRawElementProviderHwndOverride      = parseGUID("1d5df27c-8947-4425-b8d9-79787bb460b8")
 	iidInvokeProvider                      = parseGUID("54fcb24b-e18e-47a2-b4d3-eccbe77599a2")
 	iidToggleProvider                      = parseGUID("56d00bd0-c4f4-433c-a836-1a52a57e0892")
 	iidRangeValueProvider                  = parseGUID("36dc7aef-33e6-4691-afe1-2be7274b3d33")
 	iidExpandCollapseProvider              = parseGUID("d847d3a5-cab0-4a98-8c32-ecb45c59ad24")
 	iidSelectionItemProvider               = parseGUID("2acad808-b2d4-452d-a407-91ff1ad167b2")
 	iidSelectionProvider                   = parseGUID("fb8b03af-3bdf-48d4-bd36-1a65793be168")
+	iidGridProvider                        = parseGUID("b17d6187-0907-464b-a168-0ef17a1572b1")
+	iidGridItemProvider                    = parseGUID("d02541f1-fb81-4d64-ae32-f520f8a6dbd1")
 	iidValueProvider                       = parseGUID("c7935180-6fb3-4201-b174-7df73adbf64a")
 	iidTextProvider                        = parseGUID("3589c92c-63f3-4367-99bb-ada653b77cf2")
 	iidTextRangeProvider                   = parseGUID("5347ad7b-c355-46f8-aff5-909033582f63")
@@ -72,6 +79,7 @@ const (
 	uiaElementGone      = 0x80040201 // UIA_E_ELEMENTNOTAVAILABLE
 	uiaInvalidOperation = 0x80131509 // UIA_E_INVALIDOPERATION
 	providerServer      = 0x2        // ProviderOptions_ServerSideProvider
+	providerOverride    = 0x8        // ProviderOptions_OverrideProvider
 	providerComThread   = 0x20       // ProviderOptions_UseComThreading
 
 	vtEmpty   = 0
@@ -86,6 +94,8 @@ const (
 	patternValue              = 10002
 	patternRangeValue         = 10003
 	patternExpandCollapse     = 10005
+	patternGrid               = 10006
+	patternGridItem           = 10007
 	patternSelectionItem      = 10010
 	patternSelection          = 10001
 	patternToggle             = 10015
@@ -113,6 +123,7 @@ const (
 	propOrientation           = 30023
 	propItemStatus            = 30026
 	propIsPassword            = 30019
+	propNativeWindowHandle    = 30020
 	propLabeledBy             = 30018
 	propLiveSetting           = 30135
 	propPositionInSet         = 30152
@@ -126,6 +137,8 @@ const (
 	propControllerFor         = 30104
 	propValueValue            = 30045
 	propRangeValueValue       = 30047
+	propGridRowCount          = 30062
+	propGridItemRow           = 30064
 	propExpandCollapseState   = 30070
 	propSelectionItemSelected = 30079
 	propToggleState           = 30086
@@ -204,7 +217,7 @@ type uiaIface struct {
 // uiaElement is one provider: the window and the view, or a canvas's
 // part of it (part 1 is the first), a dialog the window draws or a part of it, or the root (no view and no dialog).
 type uiaElement struct {
-	simple, simple2, fragment, root, invoke, toggle, rangeValue, expand, selection, selectionProvider, value, text uiaIface
+	simple, simple2, fragment, root, hwndOverride, invoke, toggle, rangeValue, expand, selection, selectionProvider, grid, gridItem, value, text uiaIface
 
 	refs         atomic.Int32
 	disconnected atomic.Bool
@@ -275,9 +288,10 @@ func (e *uiaElement) setVtbls() {
 	for _, f := range []struct {
 		i    *uiaIface
 		vtbl *[16]uintptr
-	}{{&e.simple, &uiaSimpleVtbl}, {&e.simple2, &uiaSimple2Vtbl}, {&e.fragment, &uiaFragmentVtbl}, {&e.root, &uiaRootVtbl},
+	}{{&e.simple, &uiaSimpleVtbl}, {&e.simple2, &uiaSimple2Vtbl}, {&e.fragment, &uiaFragmentVtbl}, {&e.root, &uiaRootVtbl}, {&e.hwndOverride, &uiaHwndOverrideVtbl},
 		{&e.invoke, &uiaInvokeVtbl}, {&e.toggle, &uiaToggleVtbl}, {&e.rangeValue, &uiaRangeVtbl},
-		{&e.expand, &uiaExpandVtbl}, {&e.selection, &uiaSelectionVtbl}, {&e.selectionProvider, &uiaSelectionProviderVtbl}, {&e.value, &uiaValueVtbl}, {&e.text, &uiaTextVtbl}} {
+		{&e.expand, &uiaExpandVtbl}, {&e.selection, &uiaSelectionVtbl}, {&e.selectionProvider, &uiaSelectionProviderVtbl},
+		{&e.grid, &uiaGridVtbl}, {&e.gridItem, &uiaGridItemVtbl}, {&e.value, &uiaValueVtbl}, {&e.text, &uiaTextVtbl}} {
 		f.i.vtbl, f.i.el = f.vtbl, e
 	}
 }
@@ -340,6 +354,10 @@ func uiaQueryInterface(i *uiaIface, iid *guid, out *unsafe.Pointer) uintptr {
 		if e.isRoot() {
 			to = &e.root
 		}
+	case iidRawElementProviderHwndOverride:
+		if e.isRoot() {
+			to = &e.hwndOverride
+		}
 	default:
 		if p := e.pattern(*iid); p != nil {
 			to = p
@@ -390,6 +408,10 @@ func (e *uiaElement) pattern(iid guid) *uiaIface {
 		return &e.selection
 	case iid == iidSelectionProvider && s.multiselectable:
 		return &e.selectionProvider
+	case iid == iidGridProvider && e.part == 0 && s.rowCount > 0:
+		return &e.grid
+	case iid == iidGridItemProvider && e.part == 0 && s.rowIndex > 0:
+		return &e.gridItem
 	case iid == iidValueProvider && e.part > 0 && s.valueText != "":
 		return &e.value
 	}
@@ -435,6 +457,10 @@ func patternIID(id uintptr) (guid, bool) {
 		return iidSelectionItemProvider, true
 	case patternSelection:
 		return iidSelectionProvider, true
+	case patternGrid:
+		return iidGridProvider, true
+	case patternGridItem:
+		return iidGridItemProvider, true
 	case patternValue:
 		return iidValueProvider, true
 	}
@@ -461,6 +487,7 @@ type uiaSpec struct {
 	orientation                                     int32 // OrientationType: none 0, horizontal 1, vertical 2
 	level                                           int
 	posInSet, setSize                               int
+	rowIndex, rowCount, colIndex                    int
 	heading, dialog, password                       bool
 }
 
@@ -524,8 +551,20 @@ func isElement(v *view) bool {
 		return v.plain != ""
 	case v.kind == driver.KindCanvas:
 		return len(v.canvasNodes()) > 0
+	case v.kind == driver.KindWeb:
+		return webUIAHWND(v) != 0
 	}
 	return false
+}
+
+func webUIAHWND(v *view) uintptr {
+	if v == nil || v.kind != driver.KindWeb {
+		return 0
+	}
+	if wh := webViews.Load(); wh != nil && wh.uiaHWND != nil {
+		return wh.uiaHWND(v)
+	}
+	return 0
 }
 
 // hidesSubtree reports whether v and what is inside are no elements.
@@ -612,6 +651,8 @@ func (e *uiaElement) spec(v *view) uiaSpec {
 		s.control = ctImage
 	case v.kind == driver.KindCanvas:
 		s.control = ctImage
+	case v.kind == driver.KindWeb:
+		s.control = ctPane
 	default:
 		s.control = ctGroup
 	}
@@ -624,6 +665,8 @@ func (e *uiaElement) spec(v *view) uiaSpec {
 	}
 	s.level = max(p.Level, 0)
 	s.posInSet, s.setSize = max(p.Position.PosInSet, 0), max(p.Position.SetSize, 0)
+	s.rowCount = max(p.Position.RowCount, 0)
+	s.rowIndex, s.colIndex = gridItemPosition(v)
 	s.heading, s.dialog = p.Role == driver.RoleHeader, p.Role == driver.RoleDialog || p.Role == driver.RoleAlertDialog
 	if p.Role == driver.RoleAlert && s.live == driver.LiveRegionNone {
 		s.live = driver.LiveRegionAssertive
@@ -847,7 +890,11 @@ func (w *window) screenRect(b driver.Bounds) uiaRect {
 // IRawElementProviderSimple.
 
 func uiaProviderOptions(i *uiaIface, out *int32) uintptr {
-	*out = providerServer | providerComThread
+	opts := int32(providerServer | providerComThread)
+	if v, ok := i.el.alive(); ok && v != nil && i.el.part == 0 && webUIAHWND(v) != 0 {
+		opts |= providerOverride
+	}
+	*out = opts
 	return sOK
 }
 
@@ -871,6 +918,17 @@ func uiaGetPropertyValue(i *uiaIface, id uintptr, out *variant) uintptr {
 	}
 	if e.isRoot() {
 		return sOK // the root's are the host provider's: the window's
+	}
+	if v != nil && e.part == 0 && webUIAHWND(v) != 0 && !e.w.uiaViewExposed(v) {
+		// Keep a hidden or modal-covered WebView2 host window out of the control
+		// and content trees so UIA does not fall back to listing it raw under the window.
+		switch id {
+		case propIsControlElement, propIsContentElement:
+			out.setBool(false)
+		case propIsOffscreen:
+			out.setBool(true)
+		}
+		return sOK
 	}
 	s := e.spec(v)
 	switch id {
@@ -985,11 +1043,63 @@ func uiaGetPropertyValue(i *uiaIface, id uintptr, out *variant) uintptr {
 
 func uiaHostProvider(i *uiaIface, out *uintptr) uintptr {
 	*out = 0
-	if !i.el.isRoot() {
+	if i.el.isRoot() {
+		r, _, _ := uiaHostProviderFromHwnd.Call(i.el.w.hwnd, uintptr(unsafe.Pointer(out)))
+		return r
+	}
+	if v, ok := i.el.alive(); ok && v != nil && i.el.part == 0 {
+		if hwnd := webUIAHWND(v); hwnd != 0 {
+			r, _, _ := uiaHostProviderFromHwnd.Call(hwnd, uintptr(unsafe.Pointer(out)))
+			return r
+		}
+	}
+	return sOK
+}
+
+// IRawElementProviderHwndOverride.
+
+// uiaGetOverrideProviderForHwnd reparents a WebView2 host window under the view's
+// position in the UI Automation tree so assistive technology traverses into and
+// out of the web page in document order. When the view is hidden or covered by a
+// modal or drawn dialog, it still returns the view's provider detached from the
+// tree so UIA does not fall back to exposing the raw child HWND directly under
+// the window.
+func uiaGetOverrideProviderForHwnd(i *uiaIface, hwnd uintptr, out *unsafe.Pointer) uintptr {
+	*out = nil
+	e := i.el
+	if !e.isRoot() || hwnd == 0 {
 		return sOK
 	}
-	r, _, _ := uiaHostProviderFromHwnd.Call(i.el.w.hwnd, uintptr(unsafe.Pointer(out)))
-	return r
+	if _, ok := e.alive(); !ok {
+		return uiaElementGone
+	}
+	wh := webViews.Load()
+	if wh == nil || wh.uiaForHWND == nil {
+		return sOK
+	}
+	v := wh.uiaForHWND(e.w, hwnd)
+	if v == nil {
+		return sOK
+	}
+	el := e.w.element(v.id, 0)
+	el.addRef()
+	*out = unsafe.Pointer(&el.simple)
+	return sOK
+}
+
+// uiaViewExposed reports whether v is currently part of the window's UIA tree
+// (not hidden, not under a drawn dialog, and not covered by a modal).
+func (w *window) uiaViewExposed(v *view) bool {
+	if v == nil || v.deleted || w.drawnDialog() != nil || !isElement(v) {
+		return false
+	}
+	covered := w.modalCovers()
+	for p := v; p != nil; p = p.parent {
+		if hidesSubtree(p) || covered[p] {
+			return false
+		}
+	}
+	return true
 }
 
 // IRawElementProviderSimple2.
@@ -1104,6 +1214,9 @@ func uiaRuntimeID(i *uiaIface, out *uintptr) uintptr {
 	e := i.el
 	if e.isRoot() {
 		return sOK // the host provider's
+	}
+	if v, ok := e.alive(); ok && v != nil && e.part == 0 && webUIAHWND(v) != 0 {
+		return sOK // the reparented WebView2 host provider's
 	}
 	ids := []int32{uiaAppendRuntimeID, int32(e.id), int32(e.part)}
 	if e.dialog != nil {
@@ -1507,6 +1620,233 @@ func uiaSelectionRequired(i *uiaIface, out *int32) uintptr {
 	return sOK
 }
 
+func isGridContainerRole(r driver.Role) bool {
+	return r == driver.RoleTable || r == driver.RoleGrid || r == driver.RoleTreeGrid
+}
+
+func isGridCellRole(r driver.Role) bool {
+	return r == driver.RoleCell || r == driver.RoleColumnHeader || r == driver.RoleRowHeader
+}
+
+// enclosingRow returns the nearest RoleRow ancestor of v within the same grid, or nil.
+func enclosingRow(v *view) *view {
+	for p := v.parent; p != nil; p = p.parent {
+		if r := p.viewProps().Role; r == driver.RoleRow {
+			return p
+		} else if isGridContainerRole(r) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// rowCells collects the visible cell views inside a RoleRow in tree order.
+func rowCells(row *view) []*view {
+	var cells []*view
+	var walk func(c *view)
+	walk = func(c *view) {
+		for _, k := range c.treeChildren() {
+			if hidesSubtree(k) {
+				continue
+			}
+			r := k.viewProps().Role
+			if isGridCellRole(r) {
+				cells = append(cells, k)
+				continue
+			}
+			if r == driver.RoleRow || isGridContainerRole(r) {
+				continue
+			}
+			walk(k)
+		}
+	}
+	walk(row)
+	return cells
+}
+
+// gridItemPosition returns v's 1-based row index (0 when none) and 0-based
+// column index for UIA's GridItem pattern. Cells without their own RowIndex
+// inherit it from their enclosing RoleRow.
+func gridItemPosition(v *view) (rowIndex, colIndex int) {
+	if v == nil {
+		return 0, 0
+	}
+	p := v.viewProps()
+	rowIndex = max(p.Position.RowIndex, 0)
+	if isGridCellRole(p.Role) {
+		if row := enclosingRow(v); row != nil {
+			if rowIndex == 0 {
+				rowIndex = max(row.viewProps().Position.RowIndex, 0)
+			}
+			if rowIndex > 0 {
+				for idx, cell := range rowCells(row) {
+					if cell == v {
+						colIndex = idx
+						break
+					}
+				}
+			}
+		}
+	}
+	return rowIndex, colIndex
+}
+
+// gridRows walks mounted RoleRow descendants of grid without entering nested grids.
+func gridRows(grid *view, fn func(*view) bool) {
+	var walk func(c *view) bool
+	walk = func(c *view) bool {
+		for _, k := range c.treeChildren() {
+			if hidesSubtree(k) {
+				continue
+			}
+			r := k.viewProps().Role
+			if isGridContainerRole(r) {
+				continue
+			}
+			if r == driver.RoleRow {
+				if !fn(k) {
+					return false
+				}
+				continue
+			}
+			if !walk(k) {
+				return false
+			}
+		}
+		return true
+	}
+	walk(grid)
+}
+
+func gridColumnCount(grid *view) int {
+	cols := 0
+	gridRows(grid, func(row *view) bool {
+		if n := len(rowCells(row)); n > cols {
+			cols = n
+		}
+		return true
+	})
+	if cols == 0 {
+		return 1
+	}
+	return cols
+}
+
+func uiaGridGetItem(i *uiaIface, row, col uintptr, out *unsafe.Pointer) uintptr {
+	if out == nil {
+		return 0x80070057 // E_INVALIDARG
+	}
+	*out = nil
+	v, ok := i.el.alive()
+	if !ok || v == nil {
+		return uiaElementGone
+	}
+	r, c := int(int32(row)), int(int32(col))
+	rowCount := i.el.spec(v).rowCount
+	colCount := gridColumnCount(v)
+	if r < 0 || r >= rowCount || c < 0 || c >= colCount {
+		return 0x80070057 // E_INVALIDARG
+	}
+	var target *view
+	gridRows(v, func(rv *view) bool {
+		if rv.viewProps().Position.RowIndex == r+1 {
+			if cells := rowCells(rv); len(cells) > 0 {
+				if c < len(cells) {
+					target = cells[c]
+				}
+			} else if c == 0 {
+				target = rv
+			}
+			return false
+		}
+		return true
+	})
+	if target != nil {
+		el := i.el.w.element(target.id, 0)
+		el.addRef()
+		*out = unsafe.Pointer(&el.simple)
+	}
+	return sOK
+}
+
+func uiaGridRowCount(i *uiaIface, out *int32) uintptr {
+	v, ok := i.el.alive()
+	if !ok || v == nil {
+		return uiaElementGone
+	}
+	*out = int32(i.el.spec(v).rowCount)
+	return sOK
+}
+
+func uiaGridColumnCount(i *uiaIface, out *int32) uintptr {
+	v, ok := i.el.alive()
+	if !ok || v == nil {
+		return uiaElementGone
+	}
+	*out = int32(gridColumnCount(v))
+	return sOK
+}
+
+func uiaGridItemRow(i *uiaIface, out *int32) uintptr {
+	v, ok := i.el.alive()
+	if !ok || v == nil {
+		return uiaElementGone
+	}
+	*out = int32(max(i.el.spec(v).rowIndex-1, 0))
+	return sOK
+}
+
+func uiaGridItemColumn(i *uiaIface, out *int32) uintptr {
+	v, ok := i.el.alive()
+	if !ok || v == nil {
+		return uiaElementGone
+	}
+	*out = int32(i.el.spec(v).colIndex)
+	return sOK
+}
+
+func uiaGridItemRowSpan(i *uiaIface, out *int32) uintptr {
+	if v, ok := i.el.alive(); !ok || v == nil {
+		return uiaElementGone
+	}
+	*out = 1
+	return sOK
+}
+
+func uiaGridItemColumnSpan(i *uiaIface, out *int32) uintptr {
+	if v, ok := i.el.alive(); !ok || v == nil {
+		return uiaElementGone
+	}
+	*out = 1
+	return sOK
+}
+
+func uiaGridItemContainingGrid(i *uiaIface, out *unsafe.Pointer) uintptr {
+	if out == nil {
+		return 0x80070057 // E_INVALIDARG
+	}
+	*out = nil
+	v, ok := i.el.alive()
+	if !ok || v == nil {
+		return uiaElementGone
+	}
+	for p := v.parent; p != nil; p = p.parent {
+		if hidesSubtree(p) {
+			break
+		}
+		if isElement(p) && p.viewProps().Position.RowCount > 0 {
+			grid := i.el.w.element(p.id, 0)
+			grid.addRef()
+			*out = unsafe.Pointer(&grid.simple)
+			break
+		}
+		if isGridContainerRole(p.viewProps().Role) {
+			break
+		}
+	}
+	return sOK
+}
+
 func uiaFieldValue(i *uiaIface, out *uintptr) uintptr {
 	*out = 0
 	var text string
@@ -1688,7 +2028,7 @@ func (w *window) uiaChanged(held []uiaShown) {
 		for _, c := range [...]struct {
 			prop     int32
 			was, now int
-		}{{propPositionInSet, was.posInSet, now.posInSet}, {propSizeOfSet, was.setSize, now.setSize}} {
+		}{{propPositionInSet, was.posInSet, now.posInSet}, {propSizeOfSet, was.setSize, now.setSize}, {propGridRowCount, was.rowCount, now.rowCount}} {
 			if c.was != c.now {
 				var a, b variant
 				if c.was > 0 {
@@ -1699,6 +2039,16 @@ func (w *window) uiaChanged(held []uiaShown) {
 				}
 				h.e.raise(c.prop, &a, &b)
 			}
+		}
+		if was.rowIndex != now.rowIndex {
+			var a, b variant
+			if was.rowIndex > 0 {
+				a.setInt(int32(was.rowIndex - 1))
+			}
+			if now.rowIndex > 0 {
+				b.setInt(int32(now.rowIndex - 1))
+			}
+			h.e.raise(propGridItemRow, &a, &b)
 		}
 		if wasHL, nowHL := was.headingLevel(), now.headingLevel(); wasHL != nowHL {
 			var a, b variant

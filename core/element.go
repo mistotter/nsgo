@@ -201,6 +201,13 @@ type View struct {
 	// goes on past that moves the pan. Other platforms leave the drag to the
 	// scroll view.
 	PanScrollHandoff bool
+	// PanScrollHandoffUp, with PanScrollHandoff, also hands upward vertical
+	// drags directly to the pan instead of scrolling the inner scroll view,
+	// so a collapsed sheet can expand 1:1 with the finger before handing
+	// upward drags to the list once expanded. PanScrollHandoffUpFunc updates
+	// it reactively without remounting the view or its children.
+	PanScrollHandoffUp     bool
+	PanScrollHandoffUpFunc func() bool
 	// OnPinch follows a two-finger pinch (a trackpad's on desktops);
 	// OnRotation a two-finger rotation.
 	OnPinch    func(GestureEvent)
@@ -480,6 +487,10 @@ type Text struct {
 	// says: an ellipsis at the last line's end by default.
 	MaxLines      int
 	EllipsizeMode EllipsizeMode
+	// WritingMode sets how lines run and stack (horizontal by default, or
+	// WritingModeVerticalRL for top-to-bottom columns stacked right to left).
+	// It applies only to this Text and is not inherited by anything else.
+	WritingMode WritingMode
 	// NoFontScaling keeps the text's sizes whatever the user's text size
 	// setting; MaxFontSizeMultiplier, when 1 or more, caps the setting's
 	// multiplier for it.
@@ -611,6 +622,10 @@ type Input struct {
 	Multiline bool
 	// ContinueLists goes on with a Markdown list as the user breaks the line in a multiline field: after "- one" the next line starts with "- ", after "1. one" with "2. ", and after a task with an open one, while a break in an item without words takes its marker away, which ends the list. OnChange receives the text it makes. Text pasted with more than a line break stays as it is.
 	ContinueLists bool
+	// NativeEdits lets a document editor map the field's edits itself.
+	// Where Ref.InputBefore is available, OnChange and OnSelectionChange
+	// receive the native text and offsets without rebasing them onto Value.
+	NativeEdits bool
 	// HideIndicator hides a multiline field's native scroll bar.
 	HideIndicator bool
 	// Bar draws a multiline field's scroll bar in place of the platform's indicator, over the app's (Scope.SetScrollbars).

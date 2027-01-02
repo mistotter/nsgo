@@ -7,6 +7,8 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -343,6 +345,7 @@ func TestMiniProgramAlipayAPI(t *testing.T) {
 		getStorageInfoSync() { return { keys: Object.keys(this.store) } },
 		confirm(o) { o.success({ confirm: o.confirmButtonText === 'Yes' }) },
 		alert(o) { o.success({}) },
+		prompt(o) { this.lastPrompt = o; o.success(o.okButtonText === 'Save' ? { ok: true, inputValue: 'Holiday' } : { ok: false }) },
 		showActionSheet(o) { o.success({ index: o.items.length - 1 }) },
 		getClipboard(o) { o.success({ text: 'copied' }) },
 		chooseImage(o) { o.success({ apFilePaths: ['a.png', 'b.png'] }) },
@@ -362,6 +365,8 @@ func TestMiniProgramAlipayAPI(t *testing.T) {
 		{"let r; api.showModal({ showCancel: true, confirmText: 'Yes', success: (x) => (r = x.confirm) }); String(r)", "true"},
 		{"api.showModal({ showCancel: true, confirmText: 'No', success: (x) => (r = x.confirm) }); String(r)", "false"},
 		{"api.showModal({ showCancel: false, confirmText: 'OK', success: (x) => (r = x.confirm) }); String(r)", "true"},
+		{"let p; api.showModal({ title: 'Rename', editable: true, placeholderText: 'Name', showCancel: true, confirmText: 'Save', cancelText: 'Cancel', success: (x) => (p = x) }); [p.confirm, p.cancel, p.content, base.lastPrompt.placeholder, base.lastPrompt.okButtonText, base.lastPrompt.cancelButtonText].join(',')", "true,false,Holiday,Name,Save,Cancel"},
+		{"api.showModal({ title: 'Rename', editable: true, placeholderText: 'Name', showCancel: true, confirmText: 'Discard', cancelText: 'Cancel', success: (x) => (p = x) }); [p.confirm, p.cancel, typeof p.content].join(',')", "false,true,undefined"},
 		{"api.showActionSheet({ itemList: ['a', 'b'], success: (x) => (r = x.tapIndex) }); String(r)", "1"},
 		{"api.getClipboardData({ success: (x) => (r = x.data) }); r", "copied"},
 		{"api.chooseMedia({ count: 2, success: (x) => (r = x.tempFiles.map((f) => f.tempFilePath).join()) }); r", "a.png,b.png"},
@@ -530,6 +535,13 @@ func TestMiniProgramPixelImageBindings(t *testing.T) {
 						}})
 					case "./updates.js":
 						return vm.ToValue(map[string]any{"updateManager": func() any { return nil }})
+					case "./crashreport.js":
+						return vm.ToValue(map[string]any{
+							"newLaunchID":      func() string { return "test-launch" },
+							"createCrashStore": func() any { return nil },
+							"watchGo":          func() any { return nil },
+							"attachHost":       func() any { return func() {} },
+						})
 					case "./api.js":
 						return vm.ToValue(map[string]any{"globalOf": func() any { return nil }, "apiOf": func() any { return nil }})
 					case "./atlas.js":
@@ -1380,6 +1392,270 @@ func TestMiniProgramBuildStopsAtAPluginRefusal(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "plugin fake: mini programs run Go apps alone") {
 		t.Fatalf("buildMiniProgram err = %v, want the plugin's refusal", err)
 	}
+}
+
+func TestMiniProgramDevHost(t *testing.T) {
+	if got := miniProgramDevHost(devOptions{}); got != "" {
+		t.Errorf("nil server host = %q, want empty", got)
+	}
+	if got := miniProgramDevHost(devOptions{host: "dev.example.com"}); got != "dev.example.com" {
+		t.Errorf("explicit domain host = %q, want dev.example.com", got)
+	}
+	if got := miniProgramDevHost(devOptions{host: "mymac.local"}); got != "mymac.local" {
+		t.Errorf("explicit mDNS host = %q, want mymac.local", got)
+	}
+
+	lanSrv := &devServer{addr: &net.TCPAddr{IP: net.IPv4(192, 168, 1, 42), Port: 8081}, token: "tok"}
+	if got := miniProgramDevHost(devOptions{server: lanSrv}); got != "192.168.1.42" {
+		t.Errorf("LAN server host = %q, want 192.168.1.42", got)
+	}
+	if got := miniProgramDevHost(devOptions{host: "192.168.1.42", server: lanSrv}); got != "192.168.1.42" {
+		t.Errorf("explicit LAN IP host = %q, want 192.168.1.42", got)
+	}
+
+	loopSrv := &devServer{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8081}, token: "tok"}
+	for _, host := range []string{"", "127.0.0.1", "localhost"} {
+		if got := miniProgramDevHost(devOptions{host: host, server: loopSrv}); got != "127.0.0.1" {
+			t.Errorf("loopback server with -host %q = %q, want 127.0.0.1", host, got)
+		}
+	}
+
+	wildSrv := &devServer{addr: &net.TCPAddr{IP: net.IPv4zero, Port: 8081}, token: "tok"}
+	gotWild := miniProgramDevHost(devOptions{server: wildSrv})
+	wantWild := "127.0.0.1"
+	if lan := wildSrv.lanURLs(); len(lan) > 0 {
+		u, err := neturl.Parse(lan[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantWild = u.Hostname()
+	}
+	if gotWild != wantWild {
+		t.Errorf("wildcard server host = %q, want %q", gotWild, wantWild)
+	}
+}
+
+func readMiniConfigEnv(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "nsgo", "config.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, ok := strings.CutPrefix(string(raw), "module.exports = ")
+	if !ok {
+		t.Fatalf("unexpected config.js prefix: %s", raw)
+	}
+	var cfg struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &cfg); err != nil {
+		t.Fatalf("parse config.js: %v\n%s", err, raw)
+	}
+	return cfg.Env
+}
+
+func TestMiniProgramDevEnv(t *testing.T) {
+	srv := &devServer{addr: &net.TCPAddr{IP: net.IPv4(192, 168, 1, 42), Port: 8081}, token: "tok"}
+	rawEnv := map[string]string{
+		"SERVER_URL":          "http://localhost:8080/api",
+		"WS_URL":              "ws://127.0.0.1:8080/ws",
+		"IPV6_URL":            "http://[::1]:9000",
+		"PUBLIC_URL":          "https://api.example.com",
+		"MODE":                "dev",
+		"EMPTY":               "",
+		"NSGO_WASM":           "forged",
+		"NSGO_UPDATE_CHANNEL": "override",
+	}
+	srv.setAppEnv(devServiceEnv(rawEnv))
+
+	for _, mp := range miniProgramPlatforms {
+		t.Run("dev_"+mp.name, func(t *testing.T) {
+			p := &project{Dir: t.TempDir(), Name: "Demo", ID: "dev.demo", Version: "1.0.0"}
+			p.Dev.Target = "miniprogram_" + mp.name
+			p.Dev.Env = maps.Clone(rawEnv)
+			p.Updates.Channel = "store"
+			opts := devOptions{server: srv, services: true}
+			p.prepareDev(opts)
+			configureMiniProgramDev(p, opts)
+
+			dir := t.TempDir()
+			if err := writeMiniProgram(p, mp, dir, []byte("module")); err != nil {
+				t.Fatal(err)
+			}
+			got := readMiniConfigEnv(t, dir)
+			want := map[string]string{
+				"SERVER_URL":          "http://192.168.1.42:8080/api",
+				"WS_URL":              "ws://192.168.1.42:8080/ws",
+				"IPV6_URL":            "http://192.168.1.42:9000",
+				"PUBLIC_URL":          "https://api.example.com",
+				"MODE":                "dev",
+				"EMPTY":               "",
+				"NSGO_UPDATE_CHANNEL": "store",
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("%s config.env = %v, want %v", mp.name, got, want)
+			}
+			if p.devEnv != "" {
+				t.Errorf("%s set p.devEnv = %q; mini programs pass dev.env through config.js", mp.name, p.devEnv)
+			}
+		})
+	}
+
+	t.Run("dev_explicit_domain_host", func(t *testing.T) {
+		mp, _ := miniProgramPlatformOf("miniprogram_wechat")
+		p := &project{Dir: t.TempDir(), Name: "Demo", ID: "dev.demo", Version: "1.0.0"}
+		opts := devOptions{host: "dev.myapp.example", server: srv, services: true}
+		p.prepareDev(opts)
+		configureMiniProgramDev(p, opts)
+		dir := t.TempDir()
+		if err := writeMiniProgram(p, mp, dir, []byte("module")); err != nil {
+			t.Fatal(err)
+		}
+		got := readMiniConfigEnv(t, dir)
+		if got["SERVER_URL"] != "http://dev.myapp.example:8080/api" {
+			t.Errorf("SERVER_URL = %q, want domain-rewritten URL", got["SERVER_URL"])
+		}
+	})
+
+	t.Run("dev_services_false_omits_dev_env", func(t *testing.T) {
+		mp, _ := miniProgramPlatformOf("miniprogram_wechat")
+		noEnvSrv := &devServer{addr: &net.TCPAddr{IP: net.IPv4(192, 168, 1, 42), Port: 8081}, token: "tok"}
+		p := &project{Dir: t.TempDir(), Name: "Demo", ID: "dev.demo", Version: "1.0.0"}
+		p.Dev.Env = maps.Clone(rawEnv)
+		opts := devOptions{server: noEnvSrv, services: false}
+		p.prepareDev(opts)
+		configureMiniProgramDev(p, opts)
+		dir := t.TempDir()
+		if err := writeMiniProgram(p, mp, dir, []byte("module")); err != nil {
+			t.Fatal(err)
+		}
+		if got := readMiniConfigEnv(t, dir); len(got) != 0 {
+			t.Fatalf("config.env with -services=false = %v, want empty", got)
+		}
+	})
+
+	t.Run("release_nsgo_build_never_embeds_dev_env", func(t *testing.T) {
+		for _, mp := range miniProgramPlatforms {
+			p := &project{Dir: t.TempDir(), Name: "Demo", ID: "dev.demo", Version: "1.0.0", Release: true}
+			p.Dev.Env = maps.Clone(rawEnv)
+			p.Updates.Channel = "store"
+			// Even if stale devEnvMap remained on p, Release must keep dev.env out of config.js.
+			p.devEnvMap = map[string]string{"SERVER_URL": "http://192.168.1.42:8080"}
+			dir := t.TempDir()
+			if err := writeMiniProgram(p, mp, dir, []byte("module")); err != nil {
+				t.Fatal(err)
+			}
+			got := readMiniConfigEnv(t, dir)
+			if want := map[string]string{"NSGO_UPDATE_CHANNEL": "store"}; !maps.Equal(got, want) {
+				t.Fatalf("%s release config.env = %v, want %v", mp.name, got, want)
+			}
+		}
+	})
+
+	t.Run("dev_reload_updates_config_env", func(t *testing.T) {
+		mp, _ := miniProgramPlatformOf("miniprogram_wechat")
+		reloadSrv := &devServer{addr: &net.TCPAddr{IP: net.IPv4(192, 168, 1, 42), Port: 8081}, token: "tok"}
+		reloadSrv.setAppEnv(devServiceEnv(map[string]string{"SERVER_URL": "http://localhost:8080"}))
+		p := &project{Dir: t.TempDir(), Name: "Demo", ID: "dev.demo", Version: "1.0.0"}
+		opts := devOptions{server: reloadSrv, services: true}
+		p.prepareDev(opts)
+		configureMiniProgramDev(p, opts)
+		dir := t.TempDir()
+		if err := writeMiniProgram(p, mp, dir, []byte("module")); err != nil {
+			t.Fatal(err)
+		}
+		if got := readMiniConfigEnv(t, dir); got["SERVER_URL"] != "http://192.168.1.42:8080" {
+			t.Fatalf("initial SERVER_URL = %q", got["SERVER_URL"])
+		}
+		reloadSrv.setAppEnv(devServiceEnv(map[string]string{"SERVER_URL": "http://localhost:9090/v2", "FLAG": "on"}))
+		configureMiniProgramDev(p, opts)
+		if err := writeMiniProgram(p, mp, dir, []byte("module")); err != nil {
+			t.Fatal(err)
+		}
+		got := readMiniConfigEnv(t, dir)
+		if want := map[string]string{"SERVER_URL": "http://192.168.1.42:9090/v2", "FLAG": "on"}; !maps.Equal(got, want) {
+			t.Fatalf("reloaded config.env = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("dev_release_flag_clears_dev_env", func(t *testing.T) {
+		mp, _ := miniProgramPlatformOf("miniprogram_wechat")
+		p := &project{Dir: t.TempDir(), Name: "Demo", ID: "dev.demo", Version: "1.0.0"}
+		p.Dev.Env = maps.Clone(rawEnv)
+		opts := devOptions{server: srv, services: true, release: true}
+		p.prepareDev(opts)
+		configureMiniProgramDev(p, opts)
+		if len(p.devEnvMap) != 0 || p.devEnv != "" || p.devClient {
+			t.Fatalf("dev -release kept dev state: envMap=%v devEnv=%q devClient=%v", p.devEnvMap, p.devEnv, p.devClient)
+		}
+		dir := t.TempDir()
+		if err := writeMiniProgram(p, mp, dir, []byte("module")); err != nil {
+			t.Fatal(err)
+		}
+		if got := readMiniConfigEnv(t, dir); len(got) != 0 {
+			t.Fatalf("dev -release config.env = %v, want empty", got)
+		}
+	})
+
+	t.Run("runtime_forwards_config_env_to_go_env", func(t *testing.T) {
+		rt, err := miniprogramRuntime.ReadFile("miniprogram/common/nsgo/runtime.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		vm := runRandomModule(t)
+		runJS(t, vm, `var exported = { module: { exports: {} } }
+var capturedEnv = null
+function require(name) {
+  switch (name) {
+    case './random.js': return random
+    case './config.js': return {
+      platform: 'wechat',
+      wasm: '/nsgo-app/app.wasm.br',
+      subpackage: 'nsgo-app',
+      env: { SERVER_URL: 'http://192.168.1.42:8080/api', MODE: 'dev', EMPTY: '', NSGO_WASM: 'forged' },
+    }
+    case './tree.js': return { Tree: class { add() {} take() { return {} } typed() {} scrolled() {} } }
+    case './speak.js': return { createSpeaker: () => ({ available: false, voices() { return [] }, start() {}, stop() {}, close() {} }) }
+    case './updates.js': return { updateManager: () => null }
+    case './crashreport.js': return { newLaunchID: () => 'test-launch', createCrashStore: () => null, watchGo: () => null, attachHost: () => () => {} }
+    case './signin.js': return { available: () => false, signIn() {} }
+    case './host.js': return { createHost: () => ({ apis: 0 }) }
+    case './pixels.js': return { clear() {} }
+    case './canvases.js': return { listen() {}, clear() {}, node() { return null } }
+    case './api.js': return { globalOf() {}, apiOf() {} }
+    case './atlas.js': return function () {}
+    case './wasm_exec.js': return function (g) {
+      g.Go = function () {
+        this.importObject = {}
+        this.run = function () {
+          capturedEnv = Object.assign({}, this.env)
+          g.nsgoMP.ready()
+          return new Promise(function () {})
+        }
+      }
+    }
+  }
+  throw new Error('require ' + name)
+}`)
+		if _, err := vm.RunString("(function (module) {\n" + string(rt) + "\n})(exported.module)"); err != nil {
+			t.Fatal(err)
+		}
+		runJS(t, vm, `var host = {
+  api: {},
+  loadSubpackage() { return Promise.resolve() },
+  instantiate() { return Promise.resolve({ instance: {} }) },
+  device() { return { width: 375, height: 812 } },
+  measure() { return 0 },
+  random: random.hostSource({ getRandomValues(o) { o.success({ randomValues: new Uint8Array(o.length).fill(1).buffer }) } }),
+  setTimeout() { return 1 }, clearTimeout() {}, on() {},
+}
+var failed = null
+exported.module.exports.start({ setData() {} }, host).then(null, function (e) { failed = e })`)
+		runJS(t, vm, `if (failed) throw failed
+check(capturedEnv && capturedEnv.SERVER_URL === 'http://192.168.1.42:8080/api', 'SERVER_URL = ' + JSON.stringify(capturedEnv))
+check(capturedEnv.MODE === 'dev' && capturedEnv.EMPTY === '', 'MODE/EMPTY = ' + JSON.stringify(capturedEnv))
+check(capturedEnv.NSGO_WASM === 'nsgoWasm', 'NSGO_WASM = ' + JSON.stringify(capturedEnv.NSGO_WASM))`)
+	})
 }
 
 func TestMiniProgramBuildTagUnsupportedChecks(t *testing.T) {

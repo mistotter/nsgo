@@ -382,13 +382,15 @@ type window struct {
 	keyframePacers    map[*view]*driver.KeyframePacer
 	ticking           bool
 	// tickID is the surface's tick callback, watchID the timer watching it
-	// while the clock runs, and deadlineID a one-shot timer for suppressed
-	// finite animations.
-	tickID, watchID, deadlineID uint32
-	deadlineAt                  time.Duration
-	ticked                      time.Time
-	answer                      inputAnswer
-	popupSyncPosted             bool
+	// while the clock runs, pacedID a one-shot timer for capped-only
+	// animations, and deadlineID a one-shot timer for suppressed finite
+	// animations.
+	tickID, watchID, pacedID, deadlineID uint32
+	pacedAt                              time.Time
+	deadlineAt                           time.Duration
+	ticked                               time.Time
+	answer                               inputAnswer
+	popupSyncPosted                      bool
 	// frameWanted is set while the app waits for a display frame, by the
 	// engine goroutine; clockOn mirrors ticking for it, as a running clock
 	// serves the frame without a hop to the main loop.
@@ -482,6 +484,7 @@ type window struct {
 	textGate        textWaitGate
 	fontExtents     fontExtentCache
 	measureMap      [2]uintptr                    // Pango contexts (LTR and RTL), on GTK's main thread (windowed) or under headlessPangoMu (windowless)
+	measureVertical uintptr                       // Pango context for vertical-rl text (PANGO_GRAVITY_EAST)
 	extents         map[fontKey]driver.FontExtent // cached font metrics
 	capHeights      map[fontKey]driver.Points     // and capital heights
 	lineMetrics     map[fontKey]lineMetrics       // and decoration lines
@@ -1225,6 +1228,7 @@ func (w *window) stop() {
 	}
 	w.cancelPinchTimeout()
 	w.cancelKeyWait(nil)
+	w.cancelClipboardSnapshots()
 	w.stopCaretBlink()
 	w.closeText()
 	drainPangoWork(false)
@@ -1287,6 +1291,7 @@ func (w *window) createWindow(opts Options) {
 // setupSettings rereads the environment whenever GTK's settings or the
 // app's lifecycle change.
 func (w *window) setupSettings() {
+	ensureClipboardWatcher(displayClipboard())
 	followPowerProfiles()
 	followPortalAccent()
 	if !w.watchingTimeZone {
@@ -1629,6 +1634,7 @@ func (w *window) shutdown(forced bool) {
 	w.closing.Store(true)
 	w.cancelPinchTimeout()
 	w.cancelKeyWait(nil)
+	w.cancelClipboardSnapshots()
 	w.stopCaretBlink()
 	if g := gpus.Load(); g != nil {
 		g.closeAll(w)
@@ -1719,13 +1725,11 @@ func (w *window) shutdown(forced bool) {
 	}
 	w.closeDockMenu()
 	w.stopSelectionAutoScroll()
+	w.stopPaced()
 	w.stopDeadline()
+	w.clockOn.Store(false)
 	if w.ticking {
-		gtkWidgetRemoveTickCallback(w.surface, w.tickID)
-		gSourceRemove(w.watchID)
-		w.tickID, w.watchID = 0, 0
-		w.ticking = false
-		stopYielding()
+		w.stopClock(clockExternal)
 	}
 	if !forced && w.engine != nil {
 		w.closeEngine(false)
@@ -1777,6 +1781,7 @@ func (w *window) releaseSurface() {
 	w.stopMemoryPressure()
 	w.cancelPinchTimeout()
 	w.cancelKeyWait(nil)
+	w.cancelClipboardSnapshots()
 	w.stopCaretBlink()
 	// The views still leaving are in w.layouts alone, and the tick that would bury them stopped with the surface.
 	for _, v := range w.layouts {
@@ -1950,6 +1955,13 @@ func (w *window) apply(b *driver.MountBatch) {
 				}
 			}
 			continue
+		case driver.ItemSetClipboardItems:
+			items, _ := it.Data().([]driver.ClipboardItem)
+			err := w.writeClipboardItems(items)
+			if it.Count != 0 {
+				w.engine.Dispatch(driver.Event{Kind: driver.EventClipboard, Count: it.Count, Data: driver.ClipboardResult{Err: err}})
+			}
+			continue
 		case driver.ItemSetClipboardFiles:
 			paths, _ := it.Data().([]string)
 			err := setClipboardFiles(paths)
@@ -2081,6 +2093,12 @@ func (w *window) apply(b *driver.MountBatch) {
 			continue
 		case driver.ItemDockMenu:
 			w.setDockMenu(it.Menu())
+			continue
+		case driver.ItemAppIcon:
+			if fn, ok := linuxAppIcon.Get(); ok {
+				data, _ := it.Payload.([]byte)
+				fn(data)
+			}
 			continue
 		case driver.ItemRecentFile:
 			w.recentFile(it.Value, it.On)
@@ -2598,6 +2616,9 @@ func (w *window) apply(b *driver.MountBatch) {
 				to = scrollbar.KeepStart(old, inset, to)
 			}
 			v.scroll = it.Scroll()
+			if !w.touchpadOvershootEnabled(v) {
+				w.clearOvershoot(v)
+			}
 			if v.scrollConfig().HideIndicator {
 				v.barAlpha, v.barTicking = 0, false
 				w.changed(v)
@@ -2793,10 +2814,7 @@ func (w *window) apply(b *driver.MountBatch) {
 	}
 	w.wakeHiddenKeyframes()
 	w.showAnimated()
-	if w.animatorWantsFrames() {
-		w.startClock()
-	}
-	w.syncDeadline()
+	w.updateClock(time.Now())
 	w.updateDropTarget()
 	w.updateValueDropTarget()
 	for _, v := range rescroll {
@@ -2813,6 +2831,7 @@ func (w *window) apply(b *driver.MountBatch) {
 			if to := v.clampOffset(v.offset, v.refreshing); to != v.offset {
 				w.moveOffset(v, to)
 			}
+			w.trimOvershoot(v)
 		}
 	}
 	for _, v := range loads {
@@ -3229,7 +3248,7 @@ func (w *window) wheel(at driver.Point, dx, dy float64, notches bool) {
 	}
 	w.stopWheelGlide()
 	if notches {
-		w.wheelGesture = false
+		w.letWheelGo()
 	}
 	under := scrollsAt(root, at, nil)
 	now := time.Now()
@@ -3259,6 +3278,28 @@ func (w *window) wheel(at driver.Point, dx, dy float64, notches bool) {
 	}
 	sideways := math.Abs(dx) > math.Abs(dy)
 	along := scrollsAlong(under, sideways)
+	if !notches {
+		for _, enterOvershoot := range [2]bool{false, true} {
+			for _, v := range slices.Backward(under) {
+				if v.scrollConfig().Behavior.NoScroll || along && !v.scrollConfig().Zooms() && v.scrollConfig().Horizontal != sideways {
+					continue
+				}
+				moved, handled := w.wheelTouchpad(v, dx, dy, now, enterOvershoot)
+				if !handled {
+					continue
+				}
+				w.showBar(v)
+				w.wheeled = v
+				w.wheelLast = now
+				w.wheelHoriz = horiz
+				if moved != 0 {
+					w.wheelTurned(v, moved)
+				}
+				return
+			}
+		}
+		return
+	}
 	for _, v := range slices.Backward(under) {
 		if v.scrollConfig().Behavior.NoScroll || along && !v.scrollConfig().Zooms() && v.scrollConfig().Horizontal != sideways {
 			continue
@@ -3283,6 +3324,7 @@ func (w *window) wheel(at driver.Point, dx, dy float64, notches bool) {
 			offset.Y += d.Y
 		}
 		from := v.offset
+		w.clearOvershoot(v)
 		w.interruptScrollAnimation(v) // the wheel takes over
 		if w.scrollTo(v, offset) {
 			w.showBar(v)

@@ -26,12 +26,18 @@ func (s *textSource) nextLine(iter uintptr, n int) bool {
 
 // clippedSize returns the size, in Pango units, of the lines a clipped text shows in the measuring layout. Like an ellipsized one, it is as wide as limit when its last line wraps on.
 func (p *preparedText) clippedSize(limit int32) (w, h int32) {
+	fixed, fixedOK := p.fixedLineBoxLocked(p.w)
 	iter := pangoLayoutGetIter(p.layout)
 	defer pangoLayoutIterFree(iter)
 	for n := 1; ; n++ {
 		var ink, logical pangoRectangle
 		pangoLayoutIterGetLineExtents(iter, &ink, &logical)
-		w, h = max(w, logical.Width), logical.Y+logical.Height
+		w = max(w, logical.Width)
+		if fixedOK {
+			h = int32(n) * fixed.height
+		} else {
+			h = logical.Y + logical.Height
+		}
 		if !p.nextLine(iter, n) {
 			break
 		}
@@ -48,11 +54,12 @@ func (p *preparedText) clippedSize(limit int32) (w, h int32) {
 	return min(w, limit), h
 }
 
-// shownRange cuts the horizontal range x0 to x1 of a clipped text at its box.
+// shownRange cuts the inline range x0 to x1 of a clipped text at its box.
 func (l *textLayout) shownRange(x0, x1 driver.Points) (driver.Points, driver.Points) {
 	if !l.clipped() {
 		return x0, x1
 	}
-	x0 = min(max(x0, 0), l.width)
-	return x0, min(max(x1, x0), l.width)
+	limit := l.inlineLimit()
+	x0 = min(max(x0, 0), limit)
+	return x0, min(max(x1, x0), limit)
 }

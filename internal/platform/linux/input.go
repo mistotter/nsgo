@@ -842,6 +842,7 @@ func scrollBeginCallback(_, data uintptr) {
 // wheelBegin stops any touchpad glide in flight and forgets the previous
 // scroll's targets so the new gesture finds its view anew.
 func (w *window) wheelBegin() {
+	w.letWheelGo()
 	w.stopWheelGlide()
 	w.wheeled = nil
 	w.wheelLast = time.Time{}
@@ -867,10 +868,21 @@ func (w *window) wheelEnd() {
 }
 
 // letWheelGo ends the touchpad's hold on the view it scrolls, which settles
-// once its turns rest.
+// once its turns rest and springs back any active overshoot.
 func (w *window) letWheelGo() {
-	if v := w.wheeled; w.wheelGesture && v != nil && !v.deleted && v.wheel.Turning() {
-		w.animate(v)
+	if v := w.wheeled; w.wheelGesture && v != nil && !v.deleted {
+		if v.wheel.Turning() {
+			w.animate(v)
+		}
+		if v.overshoot.active() {
+			if w.touchpadOvershootEnabled(v) {
+				if v.overshoot.releaseHeld(time.Now()) {
+					w.animate(v)
+				}
+			} else {
+				w.clearOvershoot(v)
+			}
+		}
 	}
 	w.wheelGesture = false
 }
@@ -1020,7 +1032,7 @@ func (w *window) wheelEvent(state uint32, at driver.Point, dx, dy float64, inPoi
 func (w *window) wheelEventKnown(state uint32, at driver.Point, dx, dy float64, inPoints, unitKnown bool) {
 	units := wheelScrollUnits(dx, dy, inPoints, unitKnown)
 	if state&gdkControl != 0 {
-		if w.wheelPinch(at, dy) || w.wheelZoom(at, dy) {
+		if (ctrlWheelPinches(units) && w.wheelPinch(at, dy)) || w.wheelZoom(at, dy) {
 			return
 		}
 		// No pinch or zoom target under the pointer: let OnWheel hear Ctrl+wheel without scrolling regular Scroll views.

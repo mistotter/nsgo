@@ -316,6 +316,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 		ScanCode:           camOK,
 		Camera:             camOK,
 		Gamepads:           true,
+		ClipboardItems:     true,
 		ClipboardFiles:     true,
 		PrimarySelection:   primaryOK,
 		PrimaryPaste:       primaryPaste,
@@ -345,6 +346,7 @@ func (w *window) buildEnvironment(lazy bool) driver.Environment {
 
 		CanMakeWindowsTransparent: w.ownWindow() && displayComposites(),
 		CanSkipTaskbar:            w.ownWindow() && skipTaskbarHint(),
+		CanSetAppIcon:             w.canSetAppIcon(),
 		FrontmostApp:              front,
 
 		// Frontmost app tracking requires EWMH _NET_ACTIVE_WINDOW on native X11 or zwlr_foreign_toplevel_manager_v1 v2+ on Wayland.
@@ -492,6 +494,7 @@ func displays() []driver.DisplayInfo {
 		return nil
 	}
 	watchDisplays(model)
+	modeRates := displayMaxRefreshRates(display)
 	count := gListModelGetNItems(model)
 	out := make([]driver.DisplayInfo, 0, count)
 	for i := range count {
@@ -520,15 +523,18 @@ func displays() []driver.DisplayInfo {
 		point := func(r gdkMonitorRectangle) driver.Bounds {
 			return driver.Bounds{Origin: driver.Point{X: driver.Points(float32(r.X)), Y: driver.Points(float32(r.Y))}, Size: driver.Size{Width: driver.Points(float32(r.Width)), Height: driver.Points(float32(r.Height))}}
 		}
+		id := monitorDisplayID(monitor)
+		refreshRate := float64(max(0, gdkMonitorGetRefreshRate(monitor))) / 1000
 		hdr := queryWaylandMonitorHDR(monitor)
 		out = append(out, driver.DisplayInfo{
-			ID: monitorDisplayID(monitor), Frame: point(frame), VisibleFrame: point(visible), Scale: scale, Main: i == 0,
-			RefreshRate:   float64(max(0, gdkMonitorGetRefreshRate(monitor))) / 1000,
-			HDR:           hdr.hdr,
-			HDRSupported:  hdr.supported,
-			HDRHeadroom:   hdr.headroom,
-			SDRWhiteLevel: hdr.sdrWhiteLevel,
-			MaxLuminance:  hdr.maxLuminance,
+			ID: id, Frame: point(frame), VisibleFrame: point(visible), Scale: scale, Main: i == 0,
+			RefreshRate:    refreshRate,
+			MaxRefreshRate: monitorMaxRefreshRate(display, monitor, id, refreshRate, modeRates),
+			HDR:            hdr.hdr,
+			HDRSupported:   hdr.supported,
+			HDRHeadroom:    hdr.headroom,
+			SDRWhiteLevel:  hdr.sdrWhiteLevel,
+			MaxLuminance:   hdr.maxLuminance,
 		})
 		gObjectUnref(monitor)
 	}
@@ -616,6 +622,7 @@ func watchMonitor(monitor uintptr) {
 }
 
 func displaysChangedCallback(_, _, _, _ uintptr) {
+	resetDisplayMaxRefreshRates()
 	windowHandles.Range(func(_, value any) bool {
 		if w := value.(*window); !w.closing.Load() {
 			w.updateEnvironment()
@@ -833,13 +840,20 @@ func (w *window) updateEnvironment() {
 	}
 	if darkChanged {
 		for _, v := range w.views {
-			if v != nil && !v.deleted && v.kind == driver.KindScroll && v.barAlpha > 0 {
+			if v != nil && !v.deleted && v.kind == driver.KindScroll && (v.barAlpha > 0 || v.overshoot.active()) {
 				w.changed(v)
 			}
 		}
 	}
 	if w.motionReduced() != wasReduced {
 		w.reviseKeyframes()
+		if w.motionReduced() {
+			for _, v := range w.views {
+				if v != nil && !v.deleted && v.kind == driver.KindScroll {
+					w.clearOvershoot(v)
+				}
+			}
+		}
 	}
 	if selectionLookChanged {
 		for _, v := range w.selected {

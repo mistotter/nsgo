@@ -51,11 +51,14 @@ type webViewOps struct {
 }
 
 type nativeOps struct {
-	configure        func(*surface, *view, *driver.NativeConfig)
-	command          func(*view, string, any)
-	close            func(*view)
-	switchView       func(driver.NativeComponent) objc.ID
-	setSwitchInvalid func(driver.NativeComponent, bool)
+	configure     func(*surface, *view, *driver.NativeConfig)
+	command       func(*view, string, any)
+	close         func(*view)
+	setMenu       func(*view, []driver.MenuEntry)
+	controlView   func(driver.NativeComponent) objc.ID
+	invalidView   func(driver.NativeComponent) objc.ID
+	setControlInv func(driver.NativeComponent, bool)
+	selectSegment func(*view, int) bool
 }
 
 type gpuOps struct {
@@ -276,36 +279,64 @@ func (*surface) EnableNative() {
 				v.component = nil
 			}
 		},
-		switchView: func(c driver.NativeComponent) objc.ID {
-			if sw, ok := c.(*nsSwitch); ok {
-				return sw.view
+		setMenu: func(v *view, entries []driver.MenuEntry) {
+			if b, ok := v.component.(*nsButton); ok {
+				b.setMenu(entries)
+			}
+		},
+		controlView: func(c driver.NativeComponent) objc.ID {
+			if ctl, ok := c.(nsControl); ok {
+				return ctl.control()
 			}
 			return 0
 		},
-		setSwitchInvalid: func(c driver.NativeComponent, invalid bool) {
-			if sw, ok := c.(*nsSwitch); ok {
-				sw.invalid = invalid
+		invalidView: func(c driver.NativeComponent) objc.ID {
+			if ctl, ok := c.(invalidControl); ok {
+				return ctl.control()
 			}
+			return 0
+		},
+		setControlInv: func(c driver.NativeComponent, invalid bool) {
+			if ctl, ok := c.(invalidControl); ok {
+				ctl.setInvalid(invalid)
+			}
+		},
+		selectSegment: func(v *view, index int) bool {
+			if seg, ok := v.component.(*nsSegmented); ok {
+				return seg.selectIndex(index)
+			}
+			return false
 		},
 	})
 }
 
-func switchViewOf(c driver.NativeComponent) objc.ID {
+// nsgo:allow-duplicate each Apple backend reads its own nativeOps table.
+func controlViewOf(c driver.NativeComponent) objc.ID {
 	if c == nil {
 		return 0
 	}
 	if nh := natives.Load(); nh != nil {
-		return nh.switchView(c)
+		return nh.controlView(c)
 	}
 	return 0
 }
 
-func setSwitchInvalid(c driver.NativeComponent, invalid bool) {
+func invalidControlViewOf(c driver.NativeComponent) objc.ID {
+	if c == nil {
+		return 0
+	}
+	if nh := natives.Load(); nh != nil {
+		return nh.invalidView(c)
+	}
+	return 0
+}
+
+func setControlInvalid(c driver.NativeComponent, invalid bool) {
 	if c == nil {
 		return
 	}
 	if nh := natives.Load(); nh != nil {
-		nh.setSwitchInvalid(c, invalid)
+		nh.setControlInv(c, invalid)
 	}
 }
 

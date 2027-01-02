@@ -563,6 +563,7 @@ func (r *gpuRender) readyEvent(width, height int) *driver.GPUEvent {
 	bc, etc2, astc := metalCompressionFeaturesFor(dev)
 	ev.Features = driver.GPUFeatures{
 		IndirectFirstInstance:  true,
+		PreciseMath:            true,
 		StorageBuffers:         true,
 		StorageTextures:        true,
 		StorageSubresources:    true,
@@ -2045,7 +2046,7 @@ func (r *gpuRender) run(frame driver.GPUFrame) {
 			f.sampleBuf = r.acquireSampleBuffer(timedCount * mtlTimestampSamplesPerPass)
 		}
 	}
-	f.compilePipelines(frame.Ops)
+	f.compilePipelines(frame.Ops, frame.Passes)
 	for i := range frame.Ops {
 		r.op(f, &frame.Ops[i])
 	}
