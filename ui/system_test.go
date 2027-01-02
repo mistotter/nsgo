@@ -32,23 +32,37 @@ func TestSystemControls(t *testing.T) {
 		node core.Node
 		want string
 	}{
-		"button":           {Button{Text: "Save", TestID: "x"}, driver.ButtonComponent},
-		"icon button":      {IconButton{Icon: lucide.Share, Label: "Share", TestID: "x"}, driver.ButtonComponent},
-		"menu":             {Menu{TestID: "x", Trigger: Button{Text: "More"}, Children: []core.Node{item, MenuSeparator{}, core.Group{item}, Submenu{Text: "Sort", Children: []core.Node{item}}}}, driver.ButtonComponent},
-		"select":           {Select[int]{TestID: "x", Label: "Count", Options: options, Value: one}, driver.ButtonComponent},
-		"tabs":             {Tabs[int]{TestID: "x", Options: options, Value: one}, driver.SegmentedComponent},
-		"progress":         {Progress{TestID: "x", Value: func() float32 { return 40 }}, driver.ProgressComponent},
-		"styled button":    {Button{Text: "Save", TestID: "x", Style: core.Style{Background: core.ColorDanger}}, ""},
-		"typeset button":   {Button{Text: "Save", TestID: "x", TextStyle: core.Style{FontSize: 20}}, ""},
-		"toggle":           {IconButton{Icon: lucide.Share, Label: "Share", TestID: "x", Selected: func() bool { return true }}, ""},
-		"menu of a row":    {Menu{TestID: "x", Trigger: Button{Text: "More"}, Children: []core.Node{MenuItem{Text: "Copy", Trailing: core.Text{Content: "1"}}}}, ""},
-		"menu of a region": {Menu{TestID: "x", Trigger: Button{Text: "More"}, Children: []core.Node{core.Show{When: func() bool { return true }, Then: func(*core.Scope) core.Node { return item }}}}, ""},
-		"controlled menu":  {Menu{TestID: "x", Trigger: Button{Text: "More"}, Open: func() bool { return false }, Children: []core.Node{item}}, ""},
-		"search":           {Select[int]{TestID: "x", Label: "Count", Options: options, Searchable: true}, ""},
-		"clear":            {Select[int]{TestID: "x", Label: "Count", Options: options, OnClear: func() {}}, ""},
-		"underline":        {Tabs[int]{TestID: "x", Variant: TabsUnderline, Options: options, Value: one}, ""},
-		"content tabs":     {Tabs[int]{TestID: "x", Options: []Option[int]{{Value: 1, Content: core.Text{Content: "One"}}}, Value: one}, ""},
-		"vertical":         {Progress{TestID: "x", Axis: base.Vertical, Value: func() float32 { return 40 }}, ""},
+		"button":                {Button{Text: "Save", TestID: "x"}, driver.ButtonComponent},
+		"icon button":           {IconButton{Icon: lucide.Share, Label: "Share", TestID: "x"}, driver.ButtonComponent},
+		"menu":                  {Menu{TestID: "x", Trigger: Button{Text: "More"}, Children: []core.Node{item, MenuSeparator{}, core.Group{item}, Submenu{Text: "Sort", Children: []core.Node{item}}}}, driver.ButtonComponent},
+		"select":                {Select[int]{TestID: "x", Label: "Count", Options: options, Value: one}, driver.ButtonComponent},
+		"tabs":                  {Tabs[int]{TestID: "x", Options: options, Value: one}, driver.SegmentedComponent},
+		"progress":              {Progress{TestID: "x", Value: func() float32 { return 40 }}, driver.ProgressComponent},
+		"slider":                {Slider{TestID: "x", Label: "Volume", Value: func() float64 { return 40 }}, driver.SliderComponent},
+		"date picker":           {DatePicker{TestID: "x", Label: "Date"}, driver.DatePickerComponent},
+		"date and time picker":  {DatePicker{TestID: "x", Label: "When", TimePrecision: base.TimeMinute}, driver.DatePickerComponent},
+		"time field":            {TimeField{TestID: "x", Label: "Time"}, driver.DatePickerComponent},
+		"styled button":         {Button{Text: "Save", TestID: "x", Style: core.Style{Background: core.ColorDanger}}, ""},
+		"typeset button":        {Button{Text: "Save", TestID: "x", TextStyle: core.Style{FontSize: 20}}, ""},
+		"toggle":                {IconButton{Icon: lucide.Share, Label: "Share", TestID: "x", Selected: func() bool { return true }}, ""},
+		"menu of a row":         {Menu{TestID: "x", Trigger: Button{Text: "More"}, Children: []core.Node{MenuItem{Text: "Copy", Trailing: core.Text{Content: "1"}}}}, ""},
+		"menu of a region":      {Menu{TestID: "x", Trigger: Button{Text: "More"}, Children: []core.Node{core.Show{When: func() bool { return true }, Then: func(*core.Scope) core.Node { return item }}}}, ""},
+		"controlled menu":       {Menu{TestID: "x", Trigger: Button{Text: "More"}, Open: func() bool { return false }, Children: []core.Node{item}}, ""},
+		"search":                {Select[int]{TestID: "x", Label: "Count", Options: options, Searchable: true}, ""},
+		"clear":                 {Select[int]{TestID: "x", Label: "Count", Options: options, OnClear: func() {}}, ""},
+		"underline":             {Tabs[int]{TestID: "x", Variant: TabsUnderline, Options: options, Value: one}, ""},
+		"content tabs":          {Tabs[int]{TestID: "x", Options: []Option[int]{{Value: 1, Content: core.Text{Content: "One"}}}, Value: one}, ""},
+		"vertical":              {Progress{TestID: "x", Axis: base.Vertical, Value: func() float32 { return 40 }}, ""},
+		"range slider":          {Slider{TestID: "x", Value: func() float64 { return 20 }, High: func() float64 { return 80 }}, ""},
+		"vertical slider":       {Slider{TestID: "x", Axis: base.Vertical, Value: func() float64 { return 40 }}, ""},
+		"inverted slider":       {Slider{TestID: "x", Inverted: true, Value: func() float64 { return 40 }}, ""},
+		"styled slider":         {Slider{TestID: "x", Value: func() float64 { return 40 }, Style: core.Style{Background: core.ColorSurface}}, ""},
+		"range date picker":     {DatePicker{TestID: "x", Range: true}, ""},
+		"cleanable date picker": {DatePicker{TestID: "x", Cleanable: true}, ""},
+		"second date picker":    {DatePicker{TestID: "x", TimePrecision: base.TimeSecond}, ""},
+		"preset date picker":    {DatePicker{TestID: "x", Presets: []base.DatePreset{{Label: "Today"}}}, ""},
+		"format date picker":    {DatePicker{TestID: "x", DateFormat: "%d/%m/%Y"}, ""},
+		"second time field":     {TimeField{TestID: "x", Precision: base.TimeSecond}, ""},
 	} {
 		build := func(*core.Scope) core.Node { return c.node }
 		if got := startSystem(t, iosEnv, build).FindMounted("id:x").Component; got != c.want {
@@ -467,5 +481,146 @@ func TestHeaderTintColorsSelect(t *testing.T) {
 		app.Post(func() { on.Set(true) })
 		app.Settle()
 		check(blue)
+	}
+}
+
+// TestSystemSlider maps ui.Slider to iOS's UISlider under Adapt.System, preserving snapping, labels, disabled, invalid tint and theme accent, while leaving SystemOff unchanged.
+func TestSystemSlider(t *testing.T) {
+	headless(t)
+	var value *core.Signal[float64]
+	var invalid, off *core.Signal[bool]
+	app := startSystem(t, iosEnv, func(cx *core.Scope) core.Node {
+		value = core.NewSignal(cx, 30.0)
+		invalid = core.NewSignal(cx, false)
+		off = core.NewSignal(cx, false)
+		return Slider{
+			TestID: "vol", Label: "Volume",
+			Min: 0, Max: 100, Step: 5,
+			Value: value.Get, OnChange: value.Set,
+			Invalid: invalid.Get, Disabled: off.Get,
+			ValueText: func(v float64) string { return fmt.Sprintf("%g%%", v) },
+			Style:     core.Style{Width: core.Pt(200)},
+		}
+	})
+	v := app.Find("id:vol")
+	palette := core.DefaultTheme().Light
+	if v.Component != driver.SliderComponent || v.Props.Label != "Volume" || v.NativeProps["value"] != 30.0 ||
+		v.NativeProps["tint"] != palette.Accent || v.NativeProps["valueText"] != "30%" || v.Frame.Size != (core.Size{Width: 200, Height: 34}) {
+		t.Fatalf("slider = %q, frame=%v, props=%v", v.Component, v.Frame.Size, v.NativeProps)
+	}
+	app.Emit("id:vol", "change", 63.0)
+	if value.GetUntracked() != 65.0 || app.Find("id:vol").NativeProps["valueText"] != "65%" {
+		t.Fatalf("snapped value = %v, valueText = %v; want 65 and 65%%", value.GetUntracked(), app.Find("id:vol").NativeProps["valueText"])
+	}
+	app.Post(func() { invalid.Set(true) })
+	app.Settle()
+	if got := app.Find("id:vol").NativeProps["tint"]; got != palette.Danger {
+		t.Fatalf("invalid tint = %v, want %v", got, palette.Danger)
+	}
+	app.Post(func() { off.Set(true) })
+	app.Settle()
+	app.Emit("id:vol", "change", 10.0)
+	if value.GetUntracked() != 65.0 {
+		t.Fatalf("disabled slider changed to %v", value.GetUntracked())
+	}
+	// With System off, ui's own slider stays untouched on iOS.
+	plain := nsgotest.Start(t, func(*core.Scope) core.Node {
+		return Slider{TestID: "vol", Label: "Volume", Value: func() float64 { return 30 }}
+	}, nsgotest.Environment(iosEnv))
+	if got := plain.FindMounted("id:vol").Component; got != "" {
+		t.Fatalf("SystemOff mounted %q, want ui's slider", got)
+	}
+}
+
+// TestSystemNumberInputStepper uses UIKit's UIStepper beside the field in touch form on iOS under Adapt.System, and keeps ui's buttons without Touch, with HideSteppers, or without System.
+func TestSystemNumberInputStepper(t *testing.T) {
+	headless(t)
+	var value *core.Signal[float64]
+	var off *core.Signal[bool]
+	app := startSystem(t, iosEnv, func(cx *core.Scope) core.Node {
+		value = core.NewSignal(cx, 12.0)
+		off = core.NewSignal(cx, false)
+		return NumberInput{
+			TestID: "font", Label: "Font size",
+			Min: 8, Max: 72, Step: 2,
+			Value: value.Get, OnChange: value.Set,
+			Disabled: off.Get,
+		}
+	})
+	stepper := app.Find("id:font-stepper")
+	if stepper.Component != driver.StepperComponent ||
+		stepper.NativeProps["value"] != 12.0 || stepper.NativeProps["min"] != 8.0 ||
+		stepper.NativeProps["max"] != 72.0 || stepper.NativeProps["step"] != 2.0 ||
+		stepper.Frame.Size != (core.Size{Width: 94, Height: 32}) {
+		t.Fatalf("stepper = %q, frame=%v, props=%v", stepper.Component, stepper.Frame.Size, stepper.NativeProps)
+	}
+	app.Emit("id:font-stepper", "change", 14.0)
+	if value.GetUntracked() != 14.0 || app.Find("label:Font size").Text != "14" {
+		t.Fatalf("value = %v, field = %q; want 14", value.GetUntracked(), app.Find("label:Font size").Text)
+	}
+	// Typing in the field still works and updates the stepper.
+	app.Clear("label:Font size")
+	app.Type("label:Font size", "20")
+	app.Submit("label:Font size")
+	if value.GetUntracked() != 20.0 || app.Find("id:font-stepper").NativeProps["value"] != 20.0 {
+		t.Fatalf("after typing 20: value=%v, stepper=%v", value.GetUntracked(), app.Find("id:font-stepper").NativeProps["value"])
+	}
+	// Without Touch, with HideSteppers, or with System off, no SystemStepper mounts.
+	for name, build := range map[string]func(*core.Scope) core.Node{
+		"no touch": func(cx *core.Scope) core.Node {
+			SetAdapt(cx, Adapt{System: SystemAuto, Touch: TouchOff})
+			return NumberInput{TestID: "font", Label: "Font size", Value: func() float64 { return 12 }}
+		},
+		"hide steppers": func(cx *core.Scope) core.Node {
+			SetAdapt(cx, Adapt{System: SystemAuto, Touch: TouchAuto})
+			return NumberInput{TestID: "font", Label: "Font size", HideSteppers: true, Value: func() float64 { return 12 }}
+		},
+		"system off": func(cx *core.Scope) core.Node {
+			SetAdapt(cx, Adapt{System: SystemOff, Touch: TouchAuto})
+			return NumberInput{TestID: "font", Label: "Font size", Value: func() float64 { return 12 }}
+		},
+	} {
+		a := nsgotest.Start(t, build, nsgotest.Environment(iosEnv))
+		if a.Exists("id:font-stepper") {
+			t.Errorf("%s: mounted SystemStepper unexpectedly", name)
+		}
+	}
+}
+
+// TestSystemDatePickerAndTimeField maps ui.DatePicker and ui.TimeField to UIDatePicker on iOS under Adapt.System, preserving UTC dates, times, hour cycles and labels.
+func TestSystemDatePickerAndTimeField(t *testing.T) {
+	headless(t)
+	var date *core.Signal[base.DateValue]
+	var tod *core.Signal[base.TimeOfDay]
+	startDay := base.NewDate(2026, 5, 10, base.TimeOfDay{Hour: 8, Minute: 15})
+	app := startSystem(t, iosEnv, func(cx *core.Scope) core.Node {
+		date = core.NewSignal(cx, base.DateValue{Start: startDay})
+		tod = core.NewSignal(cx, base.TimeOfDay{Hour: 9, Minute: 30})
+		return core.Group{
+			DatePicker{TestID: "when", Label: "Appointment", TimePrecision: base.TimeMinute, HourCycle: base.HourCycle23, Value: date.Get, OnChange: date.Set},
+			TimeField{TestID: "alarm", Label: "Alarm", HourCycle: base.HourCycle12, Value: tod.Get, OnChange: tod.Set},
+		}
+	})
+	when := app.Find("id:when")
+	if when.Component != driver.DatePickerComponent || when.Props.Label != "Appointment" ||
+		when.NativeProps["mode"] != "dateAndTime" || when.NativeProps["hourCycle"] != "24" ||
+		when.NativeProps["tzOffset"] != 0 || when.NativeProps["value"] != float64(startDay.Unix()) {
+		t.Fatalf("date picker = %q, props=%v, label=%q", when.Component, when.NativeProps, when.Props.Label)
+	}
+	pickedDay := base.NewDate(2026, 11, 22, base.TimeOfDay{Hour: 16, Minute: 45})
+	app.Emit("id:when", "change", float64(pickedDay.Unix()))
+	if got := date.GetUntracked(); got.Range || !got.Start.Equal(pickedDay) {
+		t.Fatalf("date = %+v, want %v", got, pickedDay)
+	}
+
+	alarm := app.Find("id:alarm")
+	if alarm.Component != driver.DatePickerComponent || alarm.Props.Label != "Alarm" ||
+		alarm.NativeProps["mode"] != "time" || alarm.NativeProps["hourCycle"] != "12" {
+		t.Fatalf("time field = %q, props=%v, label=%q", alarm.Component, alarm.NativeProps, alarm.Props.Label)
+	}
+	pickedTime := base.NewDate(2000, 1, 1, base.TimeOfDay{Hour: 19, Minute: 5})
+	app.Emit("id:alarm", "change", float64(pickedTime.Unix()))
+	if got := tod.GetUntracked(); got != (base.TimeOfDay{Hour: 19, Minute: 5}) {
+		t.Fatalf("time = %+v, want 19:05", got)
 	}
 }
