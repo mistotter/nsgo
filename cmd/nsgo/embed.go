@@ -56,6 +56,9 @@ void NSGoStart(void);
 
 /// A view of the host's own that the app shows with a Native element of
 /// the name it was registered under (NSGoView.register(component:factory:)).
+#ifdef NS_SWIFT_UI_ACTOR
+NS_SWIFT_UI_ACTOR
+#endif
 @protocol NSGoComponent <NSObject>
 /// The view, which fills the element's box.
 @property (nonatomic, readonly) UIView *view;
@@ -78,6 +81,9 @@ void NSGoStart(void);
 /// How a component talks back to its element: events reach its OnEvent,
 /// and a size it asks for is the box's where the app's style leaves it
 /// open.
+#ifdef NS_SWIFT_UI_ACTOR
+NS_SWIFT_UI_ACTOR
+#endif
 __attribute__((objc_runtime_visible))
 @interface NSGoComponentContext : NSObject
 - (void)emit:(NSString *)name data:(nullable id)data NS_SWIFT_NAME(emit(_:_:));

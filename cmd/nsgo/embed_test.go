@@ -210,6 +210,109 @@ func TestEmbedHeaderDeclaresBackgroundDownloadsMethod(t *testing.T) {
 	}
 }
 
+func TestEmbedHeaderAnnotatesMainActorTypes(t *testing.T) {
+	header := strings.NewReplacer("{{name}}", "Sample", "{{platform}}", "an iOS").Replace(embedHeader)
+	dir := t.TempDir()
+	if err := writeIOSHeaders(dir, header, "module Sample {}\n"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "NSGo.h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(got)
+	for _, want := range []string{
+		"#ifdef NS_SWIFT_UI_ACTOR\nNS_SWIFT_UI_ACTOR\n#endif\n@protocol NSGoComponent <NSObject>",
+		"#ifdef NS_SWIFT_UI_ACTOR\nNS_SWIFT_UI_ACTOR\n#endif\n__attribute__((objc_runtime_visible))\n@interface NSGoComponentContext : NSObject",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("NSGo.h missing expected NS_SWIFT_UI_ACTOR annotation:\nwant:\n%s\ngot:\n%s", want, text)
+		}
+	}
+}
+
+func TestEmbedHeaderSwiftConcurrency(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires macOS with Xcode iOS Simulator SDK")
+	}
+	sdk, err := output(t.Context(), "xcrun", "--sdk", "iphonesimulator", "--show-sdk-path")
+	if err != nil {
+		t.Skipf("iphonesimulator SDK unavailable: %v", err)
+	}
+	swiftc, err := output(t.Context(), "xcrun", "--sdk", "iphonesimulator", "-f", "swiftc")
+	if err != nil {
+		t.Skipf("swiftc for iphonesimulator unavailable: %v", err)
+	}
+
+	dir := t.TempDir()
+	headers := filepath.Join(dir, "Headers")
+	header := strings.NewReplacer("{{name}}", "Sample", "{{platform}}", "an iOS").Replace(embedHeader)
+	modulemap := "module Sample {\n\theader \"NSGo.h\"\n" + iosLinks() + "\texport *\n}\n"
+	if err := writeIOSHeaders(headers, header, modulemap); err != nil {
+		t.Fatal(err)
+	}
+
+	swiftSrc := `import Sample
+import UIKit
+
+@MainActor
+final class SampleComponent: NSObject, NSGoComponent {
+    let view: UIView = UIView()
+    let context: NSGoComponentContext
+
+    init(_ context: NSGoComponentContext) {
+        self.context = context
+        super.init()
+    }
+
+    func setProp(_ name: String, value: Any?) {
+        context.emit("prop", ["name": name, "value": value ?? NSNull()])
+    }
+
+    func setAnimatedNumber(_ name: String, value: Double) {}
+    func setAnimatedColor(_ name: String, argb: UInt32) {}
+    func command(_ name: String, args: Any?) {}
+    func destroy() {}
+}
+
+@MainActor
+func registerSample(on view: NSGoView) {
+    view.register(component: "sample") { context in
+        context.setSize(CGSize(width: 44, height: 44))
+        return SampleComponent(context)
+    }
+}
+`
+	swiftFile := filepath.Join(dir, "SampleComponent.swift")
+	if err := os.WriteFile(swiftFile, []byte(swiftSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"swift5-strict-concurrency", []string{"-swift-version", "5", "-strict-concurrency=complete"}},
+		{"swift6", []string{"-swift-version", "6"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{
+				"-typecheck",
+				"-target", "arm64-apple-ios15.0-simulator",
+				"-sdk", sdk,
+				"-I", headers,
+				"-warnings-as-errors",
+			}
+			args = append(args, tc.args...)
+			args = append(args, swiftFile)
+			cmd := exec.CommandContext(t.Context(), swiftc, args...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("swiftc %s failed: %v\n%s", tc.name, err, out)
+			}
+		})
+	}
+}
+
 func TestEmbedTVOSMinimumValidation(t *testing.T) {
 	p := &project{Name: "SampleTV", ID: "dev.nsgo.sampletv", Version: "1.0.0"}
 	p.buildEmbed = true
