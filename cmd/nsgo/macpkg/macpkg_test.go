@@ -118,6 +118,41 @@ func TestWriteAndRead(t *testing.T) {
 	}
 }
 
+// packed makes a package of one component that holds the app and, as productbuild adds them for an app with extended attributes, a file of those beside it.
+func packed(t *testing.T, payloadName string) string {
+	t.Helper()
+	entries, err := readEntries(writeApp(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	attributes := filepath.Join(dir, "attributes")
+	if err := os.WriteFile(attributes, []byte("note"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entries = append(entries, &entry{id: len(entries) + 1, path: "./._Example.app", source: attributes, mode: typeFile | 0o644, size: 4})
+	payload, err := os.Create(filepath.Join(dir, "payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer payload.Close()
+	if err := writePayload(payload, entries); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "Example.pkg")
+	if err := writeArchive(out, []file{{path: "dev.nsgo.example.pkg/" + payloadName, from: payload}}, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestAppInfoSkipsAttributes(t *testing.T) {
+	info, err := AppInfo(packed(t, "Payload"))
+	if err != nil || !bytes.Contains(info, []byte("dev.nsgo.example")) {
+		t.Errorf("AppInfo = %q, %v", info, err)
+	}
+}
+
 func TestPosixSum(t *testing.T) {
 	// What cksum prints for it.
 	var s posixSum

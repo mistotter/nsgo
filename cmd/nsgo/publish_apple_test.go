@@ -195,6 +195,10 @@ func TestReadProductbuildPackage(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), info, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Files that many programs write carry extended attributes, which the package then holds beside each of them.
+	if err := run(t.Context(), "xattr", "-w", "dev.nsgo.note", "1", app); err != nil {
+		t.Fatal(err)
+	}
 	want := appleUpload{bundle: "dev.nsgo.example", version: "1.2.3", build: "42", platform: "MAC_OS"}
 	for _, compression := range []string{"default", "none"} {
 		file := filepath.Join(dir, compression+".pkg")

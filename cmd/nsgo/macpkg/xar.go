@@ -247,7 +247,9 @@ func AppInfo(name string) ([]byte, error) {
 			if file == "TRAILER!!!" {
 				return nil
 			}
-			if i := strings.Index(file+"/", ".app/"); i >= 0 {
+			// productbuild keeps the attributes of an app in a file ._Example.app beside it.
+			attributes := strings.HasPrefix(file[strings.LastIndexByte(file, '/')+1:], "._")
+			if i := strings.Index(file+"/", ".app/"); i >= 0 && !attributes {
 				if found := file[:i+len(".app")]; app == "" {
 					app = found
 				} else if found != app {
