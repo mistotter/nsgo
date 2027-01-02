@@ -22,8 +22,6 @@ import (
 )
 
 const (
-	soundRate               = 48000
-	soundFrameBytes         = 2 * 4
 	soundCaps               = "audio/x-raw,format=F32LE,layout=interleaved,channels=2,rate=48000"
 	gstStateNull            = 1
 	gstStatePaused          = 3
@@ -371,39 +369,6 @@ func soundDuration(pcm []byte) time.Duration {
 	return time.Duration(len(pcm)/soundFrameBytes) * time.Second / soundRate
 }
 
-type soundVoice struct {
-	play           soundPlayback
-	bin, src, pad  uintptr
-	started, until time.Time
-	// A looping voice keeps its appsrc and pushes copies of play.pcm, counted in copies, from started on; it never ends on its own.
-	appsrc    uintptr
-	inputRate int
-	copies    int64
-	// paused holds the voice suspended with its GStreamer bin removed until resumed; remainingDelay preserves a future StartAt paused before onset.
-	paused         bool
-	remainingDelay time.Duration
-}
-
-type soundPlayback struct {
-	id, playback      uint32
-	pcm               []byte
-	volume, rate, pan float32
-	// startAt is the Go clock time the voice should start at; zero, or a time sooner than the mixer can reach, starts it at the next mixer block.
-	startAt time.Time
-	loop    bool
-	// loopFrom and loopTo are the frames of pcm a looping playback repeats, after a first copy from skip to loopTo.
-	loopFrom, loopTo int
-	// skip is how many frames of pcm the first copy of a looping playback leaves out, so that a rate change or resume continues the loop where it was.
-	skip int
-	// limit is the engine's playback limit, driver.MaxSoundVoices when 0.
-	limit          int
-	restricted     bool
-	paused         bool
-	remainingDelay time.Duration
-	// fade is how many frames of pcm the playback's FadeIn ramps over, and faded how many of its frames played before pcm, by an earlier voice that a pause or a rate or pan change replaced.
-	fade, faded int
-}
-
 // fadedPCM is pcm, the frames of the playback from frame from of its voice on, with the part of the playback's fade-in they hold applied to a copy, or pcm itself when they lie past it.
 func (p soundPlayback) fadedPCM(pcm []byte, from int) []byte {
 	at := p.faded + from
@@ -452,11 +417,6 @@ func (v *soundVoice) fill(now time.Time) bool {
 		v.copies++
 	}
 	return true
-}
-
-// looped is where a looping playback is in pcm once it played frames from skip: on to loopTo, then around loopFrom to loopTo.
-func (p soundPlayback) looped(frames int) int {
-	return int(driver.AudioLoopAt(float64(p.skip+frames), float64(p.loopFrom), float64(p.loopTo)))
 }
 
 // feedOnThread keeps every playing looping voice queued ahead of its playback.
@@ -526,6 +486,7 @@ type soundMixer struct {
 	mu           sync.Mutex
 	queue        []func()
 	closed       bool
+	closing      chan struct{}
 	wake         chan struct{}
 	done         chan struct{}
 	busy         mixerBusy
@@ -617,6 +578,7 @@ func soundMixerToWithEnded(output string, ended func(uint32, uint32)) *soundMixe
 		bus:          gstElementGetBus(pipeline),
 		monoFilter:   gstBinGetByName(pipeline, cstr("mono")),
 		ended:        ended,
+		closing:      make(chan struct{}),
 		wake:         make(chan struct{}, 1),
 		done:         make(chan struct{}),
 		busy:         mixerBusy{since: time.Now()},
@@ -638,7 +600,11 @@ func (m *soundMixer) run() {
 	started := gstElementSetState(m.pipeline, gstStatePlaying) != 0
 	m.busy.leave()
 	if !started {
-		m.fail("GStreamer could not start the audio output")
+		msg := "GStreamer could not start the audio output"
+		if busErr := soundBusError(m.bus); busErr != "" {
+			msg += ": " + busErr
+		}
+		m.fail(msg)
 		m.teardown()
 		return
 	}
@@ -1192,6 +1158,9 @@ func (m *soundMixer) close() {
 	m.mu.Lock()
 	already := m.closed
 	m.closed = true
+	if !already && m.closing != nil {
+		close(m.closing)
+	}
 	m.mu.Unlock()
 	if already {
 		return

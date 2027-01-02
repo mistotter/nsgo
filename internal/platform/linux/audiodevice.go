@@ -87,53 +87,47 @@ func (w *window) askDeviceGone(device string, answer func(bool)) {
 	}()
 }
 
+// takeHandOverOnThread pauses active voices and drains pending playbacks from m
+// on the mixer's thread, preserving oldest-first order (voices before pending).
+func (m *soundMixer) takeHandOverOnThread() []soundPlayback {
+	var handed []soundPlayback
+	for len(m.voices) > 0 {
+		voice := &m.voices[0]
+		paused, n := voice.paused, len(m.voices)
+		m.pauseVoice(0)
+		if len(m.voices) < n {
+			continue // it had played to its end
+		}
+		handed = append(handed, handOverSoundPlayback(*voice, paused))
+		m.voices = m.voices[1:]
+	}
+	handed = append(handed, m.pending...)
+	m.pending = nil
+	return handed
+}
+
 // handOver moves m's playbacks to next, which waits for them before it takes other commands, so that those find the playbacks, and closes m.
 func (m *soundMixer) handOver(next *soundMixer) {
-	plays, late := make(chan []soundPlayback), make(chan struct{})
-	if !m.send(func() {
-		now := time.Now()
-		handed := m.pending
-		m.pending = nil
-		for len(m.voices) > 0 {
-			voice := &m.voices[0]
-			paused, n := voice.paused, len(m.voices)
-			m.pauseVoice(0)
-			if len(m.voices) < n {
-				continue // it had played to its end
-			}
-			play := voice.play
-			play.paused, play.startAt = paused, time.Time{}
-			if paused {
-				play.remainingDelay = voice.remainingDelay
-			} else if voice.remainingDelay > 0 {
-				play.startAt = now.Add(voice.remainingDelay)
-			}
-			handed = append(handed, play)
-			m.voices = m.voices[1:]
-		}
-		select {
-		case plays <- handed:
-		case <-late:
-			for _, play := range handed {
-				m.endPlayback(play)
-			}
-		}
-		m.close() // which drops what is queued, so only now
-	}) {
-		m.close()
-		return
-	}
-	next.send(func() {
-		defer close(late)
-		select {
-		case handed := <-plays:
+	runSoundHandOver(
+		m.send,
+		m.close,
+		m.done,
+		m.takeHandOverOnThread,
+		m.endPlayback,
+		next.send,
+		next.closing,
+		next.done,
+		func(handed []soundPlayback) {
 			next.pending = append(handed, next.pending...)
-			next.startPendingOnThread()
-		case <-m.done:
-		case <-time.After(soundStuckTimeout / 2):
+			if !next.isClosed() {
+				next.startPendingOnThread()
+			}
+		},
+		soundStuckTimeout/2,
+		func() {
 			logging.Errorf("nsgo: the sounds that played did not move to the new output, as the old one does not answer")
-		}
-	})
+		},
+	)
 }
 
 // reopen starts the player's stream again on device, from where it is. A source that cannot seek, such as a live one, starts over.
