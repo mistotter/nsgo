@@ -236,7 +236,7 @@ func (a *App) pressAt(v *View, at driver.Point, index int, mods driver.Modifiers
 			a.target.prepareKeyboard()
 		}
 		a.target.press(at, 0, mods)
-		if runtime.GOOS == "ios" || a.env != nil && a.env.OS == core.OSIOS {
+		if runtime.GOOS == "ios" || a.env != nil && (a.env.OS == core.OSIOS || a.env.OS == core.OSMacOS) {
 			a.recordViewMenu(v)
 		}
 		return

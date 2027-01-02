@@ -231,7 +231,7 @@ func preferenceMenu(cx *core.Scope, field ui.Select[string], icon func() *core.S
 	}
 	label := func() string { return field.Label + ", " + current() }
 	face := preferenceRow(field.Label, icon, tint, preferenceValue(current))
-	if core.SystemButtonAvailable(cx) || cx.Env().OS() == core.OSAndroid && !cx.Env().Simulated() {
+	if core.SystemListAvailable(cx) || cx.Env().OS() == core.OSAndroid && !cx.Env().Simulated() {
 		return base.MenuButton{TestID: field.TestID, LabelFunc: label, Children: []core.Node{face}, Items: func() []core.MenuItem {
 			value := field.Value()
 			items := make([]core.MenuItem, 0, len(field.Options))
