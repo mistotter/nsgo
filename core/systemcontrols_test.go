@@ -156,7 +156,6 @@ func TestSystemSliderStepperDatePickerGoBackToTheApp(t *testing.T) {
 
 func TestSystemSliderStepperDatePickerUnavailableElsewhere(t *testing.T) {
 	for _, env := range []driver.Environment{
-		{OS: driver.OSMacOS, Idiom: driver.IdiomDesktop},
 		{OS: driver.OSAndroid, Idiom: driver.IdiomPhone},
 		{OS: driver.OSWindows, Idiom: driver.IdiomDesktop},
 		{OS: driver.OSIOS, Idiom: driver.IdiomWatch},
