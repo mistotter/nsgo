@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -202,6 +203,26 @@ var serviceSymbols = map[string][]string{
 		"github.com/nsgo-dev/nsgo/internal/platform/web.(*surface).imageInfo",
 		"github.com/nsgo-dev/nsgo/internal/platform/web.speech",
 		"github.com/nsgo-dev/nsgo/internal/platform/web.(*surface).sensor",
+	},
+	"watchos": {
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.(*ImageView).Configure",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.(*ImageView).Draw",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.ImageInfo",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.EnableHTTP",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.KeepCanvasImage",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.ReleaseCanvasImage",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.SetImageCacheLimit",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.RenderDrawingAsync",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.ReleaseOffscreen",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.DiskSpace",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.(*Sensors).Handle",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.HandleSpeak",
+		"github.com/nsgo-dev/nsgo/internal/platform/apple.imageDecodeHost.ReadRaster",
+		"github.com/nsgo-dev/nsgo/internal/platform/watchos.(*surface).alert",
+		"github.com/nsgo-dev/nsgo/internal/platform/watchos.(*authSessions).handle",
+		"github.com/nsgo-dev/nsgo/internal/platform/watchos.(*watchPermissions).handle",
+		"github.com/nsgo-dev/nsgo/internal/platform/watchos.(*surface).notify",
+		"github.com/nsgo-dev/nsgo/internal/platform/watchos.(*surface).holdBackgroundTime",
 	},
 }
 
@@ -542,6 +563,22 @@ func TestServiceAppLinks(t *testing.T) {
 			}
 		})
 	}
+	t.Run("watchos_arm64", func(t *testing.T) {
+		t.Parallel()
+		want := append(append([]string(nil), serviceSymbols[""]...), serviceSymbols["watchos"]...)
+		_, syms := linkedWatchOSPackagesAndSymbolsOf(t, moduleRoot+"/testdata/services", "nsgowatch")
+		for _, sym := range want {
+			if !syms[sym] {
+				t.Errorf("an app calling the services does not link %s", sym)
+			}
+		}
+		_, syms = linkedWatchOSPackagesAndSymbolsOf(t, moduleRoot+"/testdata/minimal", "nsgowatch,nsgo_nocustomcursor")
+		for _, sym := range want {
+			if syms[sym] {
+				t.Errorf("an app showing one text links %s", sym)
+			}
+		}
+	})
 }
 
 // TestFeatureAppLinks verifies that an app constructing a shader, canvas, video, web view, native component and GPU view links each backend's implementation for all of them.
@@ -789,6 +826,7 @@ func moduleTags(tags string) string {
 
 type linkedBuildKey struct {
 	dir, goos, goarch, tags string
+	cgo                     bool
 }
 
 type linkedBuildResult struct {
@@ -807,10 +845,47 @@ var (
 // linkedPackagesAndSymbolsOf also keeps concrete linker symbols for optional backend methods.
 func linkedPackagesAndSymbolsOf(t *testing.T, dir, goos, goarch, tags string) (map[string]bool, map[string]bool) {
 	t.Helper()
+	return linkedPackagesAndSymbolsWithEnv(t, dir, goos, goarch, tags, false, []string{"GOOS=" + goos, "GOARCH=" + goarch, "CGO_ENABLED=0"})
+}
+
+// linkedWatchOSPackagesAndSymbolsOf links dir for watchOS (GOOS=ios, GOARCH=arm64,
+// CGO_ENABLED=1 with Xcode's watchOS SDK) and returns its linked packages and symbols.
+func linkedWatchOSPackagesAndSymbolsOf(t *testing.T, dir, tags string) (map[string]bool, map[string]bool) {
+	t.Helper()
+	if !fullmatrix.Builds("ios", "arm64", moduleTags(tags)) {
+		t.Skipf("this run does not build ios/arm64 with tags %q; %s names what it builds", tags, fullmatrix.Env)
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("watchOS link checks need macOS with the watchOS SDK")
+	}
+	sdkOut, err := exec.Command("xcrun", "--sdk", "watchos", "--show-sdk-path").Output()
+	if err != nil {
+		t.Skipf("watchOS link checks need the watchOS SDK: %v", err)
+	}
+	ccOut, err := exec.Command("xcrun", "--sdk", "watchos", "-f", "clang").Output()
+	if err != nil {
+		t.Skipf("watchOS link checks need the watchOS SDK clang: %v", err)
+	}
+	sdk := strings.TrimSpace(string(sdkOut))
+	cc := strings.TrimSpace(string(ccOut))
+	flags := "-isysroot " + sdk + " -target arm64-apple-watchos26.0"
+	env := []string{
+		"GOOS=ios",
+		"GOARCH=arm64",
+		"CGO_ENABLED=1",
+		"CC=" + cc,
+		"CGO_CFLAGS=" + flags,
+		"CGO_LDFLAGS=" + flags,
+	}
+	return linkedPackagesAndSymbolsWithEnv(t, dir, "ios", "arm64", tags, true, env)
+}
+
+func linkedPackagesAndSymbolsWithEnv(t *testing.T, dir, goos, goarch, tags string, cgo bool, extraEnv []string) (map[string]bool, map[string]bool) {
+	t.Helper()
 	if !fullmatrix.Builds(goos, goarch, moduleTags(tags)) {
 		t.Skipf("this run does not build %s/%s with tags %q; %s names what it builds", goos, goarch, tags, fullmatrix.Env)
 	}
-	key := linkedBuildKey{dir: dir, goos: goos, goarch: goarch, tags: tags}
+	key := linkedBuildKey{dir: dir, goos: goos, goarch: goarch, tags: tags, cgo: cgo}
 	linkedCacheMu.Lock()
 	entry := linkedCache[key]
 	if entry == nil {
@@ -830,7 +905,7 @@ func linkedPackagesAndSymbolsOf(t *testing.T, dir, goos, goarch, tags string) (m
 		// The build skips VCS stamping: it needs no VCS metadata, which a checkout copied without usable git state cannot give. The caller's GOFLAGS, such as -trimpath, still apply, so the build shares its cache; the command line's -tags replaces theirs.
 		// -s -w skips DWARF and symbol table emission on the discarded output binary while keeping -dumpdep identical.
 		cmd := exec.Command("go", "build", "-p=2", "-buildvcs=false", "-tags="+tags, "-ldflags=-s -w -dumpdep", "-o", os.DevNull, dir)
-		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+		cmd.Env = append(os.Environ(), extraEnv...)
 		if _, entry.err = fullmatrix.Inputs(cmd.Dir, cmd.Env, "-tags="+tags, dir); entry.err != nil {
 			return
 		}

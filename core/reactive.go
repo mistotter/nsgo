@@ -495,10 +495,11 @@ type runtime struct {
 	updateActive atomic.Bool
 	// updateChecks counts the checks for a newer version that wait for their answer (UpdaterState.Checking).
 	updateChecks int
-	// updateStaged is the update a download staged, which waits to be installed, and updateOnQuit hears it installed as the app quits (InstallStagedUpdateOnQuit; updateOnQuitWhen asks whether it still applies).
-	updateStaged     *stagedUpdate
-	updateOnQuit     func(app *Scope, update UpdateCheck, path string, err error)
-	updateOnQuitWhen func(app *Scope) bool
+	// updateStaged is the update a download staged, which waits to be installed, and updateOnQuit hears it installed as the app quits (InstallStagedUpdateOnQuit; updateOnQuitWhen asks whether it still applies). updateOnQuitInstall holds InstallStagedUpdate only when registered so apps without updater installs do not reach SetTaskProgress or NotificationEnabler through quit handling.
+	updateStaged        *stagedUpdate
+	updateOnQuit        func(app *Scope, update UpdateCheck, path string, err error)
+	updateOnQuitWhen    func(app *Scope) bool
+	updateOnQuitInstall func(cx *Scope, done func(app *Scope, update UpdateCheck, path string, err error))
 	// updateChosen is what the user chose while an update downloads (ChooseUpdate)
 	updateChosen func(app *Scope)
 	// updateCancel ends the update download that runs (CancelUpdateDownload), updateWindow is package updater's, the window it shows updates in (UpdaterWindow), and updateInstalled the update installed that waits for a restart (InstalledUpdate)

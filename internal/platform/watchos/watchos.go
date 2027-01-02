@@ -56,7 +56,7 @@ type view struct {
 	box       driver.Bounds
 	drawing   *driver.Drawing
 	frozenOps []driver.DrawOp // canvas ops frozen while retired as a leaving ghost
-	image     *apple.ImageView
+	image     imageView
 	field     *field.State
 	value     string
 	shown     *apple.Layout
@@ -86,6 +86,7 @@ type surface struct {
 	inputGate        testInputGate
 	app              engine.App
 	engine           *engine.Engine
+	boundEngine      atomic.Pointer[engine.Engine]
 	batches          queue.Batches
 	devGeometry      driver.GeometryObserver
 	env              driver.Environment
@@ -156,7 +157,6 @@ func Run(root engine.App, opts Options) {
 func newSurface(root engine.App, opts Options) *surface {
 	s := &surface{opts: opts, app: root}
 	s.initTree(time.Now())
-	s.initBackgroundTime()
 	s.animator = driver.NewAnimator(func(e driver.Event) { s.engine.Dispatch(e) })
 	return s
 }
@@ -241,7 +241,9 @@ var hostReady chan struct{}
 // start starts the engine at the surface's size; test, when set, is what
 // a test host opens it with.
 func (s *surface) start(test *testOpen) {
-	s.backgroundTime.releaseAll()
+	if relAll, ok := bgTimeReleaseAll.Get(); ok {
+		relAll(s)
+	}
 	opts := engine.Options{ReadAsset: imageload.ReadAsset, ReadAssetProgress: imageload.ReadAssetProgress, OpenAsset: imageload.OpenAsset, Size: s.size, Environment: s.env, NetworkWatcher: apple.NetworkWatcher{}, Thread: apple.RaiseThread, Appearance: s.opts.Appearance,
 		Host: engine.HostOptions{OnError: s.opts.OnError}, Secrets: apple.Keychain{}}
 	opts.SetDirs(engine.AppDirs(s.opts.ID))
@@ -258,10 +260,9 @@ func (s *surface) start(test *testOpen) {
 		// A watch's screen is what it is.
 		opts.Size = size
 	}
-	apple.EnableHTTP(opts.CacheDir)
+	watchCacheDir = opts.CacheDir
 	s.engine = engine.Start(s, s.app, opts)
-	e := s.engine
-	apple.SetNotificationPress(e.Dispatch)
+	rebindWatchNotificationPress(&notificationPresses, s.engine)
 	s.startDisplayRateSample()
 }
 
@@ -335,6 +336,12 @@ func (s *surface) notify(it *driver.MountItem) {
 	}, s.engine.Dispatch)
 }
 
+// BindEngine implements engine.EngineBinder so the surface retains its Engine
+// handle before the first commit without racing against engine.Start's return.
+func (s *surface) BindEngine(e *engine.Engine) {
+	s.boundEngine.Store(e)
+}
+
 // RegisterFont implements the engine's font registration.
 func (s *surface) RegisterFont(data []byte) error { return apple.RegisterFont(data) }
 
@@ -343,15 +350,9 @@ func (s *surface) Prepare(t *driver.AttributedText) driver.PreparedText {
 	return apple.TextEngine{}.Prepare(t)
 }
 
-var watchRenderDrawing atomic.Pointer[func(*driver.RenderDrawingRequest, uint32, func(driver.Event))]
-
 // EnableCanvas implements driver.CanvasEnabler: it links the offscreen decoder only into apps that draw a canvas.
 func (s *surface) EnableCanvas() {
 	apple.EnableCanvas()
-	if watchRenderDrawing.Load() == nil {
-		fn := apple.RenderDrawingAsync
-		watchRenderDrawing.Store(&fn)
-	}
 }
 
 // BeginCommit locks the engine goroutine to its OS thread and opens an
@@ -521,22 +522,34 @@ func (s *surface) apply(b *driver.MountBatch) {
 			s.blockNative(s.view(it.ID))
 			continue
 		case driver.ItemAlert:
-			s.alert(it.Alert())
+			if show, ok := alerts.Get(); ok {
+				show(s, it.Alert())
+			}
 			continue
 		case driver.ItemDiskSpace:
-			go apple.DiskSpace(it.Value, it.Count, false, s.engine.Dispatch)
+			if handle, ok := diskSpaces.Get(); ok {
+				handle(s, it)
+			}
 			continue
 		case driver.ItemImageInfo:
-			apple.ImageInfo(it, s.engine.Dispatch)
+			if handle, ok := imageSizes.Get(); ok {
+				handle(s, it)
+			}
 			continue
 		case driver.ItemKeepImage:
-			apple.KeepCanvasImage(s, it.Value)
+			if keep, ok := canvasImageKeeps.Get(); ok {
+				keep(s, it.Value)
+			}
 			continue
 		case driver.ItemReleaseImage:
-			apple.ReleaseCanvasImage(s, it.Value)
+			if rel, ok := canvasImageReleases.Get(); ok {
+				rel(s, it.Value)
+			}
 			continue
 		case driver.ItemImageCacheLimit:
-			apple.SetImageCacheLimit(it.Bytes)
+			if lim, ok := canvasImageLimit.Get(); ok {
+				lim(it.Bytes)
+			}
 			continue
 		case driver.ItemOpenURL:
 			s.openURL(it.Value, it.Count)
@@ -549,35 +562,47 @@ func (s *surface) apply(b *driver.MountBatch) {
 			}
 			continue
 		case driver.ItemSensor:
-			s.sensors.Handle(it, s.engine.Dispatch, true, true)
+			if handle, ok := sensorRuns.Get(); ok {
+				handle(s, it)
+			}
 			continue
 		case driver.ItemSpeak:
-			dispatchWatchSpeak(it, apple.HandleSpeak, s.engine.Dispatch)
+			if handle, ok := speaks.Get(); ok {
+				handle(s, it)
+			}
 			continue
 		case driver.ItemAuthSession:
-			if it.Auth() != nil {
-				s.auths.handle(it.Count, *it.Auth(), &s.w, s.engine.Dispatch)
+			if handle, ok := authSessionRuns.Get(); ok {
+				handle(s, it)
 			}
 			continue
 		case driver.ItemPermission:
-			if it.Permission() != nil {
-				s.perms.handle(it.Count, *it.Permission(), &s.w, apple.NotificationPermission, s.engine.Dispatch)
+			if handle, ok := permissions.Get(); ok {
+				handle(s, it)
 			}
 			continue
 		case driver.ItemNotificationPermission, driver.ItemShowNotification, driver.ItemCloseNotification:
-			s.notify(it)
+			if handle, ok := notifications.Get(); ok {
+				handle(s, it)
+			}
 			continue
 		case driver.ItemHoldBackgroundTime:
-			s.holdBackgroundTime(it.Count, it.Value)
+			if hold, ok := bgTimeHold.Get(); ok {
+				hold(s, it.Count, it.Value)
+			}
 			continue
 		case driver.ItemReleaseBackgroundTime:
-			s.releaseBackgroundTime(it.Count)
+			if rel, ok := bgTimeRelease.Get(); ok {
+				rel(s, it.Count)
+			}
 			continue
 		case driver.ItemBadge:
 			// A watch app's icon has no badge.
 			continue
 		case driver.ItemReleaseOffscreen:
-			apple.ReleaseOffscreen(it.OffscreenID)
+			if rel, ok := releaseOffscreens.Get(); ok {
+				rel(it.OffscreenID)
+			}
 			continue
 		case driver.ItemDirection:
 			if it.Language != s.language {
@@ -606,8 +631,8 @@ func (s *surface) apply(b *driver.MountBatch) {
 			}
 			continue
 		case driver.ItemRenderDrawing:
-			if fn := watchRenderDrawing.Load(); fn != nil {
-				(*fn)(it.RenderDrawing(), it.Count, s.engine.Dispatch)
+			if rd, ok := renderDrawings.Get(); ok {
+				rd(s, it.Count, it.RenderDrawing())
 			} else {
 				s.engine.Dispatch(driver.Event{Kind: driver.EventFiles, Count: it.Count, Text: driver.NoDrawingRenderer})
 			}
@@ -711,8 +736,10 @@ func (s *surface) apply(b *driver.MountBatch) {
 		case driver.ItemNativeCommand:
 			s.nativeCommand(v, it.Value, it.Data())
 		case driver.ItemImage:
-			v.image.Configure(it.Image())
-			s.touched(v)
+			if v.image != nil {
+				v.image.Configure(it.Image())
+				s.touched(v)
+			}
 		case driver.ItemInput:
 			s.configureInput(v, it.Input())
 		case driver.ItemInputValue:
@@ -782,14 +809,9 @@ func (s *surface) create(kind driver.ViewKind, id driver.NodeID) *view {
 	n.owner = v
 	switch kind {
 	case driver.KindImage:
-		v.image = apple.NewDrawnImage(func() {
-			if !n.deleted || n.retired {
-				s.touchedNode(n)
-				s.redraw[n] = true
-				s.flushSoon()
-			}
-		})
-		v.image.Dispatch = func(e driver.Event) { v.report(e) }
+		if newImage, ok := images.Get(); ok {
+			v.image = newImage(s, v)
+		}
 	case driver.KindInput:
 		v.field = &field.State{ID: id, Dispatch: func(e driver.Event) {
 			// The system text input reports text alone, never a selection.
@@ -850,7 +872,12 @@ func (s *surface) deleteView(v *view, tr *driver.LayoutTransition, now time.Time
 
 // close reaps any active leaving ghosts and ends background holds on surface teardown.
 func (s *surface) close() {
-	s.backgroundTime.close()
+	if closeBT, ok := bgTimeClose.Get(); ok {
+		closeBT(s)
+	}
+	if clearImgs, ok := canvasImageClear.Get(); ok {
+		clearImgs(s)
+	}
 	s.crown.reset()
 	s.closeLeaving(s.destroyPayload)
 }
@@ -1155,29 +1182,37 @@ func hostAlert(id uint32, index int32, finished uint8, data *byte, n int) {
 	if s == nil || !s.inputGate.allowDirect(s.test != nil) {
 		return
 	}
+	answer, ok := alertAnswers.Get()
+	if !ok {
+		return
+	}
 	text := ""
 	if data != nil && n > 0 {
 		text = string(unsafe.Slice(data, n))
 	}
-	s.alerts.answer(id, index, text, finished != 0, s.engine.Dispatch)
+	answer(s, id, index, text, finished != 0)
 }
 
 // hostAuth copies the callback or failure while the host's UTF-8 is alive.
 func hostAuth(id uint32, outcome uint8, data *byte, n int) {
+	finish, ok := authSessionFinish.Get()
+	if !ok || s == nil || s.engine == nil {
+		return
+	}
 	value := ""
 	if data != nil && n > 0 {
 		value = string(unsafe.Slice(data, n))
 	}
-	if s != nil && s.engine != nil {
-		s.auths.finished(id, outcome, value, s.engine.Dispatch)
-	}
+	finish(s, id, outcome, value)
 }
 
 // hostPermission completes a permission check or prompt answered by Host.swift.
 func hostPermission(id uint32, status uint8) {
-	if s != nil && s.engine != nil {
-		s.perms.finished(id, status, s.engine.Dispatch)
+	finish, ok := permissionFinish.Get()
+	if !ok || s == nil || s.engine == nil {
+		return
 	}
+	finish(s, id, status)
 }
 
 // openURL answers that url did not open: watchOS opens no URL for an

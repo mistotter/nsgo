@@ -24,6 +24,7 @@ func TestNativeBackgroundTimeHolds(t *testing.T) {
 	returned := make(chan struct{}, 4)
 
 	var surf surface
+	surf.EnableBackgroundTime()
 	surf.backgroundTime.grace = 50 * time.Millisecond
 	surf.backgroundTime.start = func(reason string, fn func(bool)) {
 		startNSProcessInfoExpiringActivity(reason, func(expired bool) {

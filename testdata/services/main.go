@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"image"
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -38,6 +39,15 @@ func main() {
 		cx.SetApplicationMenu([]core.MenuItem{{Label: "Open", Icon: core.MenuIcon{Data: []byte{0x89, 'P', 'N', 'G'}}}})
 		cx.NewTray(core.TrayOptions{Title: "Tray"})
 		cx.OnDownloadUpdate(func(core.DownloadProgress) {})
+		cx.ShowAlert(core.AlertConfig{Title: "Notice"}, nil)
+		cx.DiskSpace(func(core.DiskSpace, error) {})
+		_ = cx.Speak("hello", core.Voice{}, nil)
+		_ = cx.ShowNotification(core.Notification{ID: "n", Title: "Hi"}, nil)
+		cx.HoldBackgroundTime("sync", nil)
+		cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
+		cx.KeepImage(core.ImageSource{URI: "asset:icon.png"})
+		cx.RenderDrawing(cx.NewDrawing(), core.Size{Width: 16, Height: 16}, 1, func(image.Image, error) {})
+		cx.NewOffscreenImage(core.Size{Width: 16, Height: 16}, 1, func(*core.Drawing) {})
 		cx.ProvideAccess(allowAll{})
 		cx.Restart()
 		return core.Image{Source: core.ImageSource{URI: "asset:icon.png"}}
