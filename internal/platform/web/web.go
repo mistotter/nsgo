@@ -203,15 +203,16 @@ type surface struct {
 	pointerLock   webPointerLock
 	press         press
 	touch         fingers
-	covers        covers   // the modals and what they cover (focus.go)
-	refocus       refocus  // what gets the focus back in an embedded page (focus.go)
-	retab         bool     // a batch disabled or enabled a view, or moved one into or out of a disabled one
-	nativeFocus   *view    // the native view whose component holds the focus (nativefocus.go)
-	nativeHanded  bool     // DOM focus is in a descendant of nativeFocus.el
-	nativeHanding *view    // the native view whose Focus is running now
-	tabbing       uint8    // 1 for Tab, 2 for Shift+Tab, cleared after the event turn
-	tabTimer      js.Value // clears tabbing on the next turn
-	tabClear      js.Func  // tabTimer callback
+	mouseDrag     *mouseDrag // the mouse's touch that may drag a scroll view (mouseastouch.go)
+	covers        covers     // the modals and what they cover (focus.go)
+	refocus       refocus    // what gets the focus back in an embedded page (focus.go)
+	retab         bool       // a batch disabled or enabled a view, or moved one into or out of a disabled one
+	nativeFocus   *view      // the native view whose component holds the focus (nativefocus.go)
+	nativeHanded  bool       // DOM focus is in a descendant of nativeFocus.el
+	nativeHanding *view      // the native view whose Focus is running now
+	tabbing       uint8      // 1 for Tab, 2 for Shift+Tab, cleared after the event turn
+	tabTimer      js.Value   // clears tabbing on the next turn
+	tabClear      js.Func    // tabTimer callback
 	history       history
 	pageHead      pageHeadState
 	screen        browserScreen
@@ -2381,6 +2382,9 @@ func (s *surface) mount(b *driver.MountBatch) {
 		case driver.ItemAppearance:
 			s.setAppearance(it.Appearance)
 			continue
+		case driver.ItemMouseAsTouch:
+			setMouseAsTouch(it.On)
+			continue
 		case driver.ItemDirection:
 			s.rtl, s.language = it.RTL, it.Language
 			continue
@@ -3848,11 +3852,15 @@ func (s *surface) setEvents(v *view, m driver.EventMask) {
 	if !v.hover && (m.Has(driver.EventMouseEnter) || m.Has(driver.EventMouseLeave)) {
 		v.hover = true
 		// Touches never hover; a pen over a tablet does, as the mouse.
+		// A mouse that entered before it became a touch still leaves.
+		entered := false
 		for name, kind := range map[string]driver.EventKind{"pointerenter": driver.EventMouseEnter, "pointerleave": driver.EventMouseLeave} {
 			v.listeners.on(v.el, name, func(e js.Value) {
-				if hovers(e) {
-					s.send(v, s.mouseEvent(v, kind, e))
+				if !hovers(e) || !hoversMouse(e) && !(entered && kind == driver.EventMouseLeave) {
+					return
 				}
+				entered = kind == driver.EventMouseEnter
+				s.send(v, s.mouseEvent(v, kind, e))
 			})
 		}
 	}
@@ -3861,7 +3869,7 @@ func (s *surface) setEvents(v *view, m driver.EventMask) {
 	if !v.moves && m.Has(driver.EventMouseMove) {
 		v.moves = true
 		v.listeners.on(v.el, "pointermove", func(e js.Value) {
-			if hovers(e) && v.events.Has(driver.EventMouseMove) {
+			if hovers(e) && hoversMouse(e) && v.events.Has(driver.EventMouseMove) {
 				s.send(v, s.mouseEvent(v, driver.EventMouseMove, e))
 			}
 		})
@@ -4748,6 +4756,7 @@ func (s *surface) listen() {
 	s.listenModifiers(ls)
 	s.listenGestures(ls)
 	s.listenTouches(ls)
+	s.listenMouseTouch(ls)
 	s.listenFocus(ls)
 	s.listenFiles(ls)
 	s.listenViewDrags(ls)

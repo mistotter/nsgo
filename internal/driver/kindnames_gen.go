@@ -165,6 +165,7 @@ var itemKindNames = map[ItemKind]string{
 	ItemWatchIdle:               "ItemWatchIdle",
 	ItemSignInWithGoogle:        "ItemSignInWithGoogle",
 	ItemReadAppIcon:             "ItemReadAppIcon",
+	ItemMouseAsTouch:            "ItemMouseAsTouch",
 }
 
 // String returns the kind's name, as a log or an event prints it.

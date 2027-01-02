@@ -532,6 +532,8 @@ const (
 	// bytes; the platform answers with EventAppIcon carrying Count. Core sends
 	// it only on macOS, Windows and Linux (non-simulated).
 	ItemReadAppIcon
+	// ItemMouseAsTouch makes the mouse's primary button a touchscreen's finger in every window while On, for debugging touch input on a desktop: its presses, drags and releases go where a touchscreen's would, so a drag scrolls the scroll views under it, and the mouse hovers nothing. The other buttons, the wheel and touchpads stay as they are. Sent only where Environment.CanUseMouseAsTouch is set.
+	ItemMouseAsTouch
 )
 
 // DefaultAppIconSize is the target edge length in pixels for extracted
@@ -787,7 +789,7 @@ type MountItem struct {
 	BackPreview      bool          // ItemHistory
 	HeldKeys         bool          // ItemKeymap
 	HeldMouseButtons bool          // ItemKeymap
-	On               bool          // ItemInputValue, ItemInsertText, ItemDock, ItemSetLaunchAtLogin, ItemCheckForUpdates, ItemOpenDirectory, ItemReleaseDirectory
+	On               bool          // ItemInputValue, ItemInsertText, ItemDock, ItemSetLaunchAtLogin, ItemCheckForUpdates, ItemOpenDirectory, ItemReleaseDirectory, ItemWatchPointer, ItemMouseAsTouch
 	Primary          bool          // ItemSetClipboard, ItemReadClipboard
 }
 
